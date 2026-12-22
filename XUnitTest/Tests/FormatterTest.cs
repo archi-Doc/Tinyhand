@@ -222,7 +222,7 @@ public class FormatterTest
     [Fact]
     public void DateTimeOffsetTest()
     {
-        string id = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "Tokyo Standard Time" : "Cuba";
+        string id = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "Tokyo Standard Time" : "America/Havana";
         DateTimeOffset now = new DateTime(DateTime.UtcNow.Ticks + TimeZoneInfo.FindSystemTimeZoneById(id).BaseUtcOffset.Ticks, DateTimeKind.Local);
         var binary = TinyhandSerializer.Serialize(now);
         TinyhandSerializer.Deserialize<DateTimeOffset>(binary).Is(now);
