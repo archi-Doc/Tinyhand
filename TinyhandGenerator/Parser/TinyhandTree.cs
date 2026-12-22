@@ -100,7 +100,11 @@ internal class Modifier : Element
 
     public byte[] Utf8
     {
-        get => this.utf8 ??= Encoding.UTF8.GetBytes(this.utf16!);
+        get
+        {
+            return this.utf8 ??= Encoding.UTF8.GetBytes(this.utf16!);
+        }
+
         set
         {
             this.utf8 = value;
@@ -112,7 +116,11 @@ internal class Modifier : Element
 
     public string Utf16
     {
-        get => this.utf16 ??= Encoding.UTF8.GetString(this.utf8!);
+        get
+        {
+            return this.utf16 ??= Encoding.UTF8.GetString(this.utf8!);
+        }
+
         set
         {
             this.utf8 = null;
@@ -257,7 +265,11 @@ internal class Comment : Element
 
     public byte[] Utf8
     {
-        get => this.commentUtf8 ??= Encoding.UTF8.GetBytes(this.commentUtf16!);
+        get
+        {
+            return this.commentUtf8 ??= Encoding.UTF8.GetBytes(this.commentUtf16!);
+        }
+
         set
         {
             this.commentUtf8 = value;
@@ -271,7 +283,11 @@ internal class Comment : Element
 
     public string Utf16
     {
-        get => this.commentUtf16 ??= Encoding.UTF8.GetString(this.commentUtf8!);
+        get
+        {
+            return this.commentUtf16 ??= Encoding.UTF8.GetString(this.commentUtf8!);
+        }
+
         set
         {
             this.commentUtf8 = null;
@@ -302,7 +318,11 @@ internal class IdentifierValue : Value
 
     public byte[] Utf8
     {
-        get => this.utf8 ??= Encoding.UTF8.GetBytes(this.utf16!);
+        get
+        {
+            return this.utf8 ??= Encoding.UTF8.GetBytes(this.utf16!);
+        }
+
         set
         {
             this.utf8 = value;
@@ -314,7 +334,11 @@ internal class IdentifierValue : Value
 
     public string Utf16
     {
-        get => this.utf16 ??= Encoding.UTF8.GetString(this.utf8!);
+        get
+        {
+            return this.utf16 ??= Encoding.UTF8.GetString(this.utf8!);
+        }
+
         set
         {
             this.utf8 = null;
@@ -454,7 +478,11 @@ internal class StringValue : Value
 
     public byte[] Utf8
     {
-        get => this.utf8 ??= Encoding.UTF8.GetBytes(this.utf16!);
+        get
+        {
+            return this.utf8 ??= Encoding.UTF8.GetBytes(this.utf16!);
+        }
+
         set
         {
             this.utf8 = value;
@@ -466,7 +494,11 @@ internal class StringValue : Value
 
     public string Utf16
     {
-        get => this.utf16 ??= Encoding.UTF8.GetString(this.utf8!);
+        get
+        {
+            return this.utf16 ??= Encoding.UTF8.GetString(this.utf8!);
+        }
+
         set
         {
             this.utf8 = null;
@@ -609,7 +641,11 @@ internal class Assignment : Element
 
     public Element? LeftElement
     {
-        get => this.leftElement;
+        get
+        {
+            return this.leftElement;
+        }
+
         set
         {
             if (this.leftElement != null)
@@ -630,7 +666,11 @@ internal class Assignment : Element
 
     public Element? RightElement
     {
-        get => this.rightElement;
+        get
+        {
+            return this.rightElement;
+        }
+
         set
         {
             if (this.rightElement != null)

@@ -6,9 +6,9 @@ using System.Runtime.CompilerServices;
 
 namespace Tinyhand.IO;
 
-/// <summary>
+/// <content>
 /// Provides integer-reading operations for the Tinyhand binary reader.
-/// </summary>
+/// </content>
 public ref partial struct TinyhandReader
 {
     /// <summary>

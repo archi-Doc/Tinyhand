@@ -166,6 +166,7 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
 
     public void Deserialize(ref TinyhandReader reader, ref object? value, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         MessagePackType type = reader.NextMessagePackType;
         IFormatterResolver resolver = options.Resolver;
         switch (type)
@@ -267,6 +268,7 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
             case MessagePackType.Array:
                 {
                     var length = reader.ReadArrayHeader();
+                    reader.ReserveCollectionStorage<object>(length);
                     if (length == 0)
                     {
                         value = Array.Empty<object>();
@@ -274,10 +276,11 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
                     }
 
                     ITinyhandFormatter<object> objectFormatter = resolver.GetFormatter<object>();
-                    var array = new object[length];
+                    object[] array;
                     options.Security.IncrementDepth(ref reader);
                     try
                     {
+                        array = new object[length];
                         for (int i = 0; i < length; i++)
                         {
                             array[i] = objectFormatter.Deserialize(ref reader, options)!;
@@ -383,6 +386,7 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
     private static object DeserializeMap(ref TinyhandReader reader, int length, TinyhandSerializerOptions options)
     {
         ITinyhandFormatter<object> objectFormatter = options.Resolver.GetFormatter<object>();
+        reader.ReserveCollectionStorage<KeyValuePair<object, object>>(length);
         var dictionary = new Dictionary<object, object>(length, options.Security.GetEqualityComparer<object>());
         for (int i = 0; i < length; i++)
         {

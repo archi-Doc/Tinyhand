@@ -47,9 +47,6 @@ public ref struct TinyhandWriter
     public static TinyhandWriter CreateFromThreadStaticBuffer()
         => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(), Level = DefaultLevel };
 
-    internal static TinyhandWriter CreateFromThreadStaticBuffer2()
-        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(secondary: true), Level = DefaultLevel };
-
     /// <summary>
     /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct over an external writer.
     /// </summary>
@@ -1419,6 +1416,9 @@ public ref struct TinyhandWriter
     /// Gets the written bytes without committing them (see <see cref="ByteBufferWriter.PeekWrittenSpan"/>).
     /// </summary>
     /// <returns>The written data, valid until the writer is reused or disposed.</returns>
+    internal static TinyhandWriter CreateFromThreadStaticBuffer2()
+        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(secondary: true), Level = DefaultLevel };
+
     internal readonly ReadOnlySpan<byte> PeekWrittenSpan() => this.writer.PeekWrittenSpan();
 
     private static void WriteBigEndian(short value, Span<byte> span) => WriteBigEndian(unchecked((ushort)value), span);

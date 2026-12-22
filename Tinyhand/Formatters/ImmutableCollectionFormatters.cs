@@ -36,12 +36,14 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
 
     public void Deserialize(ref TinyhandReader reader, ref ImmutableArray<T> value, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         if (reader.TryReadNil())
         {
         }
         else
         {
             var len = reader.ReadArrayHeader();
+            reader.ReserveCollectionStorage<T>(len);
             if (len == 0)
             {
                 value = ImmutableArray<T>.Empty;
@@ -49,21 +51,21 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
             }
 
             ITinyhandFormatter<T> formatter = options.Resolver.GetFormatter<T>();
-            ImmutableArray<T>.Builder builder = ImmutableArray.CreateBuilder<T>(len);
             options.Security.IncrementDepth(ref reader);
             try
             {
+                ImmutableArray<T>.Builder builder = ImmutableArray.CreateBuilder<T>(len);
                 for (int i = 0; i < len; i++)
                 {
                     builder.Add(formatter.Deserialize(ref reader, options)!);
                 }
+
+                value = builder.MoveToImmutable();
             }
             finally
             {
                 reader.Depth--;
             }
-
-            value = builder.MoveToImmutable();
         }
     }
 
@@ -126,7 +128,10 @@ internal class ImmutableDictionaryFormatter<TKey, TValue> : DictionaryFormatterB
 {
     protected override void Add(ImmutableDictionary<TKey, TValue>.Builder collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
-        collection.TryAdd(key, value);
+        if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
+        {
+            throw new TinyhandException("Duplicate map key.");
+        }
     }
 
     protected override ImmutableDictionary<TKey, TValue> Complete(ImmutableDictionary<TKey, TValue>.Builder intermediateCollection)
@@ -171,7 +176,10 @@ internal class ImmutableSortedDictionaryFormatter<TKey, TValue> : DictionaryForm
 {
     protected override void Add(ImmutableSortedDictionary<TKey, TValue>.Builder collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
-        collection.TryAdd(key, value);
+        if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
+        {
+            throw new TinyhandException("Duplicate map key.");
+        }
     }
 
     protected override ImmutableSortedDictionary<TKey, TValue> Complete(ImmutableSortedDictionary<TKey, TValue>.Builder intermediateCollection)
@@ -272,7 +280,10 @@ internal class InterfaceImmutableDictionaryFormatter<TKey, TValue> : DictionaryF
 {
     protected override void Add(ImmutableDictionary<TKey, TValue>.Builder collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
-        collection.TryAdd(key, value);
+        if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
+        {
+            throw new TinyhandException("Duplicate map key.");
+        }
     }
 
     protected override IImmutableDictionary<TKey, TValue> Complete(ImmutableDictionary<TKey, TValue>.Builder intermediateCollection)

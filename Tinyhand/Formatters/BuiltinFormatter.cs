@@ -42,6 +42,7 @@ public static partial class Builtin
         else
         {
             var len = reader.ReadArrayHeader();
+            reader.ReserveCollectionStorage<string>(len);
             var value = len == 0 ? Array.Empty<string>() : new string[len];
             for (int i = 0; i < value.Length; i++)
             {
@@ -99,6 +100,7 @@ public static partial class Builtin
         else
         {
             var len = reader.ReadArrayHeader();
+            reader.ReserveCollectionStorage<string>(len);
             var array = len == 0 ? Array.Empty<string>() : new string[len];
             for (int i = 0; i < array.Length; i++)
             {
@@ -137,6 +139,7 @@ public static partial class Builtin
         else
         {
             var len = reader.ReadArrayHeader();
+            reader.ReserveCollectionStorage<string>(len);
             var value = new List<string>(len);
             for (int i = 0; i < len; i++)
             {
@@ -163,6 +166,7 @@ internal sealed class StringFormatter : ITinyhandFormatter<string>
 
     public void Deserialize(ref TinyhandReader reader, ref string? value, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         value = reader.ReadString(); // Always consume the value, even when an existing value is passed (same as the generated code).
     }
 
@@ -187,7 +191,11 @@ internal sealed class StringArrayFormatter : ITinyhandFormatter<string[]>
 
     public void Serialize(ref TinyhandWriter writer, string[]? value, TinyhandSerializerOptions options) => Tinyhand.Formatters.Builtin.SerializeStringArray(ref writer, value);
 
-    public void Deserialize(ref TinyhandReader reader, ref string[]? value, TinyhandSerializerOptions options) => value = Tinyhand.Formatters.Builtin.DeserializeStringArray(ref reader);
+    public void Deserialize(ref TinyhandReader reader, ref string[]? value, TinyhandSerializerOptions options)
+    {
+        reader.ApplySecurity(options.Security);
+        value = Tinyhand.Formatters.Builtin.DeserializeStringArray(ref reader);
+    }
 
     public string[] Reconstruct(TinyhandSerializerOptions options)
     {
@@ -207,7 +215,11 @@ internal sealed class StringListFormatter : ITinyhandFormatter<List<string>>
 
     public void Serialize(ref TinyhandWriter writer, List<string>? value, TinyhandSerializerOptions options) => Tinyhand.Formatters.Builtin.SerializeStringList(ref writer, value);
 
-    public void Deserialize(ref TinyhandReader reader, ref List<string>? value, TinyhandSerializerOptions options) => value = Tinyhand.Formatters.Builtin.DeserializeStringList(ref reader);
+    public void Deserialize(ref TinyhandReader reader, ref List<string>? value, TinyhandSerializerOptions options)
+    {
+        reader.ApplySecurity(options.Security);
+        value = Tinyhand.Formatters.Builtin.DeserializeStringList(ref reader);
+    }
 
     public List<string> Reconstruct(TinyhandSerializerOptions options)
     {
@@ -232,6 +244,7 @@ internal sealed class ByteArrayFormatter : ITinyhandFormatter<byte[]>
 
     public void Deserialize(ref TinyhandReader reader, ref byte[]? value, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         if (reader.TryReadBytes(out var span))
         {
             value = span.ToArray();
@@ -268,6 +281,7 @@ internal sealed class ByteListFormatter : ITinyhandFormatter<List<byte>>
 
     public void Deserialize(ref TinyhandReader reader, ref List<byte>? value, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         if (reader.TryReadBytes(out var span))
         {
             value = new List<byte>(span.Length);

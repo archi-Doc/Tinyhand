@@ -211,7 +211,7 @@ public class ProcessEnvironment : IProcessEnvironment, IDisposable
         this.FatalStatus = true;
     }
 
-    public string GetPath(PathType folderType) => folderType switch
+    public string GetPath(PathType pathType) => pathType switch
     {
         PathType.TinyhandFile => this.TinyhandFile,
         PathType.RootFolder => this.RootFolder,
@@ -504,9 +504,9 @@ public class ProcessEnvironment : IProcessEnvironment, IDisposable
     }
 
     private static SimpleLogFormatterOptions CreateFormatterOptions(ProcessLogFormat format, bool enableColor)
-        => format == ProcessLogFormat.Message ?
-            new SimpleLogFormatterOptions(enableColor) { TimestampFormat = null, } : // Omit the timestamp.
-            new SimpleLogFormatterOptions(enableColor);
+        => format == ProcessLogFormat.Message
+            ? new SimpleLogFormatterOptions(enableColor) { TimestampFormat = null, } // Omit the timestamp.
+            : new SimpleLogFormatterOptions(enableColor);
 
     #endregion
 

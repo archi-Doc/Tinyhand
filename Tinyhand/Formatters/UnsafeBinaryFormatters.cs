@@ -35,6 +35,7 @@ internal sealed class NativeGuidFormatter : ITinyhandFormatter<Guid>
 
     public unsafe void Deserialize(ref TinyhandReader reader, ref Guid value, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         if (!BitConverter.IsLittleEndian)
         {
             throw new InvalidOperationException("NativeGuidFormatter only allows on little endian env.");
@@ -84,6 +85,7 @@ internal sealed class NativeDecimalFormatter : ITinyhandFormatter<Decimal>
 
     public unsafe void Deserialize(ref TinyhandReader reader, ref Decimal value, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         if (!BitConverter.IsLittleEndian)
         {
             throw new InvalidOperationException("NativeDecimalFormatter only allows on little endian env.");
@@ -93,6 +95,15 @@ internal sealed class NativeDecimalFormatter : ITinyhandFormatter<Decimal>
         if (span.Length != sizeof(decimal))
         {
             throw new TinyhandException("Invalid decimal Size.");
+        }
+
+        if (options?.Security.ValidateNativeValues == true)
+        {
+            var flags = MemoryMarshal.Read<uint>(span);
+            if ((flags & 0x7f00ffffU) != 0 || ((flags >> 16) & 0xffU) > 28)
+            {
+                throw new TinyhandException("Invalid decimal flags.");
+            }
         }
 
         span.CopyTo(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref value, 1)));

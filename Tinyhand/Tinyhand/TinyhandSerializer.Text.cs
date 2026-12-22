@@ -13,9 +13,9 @@ using Tinyhand.Tree;
 
 namespace Tinyhand;
 
-/// <summary>
+/// <content>
 /// Provides UTF-8 and UTF-16 text serialization and syntax-tree deserialization.
-/// </summary>
+/// </content>
 public static partial class TinyhandSerializer
 {
     /// <summary>
@@ -377,9 +377,9 @@ public static partial class TinyhandSerializer
         const long ArrayPoolMaxSizeBeforeUsingNormalAlloc = 1024 * 1024;
         byte[]? tempArray = null;
 
-        Span<byte> utf8 = utf16.Length <= (ArrayPoolMaxSizeBeforeUsingNormalAlloc / TinyhandConstants.MaxExpansionFactorWhileTranscoding) ?
-            tempArray = ArrayPool<byte>.Shared.Rent(utf16.Length * TinyhandConstants.MaxExpansionFactorWhileTranscoding) :
-            new byte[TinyhandHelper.GetUtf8ByteCount(utf16)];
+        Span<byte> utf8 = utf16.Length <= (ArrayPoolMaxSizeBeforeUsingNormalAlloc / TinyhandConstants.MaxExpansionFactorWhileTranscoding)
+            ? tempArray = ArrayPool<byte>.Shared.Rent(utf16.Length * TinyhandConstants.MaxExpansionFactorWhileTranscoding)
+            : new byte[TinyhandHelper.GetUtf8ByteCount(utf16)];
 
         try
         {

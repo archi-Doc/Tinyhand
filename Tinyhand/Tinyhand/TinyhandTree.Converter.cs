@@ -75,14 +75,23 @@ public static partial class TinyhandTreeConverter
     /// <param name="writer">TinyhandRawWriter.</param>
     /// <param name="options">The options, or <see langword="null"/> to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the top level bracket.</param>
+    /// <remarks>
+    /// Applies the input-size and LZ4 output-size limits in the security policy. The iterative text renderer
+    /// does not apply object-graph depth, collection, or payload limits to the rendered content.
+    /// Use <see cref="FromBinaryToElement"/> when those additional deserialization limits are required.
+    /// </remarks>
     public static void FromBinaryToUtf8(ReadOnlySpan<byte> span, ref TinyhandRawWriter writer, TinyhandSerializerOptions? options, bool omitTopLevelBracket = false)
     {
         options ??= TinyhandSerializerOptions.ConvertToString;
+        if (!options.Security.Limits.IsUnrestricted)
+        {
+            options.Security.Limits.CheckInputLength(span.Length);
+        }
 
         // The decompression buffer is only created when the data can actually be an LZ4 block array.
         if (MayBeCompressed(span))
         {
-            var reader = new TinyhandReader(span);
+            var reader = new TinyhandReader(span, options.Security);
             var byteSequence = new ByteSequence();
             try
             {
@@ -857,8 +866,9 @@ AfterElement:
 
     private static void WriteNonFinite(Span<byte> destination, ref int destinationPosition, bool isNaN, bool isPositiveInfinity)
     {
-        var span = isNaN ? TinyhandConstants.DoubleNaNSpan :
-            isPositiveInfinity ? TinyhandConstants.DoublePositiveInfinitySpan : TinyhandConstants.DoubleNegativeInfinitySpan;
+        var span = isNaN
+            ? TinyhandConstants.DoubleNaNSpan
+            : isPositiveInfinity ? TinyhandConstants.DoublePositiveInfinitySpan : TinyhandConstants.DoubleNegativeInfinitySpan;
         span.CopyTo(destination.Slice(destinationPosition));
         destinationPosition += span.Length;
     }
@@ -1804,18 +1814,37 @@ Done:
     /// <param name="options">The serialization options.</param>
     public static void FromBinaryToElement(byte[] byteArray, out Element element, TinyhandSerializerOptions options)
     {
-        var reader = new TinyhandReader(byteArray);
+        var reader = new TinyhandReader(byteArray, options.Security);
+        if (options.Security.RequireCompleteInput)
+        {
+            TinyhandSerializer.ValidateSingleValue(ref reader);
+        }
+
         var byteSequence = new ByteSequence();
         try
         {
             if (TinyhandSerializer.TryDecompress(ref reader, byteSequence))
             {
                 var r = reader.CreateSubReader(byteSequence.ToReadOnlySpan());
+                if (options.Security.RequireCompleteInput)
+                {
+                    TinyhandSerializer.ValidateSingleValue(ref r);
+                }
+
                 FromReaderToElement(ref r, out element, options);
+                if (options.Security.RequireCompleteInput)
+                {
+                    TinyhandSerializer.EnsureEnd(ref r);
+                }
             }
             else
             {
                 FromReaderToElement(ref reader, out element, options);
+            }
+
+            if (options.Security.RequireCompleteInput)
+            {
+                TinyhandSerializer.EnsureEnd(ref reader);
             }
         }
         finally
@@ -1832,6 +1861,7 @@ Done:
     /// <param name="options">The serialization options.</param>
     public static void FromReaderToElement(ref TinyhandReader reader, out Element element, TinyhandSerializerOptions options)
     {
+        reader.ApplySecurity(options.Security);
         element = FromReaderToElement_Core(ref reader, options);
     }
 
@@ -1893,6 +1923,7 @@ Done:
                     options.Security.IncrementDepth(ref reader);
                     try
                     {
+                        reader.ReserveCollectionStorage<Element>(length);
                         group = new Group(length);
                         for (int i = 0; i < length; i++)
                         {
@@ -1914,6 +1945,7 @@ Done:
                     options.Security.IncrementDepth(ref reader);
                     try
                     {
+                        reader.ReserveCollectionStorage<KeyValuePair<Element, Element>>(length);
                         group = new Group(length);
                         for (int i = 0; i < length; i++)
                         {

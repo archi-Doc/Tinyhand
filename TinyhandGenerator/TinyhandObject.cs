@@ -2614,6 +2614,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         using (var m = ssb.ScopeBrace(methodCode))
         using (var v = ssb.ScopeObject(objectCode))
         {
+            ssb.AppendLine("reader.ApplySecurity(options.Security);");
             if (this.HasAlternateKey)
             {
                 using (var scopeConvertToString = ssb.ScopeBrace("if (options.HasConvertToStringFlag)"))
@@ -2649,6 +2650,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         using (var m = ssb.ScopeBrace(methodCode))
         using (var v = ssb.ScopeObject(objectCode))
         {
+            ssb.AppendLine("reader.ApplySecurity(options.Security);");
             if (this.Union != null)
             {
                 this.Union.GenerateFormatter_Deserialize(ssb, info);
@@ -2669,11 +2671,6 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             if (!string.IsNullOrEmpty(this.ObjectAttribute?.LockMemberName))
             {
                 this.GenerateDeserialize_LockPrepare(ssb, info);
-            }
-
-            if (this.Kind.IsReferenceType())
-            {
-                ssb.AppendLine($"{ssb.FullObject} ??= {this.NewInstanceCode()};");
             }
 
             if (this.HasAlternateKey)
@@ -4223,6 +4220,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
         using (var security = ssb.ScopeSecurityDepth())
         {
+            if (this.Kind.IsReferenceType() && info.GeneratingStaticMethod)
+            {
+                ssb.AppendLine($"{ssb.FullObject} ??= {this.NewInstanceCode()};");
+            }
+
             if (!string.IsNullOrEmpty(this.ObjectAttribute?.LockMemberName))
             {// LockMemberName
                 this.GenerateDeserialize_LockEnter(ssb, info);
@@ -4264,24 +4266,45 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             ssb.AppendLine("if (reader.TryReadNil()) throw new TinyhandException(\"Data is Nil, struct can not be null.\");");
         }
 
-        if (this.StringTrieReconstructNumber > 0)
-        {
-            // ssb.AppendLine($"var deserializedFlag = new bool[{this.StringTrieReconstructNumber}];");
-            if (this.StringTrieReconstructNumber <= 64)
-            {
-                ssb.AppendLine("ulong deserializedFlag = 0;");
-            }
-            else
-            {
-                ssb.AppendLine($"Span<ulong> deserializedFlag = stackalloc ulong[{(this.StringTrieReconstructNumber + 63) / 64}];");
-                ssb.AppendLine("deserializedFlag.Clear();");
-            }
-        }
-
         ssb.AppendLine("var numberOfData = reader.ReadMapHeaderOrEmptyArray();");
 
         using (var security = ssb.ScopeSecurityDepth())
         {
+            if (this.StringTrieReconstructNumber > 0)
+            {
+                if (this.StringTrieReconstructNumber <= 64)
+                {
+                    ssb.AppendLine("ulong deserializedFlag = 0;");
+                }
+                else
+                {
+                    var words = (this.StringTrieReconstructNumber + 63) / 64;
+                    var allocation = words <= 16 ? $"stackalloc ulong[{words}]" : $"new ulong[{words}]";
+                    ssb.AppendLine($"Span<ulong> deserializedFlag = {allocation};");
+                    ssb.AppendLine("deserializedFlag.Clear();");
+                }
+            }
+
+            if (this.StringTrie.NodeList.Count > 0)
+            {
+                if (this.StringTrie.NodeList.Count <= 64)
+                {
+                    ssb.AppendLine("ulong seenKeys = 0;");
+                }
+                else
+                {
+                    var words = (this.StringTrie.NodeList.Count + 63) / 64;
+                    var allocation = words <= 16 ? $"stackalloc ulong[{words}]" : $"new ulong[{words}]";
+                    ssb.AppendLine($"Span<ulong> seenKeys = options.Security.RejectDuplicateKeys ? {allocation} : default;");
+                    ssb.AppendLine("seenKeys.Clear();");
+                }
+            }
+
+            if (this.Kind.IsReferenceType() && info.GeneratingStaticMethod)
+            {
+                ssb.AppendLine($"{ssb.FullObject} ??= {this.NewInstanceCode()};");
+            }
+
             if (!string.IsNullOrEmpty(this.ObjectAttribute?.LockMemberName))
             {// LockMemberName
                 this.GenerateDeserialize_LockEnter(ssb, info);
@@ -4294,6 +4317,14 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                     ssb,
                     (ctx, obj, node) =>
                     {
+                        using (ssb.ScopeBrace("if (options.Security.RejectDuplicateKeys)"))
+                        {
+                            var flag = this.StringTrie.NodeList.Count <= 64 ? "seenKeys" : $"seenKeys[{node.Index / 64}]";
+                            var mask = 1UL << (node.Index % 64);
+                            ssb.AppendLine($"if (({flag} & {mask}UL) != 0) throw new TinyhandException(\"Duplicate object member key.\");");
+                            ssb.AppendLine($"{flag} |= {mask}UL;");
+                        }
+
                         if (node.SubIndex >= 0)
                         {
                             ssb.AppendLine($"{this.GetStringKeyFlag(node.SubIndex)} |= {1UL << (node.SubIndex % 64)}UL;");
@@ -4636,10 +4667,13 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         {
             // Include the MessagePack header in the constant span to write each key in one operation.
             var utf8 = Encoding.UTF8.GetBytes(x.Name!);
-            var header = utf8.Length < 32 ? new byte[] { (byte)(0xa0 | utf8.Length) }
-                : utf8.Length <= byte.MaxValue ? new byte[] { 0xd9, (byte)utf8.Length }
-                : utf8.Length <= ushort.MaxValue ? new byte[] { 0xda, (byte)(utf8.Length >> 8), (byte)utf8.Length }
-                : new byte[] { 0xdb, (byte)(utf8.Length >> 24), (byte)(utf8.Length >> 16), (byte)(utf8.Length >> 8), (byte)utf8.Length };
+            var header = utf8.Length < 32
+                ? new byte[] { (byte)(0xa0 | utf8.Length) }
+                : utf8.Length <= byte.MaxValue
+                    ? new byte[] { 0xd9, (byte)utf8.Length }
+                    : utf8.Length <= ushort.MaxValue
+                        ? new byte[] { 0xda, (byte)(utf8.Length >> 8), (byte)utf8.Length }
+                        : new byte[] { 0xdb, (byte)(utf8.Length >> 24), (byte)(utf8.Length >> 16), (byte)(utf8.Length >> 8), (byte)utf8.Length };
             ssb.AppendLine($"writer.WriteRaw([{string.Join(", ", header.Concat(utf8))}]);");
             if (x.Member is not null)
             {

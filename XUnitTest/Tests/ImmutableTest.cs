@@ -32,10 +32,12 @@ public partial class ImmutableTestClass
     public int B { get; private set; } = 123;
 
 #pragma warning disable CS1570 // XML comment has badly formed XML
+#pragma warning disable SA1655 // Opening and closing tags should both be on their own line or neither
     /// <summary>
     /// Gets or sets C.<see>
     /// </summary>
     protected string C { get; set; } = "Protected";
+#pragma warning restore SA1655 // Opening and closing tags should both be on their own line or neither
 #pragma warning restore CS1570 // XML comment has badly formed XML
 
     private string D { get; set; } = "Private";

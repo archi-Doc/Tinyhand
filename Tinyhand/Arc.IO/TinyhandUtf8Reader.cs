@@ -870,8 +870,9 @@ Unexpected_Symbol:
             var lineStart = 0;
             for (var i = 0; i < length; i++)
             {
-                var lineBreak = stringSpan[i] == TinyhandConstants.LineFeed ? 1 :
-                    (stringSpan[i] == 0xE2 && i + 2 < length && stringSpan[i + 1] == 0x80 && (stringSpan[i + 2] == 0xA8 || stringSpan[i + 2] == 0xA9)) ? 3 : 0;
+                var lineBreak = stringSpan[i] == TinyhandConstants.LineFeed
+                    ? 1
+                    : (stringSpan[i] == 0xE2 && i + 2 < length && stringSpan[i + 1] == 0x80 && (stringSpan[i + 2] == 0xA8 || stringSpan[i + 2] == 0xA9)) ? 3 : 0;
                 if (lineBreak != 0)
                 {// \n or U+2028- U+2029, E2 80 A8 to E2 80 A9
                     i += lineBreak - 1;
@@ -894,9 +895,9 @@ Unexpected_Symbol:
 
             // Without an escape sequence the string is a verbatim slice of the source,
             // so unescaping can be skipped entirely.
-            this.ValueSpan = hasEscape ?
-                this.Unescape(stringSpan.Slice(0, length)) :
-                stringSpan.Slice(0, length);
+            this.ValueSpan = hasEscape
+                ? this.Unescape(stringSpan.Slice(0, length))
+                : stringSpan.Slice(0, length);
 
             this.AddPosition(length + 1); // String + quote.
             this.AtomType = TinyhandAtomType.String;

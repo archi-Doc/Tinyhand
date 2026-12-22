@@ -143,13 +143,6 @@ public struct ExtensionResult
     public ExtensionHeader Header => new ExtensionHeader(this.TypeCode, checked((uint)this.Data.Length));
 }
 
-internal static class DateTimeConstants
-{
-    internal const long BclSecondsAtUnixEpoch = 62135596800;
-    internal const int NanosecondsPerTick = 100;
-    internal static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-}
-
 /// <summary>
 /// Identifies the value represented by a MessagePack format code.
 /// </summary>
@@ -502,7 +495,7 @@ public static class MessagePackCode
     /// <param name="code">The messagepack code.</param>
     /// <returns>A boolean value.</returns>
     internal static bool IsSignedInteger(byte code)
-        => (uint)(code - Int8) <= Int64 - Int8 | code >= MinNegativeFixInt;
+        => ((uint)(code - Int8) <= Int64 - Int8) | (code >= MinNegativeFixInt);
 }
 
 /// <summary>
@@ -544,4 +537,11 @@ public static class MessagePackRange
     /// The maximum fixed array element count.
     /// </summary>
     public const int MaxFixArrayCount = 15;
+}
+
+internal static class DateTimeConstants
+{
+    internal const long BclSecondsAtUnixEpoch = 62135596800;
+    internal const int NanosecondsPerTick = 100;
+    internal static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 }

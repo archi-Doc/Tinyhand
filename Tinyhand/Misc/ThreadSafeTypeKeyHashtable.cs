@@ -149,7 +149,7 @@ public class ThreadSafeTypeKeyHashtable<TValue>
     {
         Entry[] table = this.buckets;
         var hash = key.GetHashCode();
-        Entry? entry = table[hash & table.Length - 1];
+        Entry? entry = table[hash & (table.Length - 1)];
 
         while (entry != null)
         {

@@ -18,10 +18,10 @@ public partial class StringConvertibleTestClass : IStringConvertible<StringConve
     [Key(0)]
     public byte[] Byte16 { get; set; } = [];
 
-    public static bool TryParse(ReadOnlySpan<char> source, out StringConvertibleTestClass? instance, out int read, IConversionOptions? conversionOptions = default)
+    public static bool TryParse(ReadOnlySpan<char> source, out StringConvertibleTestClass? instance, out int charsRead, IConversionOptions? conversionOptions = default)
     {
         instance = null;
-        read = 0;
+        charsRead = 0;
         if (source.Length < MaxStringLength ||
             source[0] != '@')
         {
@@ -38,7 +38,7 @@ public partial class StringConvertibleTestClass : IStringConvertible<StringConve
 
         instance = new();
         instance.Byte16 = byteArray;
-        read = source.Length + 1;
+        charsRead = source.Length + 1;
         return true;
     }
 
@@ -55,24 +55,24 @@ public partial class StringConvertibleTestClass : IStringConvertible<StringConve
     int IStringConvertible<StringConvertibleTestClass>.GetStringLength()
         => MaxStringLength;
 
-    bool IStringConvertible<StringConvertibleTestClass>.TryFormat(Span<char> destination, out int written, IConversionOptions? conversionOptions)
+    bool IStringConvertible<StringConvertibleTestClass>.TryFormat(Span<char> destination, out int charsWritten, IConversionOptions? conversionOptions)
     {
         if (destination.Length < MaxStringLength)
         {
-            written = 0;
+            charsWritten = 0;
             return false;
         }
 
         destination[0] = '@';
         destination = destination.Slice(1);
-        written = FastBase64Url.Encode(this.Byte16, destination);
-        if (written < 0)
+        charsWritten = FastBase64Url.Encode(this.Byte16, destination);
+        if (charsWritten < 0)
         {
-            written = 0;
+            charsWritten = 0;
             return false;
         }
 
-        written++;
+        charsWritten++;
         return true;
     }
 }
