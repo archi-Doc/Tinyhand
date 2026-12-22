@@ -13,9 +13,9 @@ using Tinyhand.IO;
 
 namespace Tinyhand.Formatters;
 
-/// <summary>
+/// <content>
 /// Provides generated array and list operations for built-in element types.
-/// </summary>
+/// </content>
 public static partial class Builtin
 {
     [MethodImpl(MethodImplOptions.NoInlining)]

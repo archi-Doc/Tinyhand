@@ -225,7 +225,11 @@ public partial class DuplicateMapModel : IDuplicateAssignmentProbe
     [Key("Value")]
     public int Value
     {
-        get => this.fieldValue;
+        get
+        {
+            return this.fieldValue;
+        }
+
         set
         {
             this.Assignments++;
@@ -245,7 +249,11 @@ public partial class DuplicateAlternateModel : IDuplicateAssignmentProbe
     [Key(0)]
     public int Value
     {
-        get => this.fieldValue;
+        get
+        {
+            return this.fieldValue;
+        }
+
         set
         {
             this.Assignments++;

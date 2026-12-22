@@ -431,25 +431,26 @@ public class IoBoundaryTest
 
         public static int MaxStringLength => -1;
 
-        public static bool TryParse(ReadOnlySpan<char> source, out CapturedText? instance, out int read, IConversionOptions? conversionOptions = default)
+        public static bool TryParse(ReadOnlySpan<char> source, out CapturedText? instance, out int charsRead, IConversionOptions? conversionOptions = default)
         {
             instance = new CapturedText { Text = source.ToString() };
-            read = source.Length;
+            charsRead = source.Length;
             return true;
         }
 
         public int GetStringLength() => this.Text.Length;
 
-        public bool TryFormat(Span<char> destination, out int written, IConversionOptions? conversionOptions = default)
+        public bool TryFormat(Span<char> destination, out int charsWritten, IConversionOptions? conversionOptions = default)
         {
             var success = this.Text.AsSpan().TryCopyTo(destination);
-            written = success ? this.Text.Length : 0;
+            charsWritten = success ? this.Text.Length : 0;
             return success;
         }
     }
 
     private static (BigInteger Min, BigInteger Max) Range(int size, bool signed)
-        => signed ? (-(BigInteger.One << ((size * 8) - 1)), (BigInteger.One << ((size * 8) - 1)) - 1)
+        => signed
+            ? (-(BigInteger.One << ((size * 8) - 1)), (BigInteger.One << ((size * 8) - 1)) - 1)
             : (BigInteger.Zero, (BigInteger.One << (size * 8)) - 1);
 
     private static byte[] Encode(byte code, int size, BigInteger value)

@@ -29,8 +29,9 @@ public class ProcessorTest : IDisposable
             """));
 
         var bytes = File.ReadAllBytes(Path.ChangeExtension(path, "tinyhand"));
-        var lines = format == "utf8" ? TinyhandSerializer.DeserializeFromUtf8<string[]>(bytes) :
-            TinyhandSerializer.Deserialize<string[]>(bytes, format == "binary" ? TinyhandSerializerOptions.Standard : TinyhandSerializerOptions.Lz4);
+        var lines = format == "utf8"
+            ? TinyhandSerializer.DeserializeFromUtf8<string[]>(bytes)
+            : TinyhandSerializer.Deserialize<string[]>(bytes, format == "binary" ? TinyhandSerializerOptions.Standard : TinyhandSerializerOptions.Lz4);
         Assert.Equal(new[] { "first", "日本語", " ", "last" }, lines);
     }
 

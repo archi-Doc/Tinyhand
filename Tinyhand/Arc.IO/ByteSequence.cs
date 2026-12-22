@@ -53,9 +53,9 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
 
     public ReadOnlySequence<byte> ToReadOnlySequence()
     {
-        return this.firstVault == null ?
-            ReadOnlySequence<byte>.Empty :
-            new ReadOnlySequence<byte>(this.firstVault, 0, this.lastVault!, this.lastVault!.Size);
+        return this.firstVault == null
+            ? ReadOnlySequence<byte>.Empty
+            : new ReadOnlySequence<byte>(this.firstVault, 0, this.lastVault!, this.lastVault!.Size);
     }
 
     public ReadOnlyMemory<byte> ToReadOnlyMemory()

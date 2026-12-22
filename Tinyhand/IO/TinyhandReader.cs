@@ -73,6 +73,12 @@ public ref partial struct TinyhandReader
     public int Depth { get; set; }
 
     /// <summary>
+    /// Gets a value indicating whether the reader position is pointing at a nil value.
+    /// </summary>
+    /// <exception cref="EndOfStreamException">Thrown if the end of the sequence provided to the constructor is reached before the expected end of the data.</exception>
+    public bool IsNil => this.NextCode == MessagePackCode.Nil;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="TinyhandReader"/> struct,
     /// with the same settings as this one, but with its own buffer to read from.
     /// </summary>
@@ -85,19 +91,11 @@ public ref partial struct TinyhandReader
         validateStringValues = this.validateStringValues,
     };
 
-    internal bool ValidateStringValues => this.validateStringValues;
-
     /// <summary>
     /// Creates a new <see cref="TinyhandReader"/> at this reader's current position.
     /// </summary>
     /// <returns>A new <see cref="TinyhandReader"/>.</returns>
     public TinyhandReader Fork() => this;
-
-    /// <summary>
-    /// Gets a value indicating whether the reader position is pointing at a nil value.
-    /// </summary>
-    /// <exception cref="EndOfStreamException">Thrown if the end of the sequence provided to the constructor is reached before the expected end of the data.</exception>
-    public bool IsNil => this.NextCode == MessagePackCode.Nil;
 
     /// <summary>
     /// Gets the next message pack type to be read.
@@ -134,6 +132,8 @@ public ref partial struct TinyhandReader
     /// Gets a value indicating whether the reader is at the end of the sequence.
     /// </summary>
     public bool End => this.remaining == 0;
+
+    internal bool ValidateStringValues => this.validateStringValues;
 
     /// <summary>
     /// Tries to advance without reading bytes.

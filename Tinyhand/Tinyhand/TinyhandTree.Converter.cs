@@ -866,8 +866,9 @@ AfterElement:
 
     private static void WriteNonFinite(Span<byte> destination, ref int destinationPosition, bool isNaN, bool isPositiveInfinity)
     {
-        var span = isNaN ? TinyhandConstants.DoubleNaNSpan :
-            isPositiveInfinity ? TinyhandConstants.DoublePositiveInfinitySpan : TinyhandConstants.DoubleNegativeInfinitySpan;
+        var span = isNaN
+            ? TinyhandConstants.DoubleNaNSpan
+            : isPositiveInfinity ? TinyhandConstants.DoublePositiveInfinitySpan : TinyhandConstants.DoubleNegativeInfinitySpan;
         span.CopyTo(destination.Slice(destinationPosition));
         destinationPosition += span.Length;
     }

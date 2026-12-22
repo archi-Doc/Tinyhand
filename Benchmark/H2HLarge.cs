@@ -43,7 +43,7 @@ public class H2HLarge
 {
     LargeDataClass h2h = default!;
     byte[] data = default!;
-    byte[] dataMp = default!;
+    // byte[] dataMp = default!; // MessagePack 3.x (Lz4BlockArray)
     byte[] dataTh = default!;
 
     public H2HLarge()
@@ -56,7 +56,7 @@ public class H2HLarge
         this.h2h = new LargeDataClass();
         this.h2h.Prepare();
         this.data = MessagePack.MessagePackSerializer.Serialize(this.h2h);
-        this.dataMp = MessagePack.MessagePackSerializer.Serialize(this.h2h, MessagePack.MessagePackSerializerOptions.Standard.WithCompression(MessagePack.MessagePackCompression.Lz4BlockArray));
+        // this.dataMp = MessagePack.MessagePackSerializer.Serialize(this.h2h, MessagePack.MessagePackSerializerOptions.Standard.WithCompression(MessagePack.MessagePackCompression.Lz4BlockArray));
         this.dataTh = TinyhandSerializer.Serialize(this.h2h, TinyhandSerializerOptions.Lz4);
     }
 

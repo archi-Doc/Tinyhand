@@ -136,7 +136,7 @@ public class JournalBoundaryTest
     {
         public int Submitted { get; private set; }
 
-        public bool TryGetJournalWriter(JournalType recordType, out TinyhandWriter writer)
+        public bool TryGetJournalWriter(JournalType journalType, out TinyhandWriter writer)
         {
             writer = default;
             return false;

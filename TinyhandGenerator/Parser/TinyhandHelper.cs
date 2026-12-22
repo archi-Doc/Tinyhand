@@ -51,8 +51,9 @@ internal static class TinyhandHelper
         int length = utf8Source.Length;
         byte[]? pooledName = null;
 
-        Span<byte> utf8Unescaped = length <= TinyhandConstants.StackallocThreshold ?
-            stackalloc byte[length] : (pooledName = ArrayPool<byte>.Shared.Rent(length));
+        Span<byte> utf8Unescaped = length <= TinyhandConstants.StackallocThreshold
+            ? stackalloc byte[length]
+            : (pooledName = ArrayPool<byte>.Shared.Rent(length));
 
         Unescape(utf8Source, utf8Unescaped, out var written);
 
@@ -64,6 +65,174 @@ internal static class TinyhandHelper
         }
 
         return result;
+    }
+
+    // Reject any invalid UTF-8 data rather than silently replacing.
+    public static readonly UTF8Encoding Utf8Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="value"/> is between
+    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsInRangeInclusive(uint value, uint lowerBound, uint upperBound)
+        => (value - lowerBound) <= (upperBound - lowerBound);
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="value"/> is between
+    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsInRangeInclusive(int value, int lowerBound, int upperBound)
+        => (uint)(value - lowerBound) <= (uint)(upperBound - lowerBound);
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="value"/> is between
+    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsInRangeInclusive(long value, long lowerBound, long upperBound)
+        => (ulong)(value - lowerBound) <= (ulong)(upperBound - lowerBound);
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="value"/> is a valid Unicode scalar
+    /// value, i.e., is in [ U+0000..U+D7FF ], inclusive; or [ U+E000..U+10FFFF ], inclusive.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsValidUnicodeScalar(uint value)
+    {
+        // By XORing the incoming value with 0xD800, surrogate code points
+        // are moved to the range [ U+0000..U+07FF ], and all valid scalar
+        // values are clustered into the single range [ U+0800..U+10FFFF ],
+        // which allows performing a single fast range check.
+
+        return IsInRangeInclusive(value ^ 0xD800U, 0x800U, 0x10FFFFU);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="value"/> is in the range [0..9].
+    /// Otherwise, returns <see langword="false"/>.
+    /// </summary>
+    /// <returns>True if the value is in the range [0..9].</returns>
+    public static bool IsDigit(byte value) => (uint)(value - '0') <= '9' - '0';
+
+    public static int GetUtf8ByteCount(ReadOnlySpan<char> text)
+    {
+        try
+        {
+#if BUILDING_INBOX_LIBRARY
+            return s_utf8Encoding.GetByteCount(text);
+#else
+            if (text.IsEmpty)
+            {
+                return 0;
+            }
+
+            unsafe
+            {
+                fixed (char* charPtr = text)
+                {
+                    return Utf8Encoding.GetByteCount(charPtr, text.Length);
+                }
+            }
+#endif
+        }
+        catch (EncoderFallbackException ex)
+        {
+            // We want to be consistent with the exception being thrown
+            // so the user only has to catch a single exception.
+            // Since we already throw ArgumentException when validating other arguments,
+            // using that exception for failure to encode invalid UTF-16 chars as well.
+            // Therefore, wrapping the EncoderFallbackException around an ArgumentException.
+            throw new TinyhandException("Cannot transcode invalid UTF-16 string.", ex);
+        }
+    }
+
+    public static int GetUtf8FromText(ReadOnlySpan<char> text, Span<byte> dest)
+    {
+        try
+        {
+#if BUILDING_INBOX_LIBRARY
+            return s_utf8Encoding.GetBytes(text, dest);
+#else
+            if (text.IsEmpty)
+            {
+                return 0;
+            }
+
+            unsafe
+            {
+                fixed (char* charPtr = text)
+                {
+                    fixed (byte* destPtr = dest)
+                    {
+                        return Utf8Encoding.GetBytes(charPtr, text.Length, destPtr, dest.Length);
+                    }
+                }
+            }
+#endif
+        }
+        catch (EncoderFallbackException ex)
+        {
+            // We want to be consistent with the exception being thrown
+            // so the user only has to catch a single exception.
+            // Since we already throw ArgumentException when validating other arguments,
+            // using that exception for failure to encode invalid UTF-16 chars as well.
+            // Therefore, wrapping the EncoderFallbackException around an ArgumentException.
+            throw new TinyhandException("Cannot transcode invalid UTF-16 string.", ex);
+        }
+    }
+
+    public static string GetTextFromUtf8(ReadOnlySpan<byte> utf8Text)
+    {
+        try
+        {
+            if (utf8Text.IsEmpty)
+            {
+                return string.Empty;
+            }
+
+            unsafe
+            {
+                fixed (byte* bytePtr = utf8Text)
+                {
+                    return Utf8Encoding.GetString(bytePtr, utf8Text.Length);
+                }
+            }
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new TinyhandException("Invalid UTF-8 text", ex);
+        }
+    }
+
+    public static byte[]? FromBase64UrlToByteArray(byte[] utf8)
+    {
+        try
+        {
+            var st = System.Text.Encoding.UTF8.GetString(utf8);
+            var base64 = st.Replace('-', '+').Replace('_', '/');
+
+            var mod = base64.Length % 4;
+            if (mod == 1)
+            {
+                base64 += "===";
+            }
+            else if (mod == 2)
+            {
+                base64 += "==";
+            }
+            else if (mod == 3)
+            {
+                base64 += "=";
+            }
+
+            return Convert.FromBase64String(base64);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     internal static void Unescape(ReadOnlySpan<byte> source, Span<byte> destination, out int written)
@@ -240,174 +409,6 @@ internal static class TinyhandHelper
             utf8Destination[2] = (byte)(0x80U | ((scalar >> 6) & 0x3FU));
             utf8Destination[3] = (byte)(0x80U | (scalar & 0x3FU));
             bytesWritten = 4;
-        }
-    }
-
-    // Reject any invalid UTF-8 data rather than silently replacing.
-    public static readonly UTF8Encoding Utf8Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
-    /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is between
-    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsInRangeInclusive(uint value, uint lowerBound, uint upperBound)
-        => (value - lowerBound) <= (upperBound - lowerBound);
-
-    /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is between
-    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsInRangeInclusive(int value, int lowerBound, int upperBound)
-        => (uint)(value - lowerBound) <= (uint)(upperBound - lowerBound);
-
-    /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is between
-    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsInRangeInclusive(long value, long lowerBound, long upperBound)
-        => (ulong)(value - lowerBound) <= (ulong)(upperBound - lowerBound);
-
-    /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is a valid Unicode scalar
-    /// value, i.e., is in [ U+0000..U+D7FF ], inclusive; or [ U+E000..U+10FFFF ], inclusive.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsValidUnicodeScalar(uint value)
-    {
-        // By XORing the incoming value with 0xD800, surrogate code points
-        // are moved to the range [ U+0000..U+07FF ], and all valid scalar
-        // values are clustered into the single range [ U+0800..U+10FFFF ],
-        // which allows performing a single fast range check.
-
-        return IsInRangeInclusive(value ^ 0xD800U, 0x800U, 0x10FFFFU);
-    }
-
-    /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is in the range [0..9].
-    /// Otherwise, returns <see langword="false"/>.
-    /// </summary>
-    /// <returns>True if the value is in the range [0..9].</returns>
-    public static bool IsDigit(byte value) => (uint)(value - '0') <= '9' - '0';
-
-    public static int GetUtf8ByteCount(ReadOnlySpan<char> text)
-    {
-        try
-        {
-#if BUILDING_INBOX_LIBRARY
-            return s_utf8Encoding.GetByteCount(text);
-#else
-            if (text.IsEmpty)
-            {
-                return 0;
-            }
-
-            unsafe
-            {
-                fixed (char* charPtr = text)
-                {
-                    return Utf8Encoding.GetByteCount(charPtr, text.Length);
-                }
-            }
-#endif
-        }
-        catch (EncoderFallbackException ex)
-        {
-            // We want to be consistent with the exception being thrown
-            // so the user only has to catch a single exception.
-            // Since we already throw ArgumentException when validating other arguments,
-            // using that exception for failure to encode invalid UTF-16 chars as well.
-            // Therefore, wrapping the EncoderFallbackException around an ArgumentException.
-            throw new TinyhandException("Cannot transcode invalid UTF-16 string.", ex);
-        }
-    }
-
-    public static int GetUtf8FromText(ReadOnlySpan<char> text, Span<byte> dest)
-    {
-        try
-        {
-#if BUILDING_INBOX_LIBRARY
-            return s_utf8Encoding.GetBytes(text, dest);
-#else
-            if (text.IsEmpty)
-            {
-                return 0;
-            }
-
-            unsafe
-            {
-                fixed (char* charPtr = text)
-                {
-                    fixed (byte* destPtr = dest)
-                    {
-                        return Utf8Encoding.GetBytes(charPtr, text.Length, destPtr, dest.Length);
-                    }
-                }
-            }
-#endif
-        }
-        catch (EncoderFallbackException ex)
-        {
-            // We want to be consistent with the exception being thrown
-            // so the user only has to catch a single exception.
-            // Since we already throw ArgumentException when validating other arguments,
-            // using that exception for failure to encode invalid UTF-16 chars as well.
-            // Therefore, wrapping the EncoderFallbackException around an ArgumentException.
-            throw new TinyhandException("Cannot transcode invalid UTF-16 string.", ex);
-        }
-    }
-
-    public static string GetTextFromUtf8(ReadOnlySpan<byte> utf8Text)
-    {
-        try
-        {
-            if (utf8Text.IsEmpty)
-            {
-                return string.Empty;
-            }
-
-            unsafe
-            {
-                fixed (byte* bytePtr = utf8Text)
-                {
-                    return Utf8Encoding.GetString(bytePtr, utf8Text.Length);
-                }
-            }
-        }
-        catch (DecoderFallbackException ex)
-        {
-            throw new TinyhandException("Invalid UTF-8 text", ex);
-        }
-    }
-
-    public static byte[]? FromBase64UrlToByteArray(byte[] utf8)
-    {
-        try
-        {
-            var st = System.Text.Encoding.UTF8.GetString(utf8);
-            var base64 = st.Replace('-', '+').Replace('_', '/');
-
-            var mod = base64.Length % 4;
-            if (mod == 1)
-            {
-                base64 += "===";
-            }
-            else if (mod == 2)
-            {
-                base64 += "==";
-            }
-            else if (mod == 3)
-            {
-                base64 += "=";
-            }
-
-            return Convert.FromBase64String(base64);
-        }
-        catch
-        {
-            return null;
         }
     }
 }

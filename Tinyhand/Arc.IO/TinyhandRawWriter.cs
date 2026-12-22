@@ -17,9 +17,6 @@ public ref struct TinyhandRawWriter
     public static TinyhandRawWriter CreateFromBytePool(int initialBufferSize = TinyhandSerializer.InitialBufferSize)
         => new(BytePool.Default.Rent(initialBufferSize));
 
-    internal static TinyhandRawWriter CreateFromThreadStaticBuffer()
-        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer() };
-
     private ByteBufferWriter writer;
 
     public TinyhandRawWriter(IBufferWriter<byte> writer)
@@ -283,6 +280,9 @@ public ref struct TinyhandRawWriter
         WriteBigEndian(value, span.Slice(1));
         this.writer.Advance(5);
     }
+
+    internal static TinyhandRawWriter CreateFromThreadStaticBuffer()
+        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer() };
 
     private static void WriteBigEndian(short value, Span<byte> span) => WriteBigEndian(unchecked((ushort)value), span);
 

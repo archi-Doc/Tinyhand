@@ -17,6 +17,10 @@ namespace Arc.Visceral;
 public class VisceralBody<T>
     where T : VisceralObjectBase<T>, new()
 {
+    public static readonly DiagnosticDescriptor Error_DebugAssert = new DiagnosticDescriptor(
+        id: "TG000", title: "Debug.Assert()", messageFormat: "{0}",
+        category: "TinyhandGenerator", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
     // Per-run caches: never retain symbols from another compilation or generator invocation.
     private readonly Dictionary<ISymbol, string> fullNamePrefixes = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, string> regionalNamePrefixes = new(SymbolEqualityComparer.Default);
@@ -30,10 +34,6 @@ public class VisceralBody<T>
     {
         this.Context2 = context;
     }
-
-    public static readonly DiagnosticDescriptor Error_DebugAssert = new DiagnosticDescriptor(
-        id: "TG000", title: "Debug.Assert()", messageFormat: "{0}",
-        category: "TinyhandGenerator", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     [System.Diagnostics.Conditional("DEBUG")]
     public void DebugAssert(bool condition, string errorMessage)

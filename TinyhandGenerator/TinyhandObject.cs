@@ -4667,10 +4667,13 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         {
             // Include the MessagePack header in the constant span to write each key in one operation.
             var utf8 = Encoding.UTF8.GetBytes(x.Name!);
-            var header = utf8.Length < 32 ? new byte[] { (byte)(0xa0 | utf8.Length) }
-                : utf8.Length <= byte.MaxValue ? new byte[] { 0xd9, (byte)utf8.Length }
-                : utf8.Length <= ushort.MaxValue ? new byte[] { 0xda, (byte)(utf8.Length >> 8), (byte)utf8.Length }
-                : new byte[] { 0xdb, (byte)(utf8.Length >> 24), (byte)(utf8.Length >> 16), (byte)(utf8.Length >> 8), (byte)utf8.Length };
+            var header = utf8.Length < 32
+                ? new byte[] { (byte)(0xa0 | utf8.Length) }
+                : utf8.Length <= byte.MaxValue
+                    ? new byte[] { 0xd9, (byte)utf8.Length }
+                    : utf8.Length <= ushort.MaxValue
+                        ? new byte[] { 0xda, (byte)(utf8.Length >> 8), (byte)utf8.Length }
+                        : new byte[] { 0xdb, (byte)(utf8.Length >> 24), (byte)(utf8.Length >> 16), (byte)(utf8.Length >> 8), (byte)utf8.Length };
             ssb.AppendLine($"writer.WriteRaw([{string.Join(", ", header.Concat(utf8))}]);");
             if (x.Member is not null)
             {

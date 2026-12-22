@@ -12,7 +12,7 @@ using Tinyhand.Formatters;
 
 namespace Tinyhand.Resolvers;
 
-/// <summary>Statically typed entry points used by generated registration code.</summary>
+/// <content>Statically typed entry points used by generated registration code.</content>
 public sealed partial class GeneratedResolver
 {
     public static void RegisterListFormatter<T1>()

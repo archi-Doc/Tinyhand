@@ -241,20 +241,20 @@ public partial class SecurityStringValue : IStringConvertible<SecurityStringValu
 
     public static int MaxStringLength => -1;
 
-    public static bool TryParse(ReadOnlySpan<char> source, out SecurityStringValue? instance, out int read, IConversionOptions? conversionOptions = default)
+    public static bool TryParse(ReadOnlySpan<char> source, out SecurityStringValue? instance, out int charsRead, IConversionOptions? conversionOptions = default)
     {
         var success = source.StartsWith("ok", StringComparison.Ordinal);
-        read = success ? 2 : 0;
+        charsRead = success ? 2 : 0;
         instance = new SecurityStringValue { Value = success ? 1 : -1 };
         return success;
     }
 
     public int GetStringLength() => 2;
 
-    public bool TryFormat(Span<char> destination, out int written, IConversionOptions? conversionOptions = default)
+    public bool TryFormat(Span<char> destination, out int charsWritten, IConversionOptions? conversionOptions = default)
     {
         var success = "ok".AsSpan().TryCopyTo(destination);
-        written = success ? 2 : 0;
+        charsWritten = success ? 2 : 0;
         return success;
     }
 }

@@ -85,10 +85,12 @@ public class GeneratorAllocationRegressionTest
     [Fact]
     public void NamePrefixesDistinguishConstructedContainingTypesAndFormats()
     {
-        var compilation = CSharpCompilation.Create("Prefixes", [CSharpSyntaxTree.ParseText("""
+        var compilation = CSharpCompilation.Create("Prefixes", [
+            CSharpSyntaxTree.ParseText("""
             namespace Alpha { public class Outer<T> { public class Inner<U> { public U Value; } } }
             namespace Beta { public class Outer<T> { public class Inner<U> { public U Value; } } }
-            """, cancellationToken: TestContext.Current.CancellationToken)], [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+            """, cancellationToken: TestContext.Current.CancellationToken),
+        ], [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
         var body = new VisceralBody<TinyhandObject>((GeneratorExecutionContext?)null);
         foreach (var ns in new[] { "Alpha", "Beta" })
         {

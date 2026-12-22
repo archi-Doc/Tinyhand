@@ -298,7 +298,7 @@ public class H2HSandbox
     [Benchmark]
     public string SerializeMessagePackStringUtf8()
     {
-        return MessagePack.MessagePackSerializer.SerializeToJson(this.h2h2);
+        return MessagePack.MessagePackSerializer.ConvertToJson(MessagePack.MessagePackSerializer.Serialize(this.h2h2));
     }
 
     [Benchmark]

@@ -13,23 +13,6 @@ namespace Tinyhand;
 /// <typeparam name="TValue">The type of value.</typeparam>
 internal class Utf8Hashtable<TValue>
 { // HashTable for UTF-8 .
-    private static uint CalculateCapacity(uint collectionSize)
-    {
-        collectionSize *= 2;
-        uint capacity = 1;
-        while (capacity < collectionSize)
-        {
-            capacity <<= 1;
-        }
-
-        if (capacity < 8)
-        {
-            return 8;
-        }
-
-        return capacity;
-    }
-
     public Utf8Hashtable(uint capacity = 4)
     {
         var size = CalculateCapacity(capacity);
@@ -112,6 +95,23 @@ internal class Utf8Hashtable<TValue>
                 Volatile.Write(ref this.hashTable[n], null);
             }
         }
+    }
+
+    private static uint CalculateCapacity(uint collectionSize)
+    {
+        collectionSize *= 2;
+        uint capacity = 1;
+        while (capacity < collectionSize)
+        {
+            capacity <<= 1;
+        }
+
+        if (capacity < 8)
+        {
+            return 8;
+        }
+
+        return capacity;
     }
 
     private void RebuildTable()

@@ -286,10 +286,13 @@ internal class TinyhandGenerateMemberGroup
         else if (element is DoubleValue valueDouble)
         {// long
             var value = valueDouble.ValueDouble;
-            return ("double", double.IsNaN(value) ? "double.NaN" :
-                double.IsPositiveInfinity(value) ? "double.PositiveInfinity" :
-                double.IsNegativeInfinity(value) ? "double.NegativeInfinity" :
-                value.ToString("R", CultureInfo.InvariantCulture) + "d");
+            return ("double", double.IsNaN(value)
+                ? "double.NaN"
+                : double.IsPositiveInfinity(value)
+                    ? "double.PositiveInfinity"
+                    : double.IsNegativeInfinity(value)
+                        ? "double.NegativeInfinity"
+                        : value.ToString("R", CultureInfo.InvariantCulture) + "d");
         }
 
         return (null, null);

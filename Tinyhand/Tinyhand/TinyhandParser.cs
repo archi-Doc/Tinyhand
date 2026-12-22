@@ -354,12 +354,12 @@ public static class TinyhandParser
         byte[]? tempArray = null;
 
         // For performance, avoid obtaining actual byte count unless memory usage is higher than the threshold.
-        Span<byte> utf8 = text.Length <= (ArrayPoolMaxSizeBeforeUsingNormalAlloc / TinyhandConstants.MaxExpansionFactorWhileTranscoding) ?
+        Span<byte> utf8 = text.Length <= (ArrayPoolMaxSizeBeforeUsingNormalAlloc / TinyhandConstants.MaxExpansionFactorWhileTranscoding)
             // Use a pooled alloc.
-            tempArray = ArrayPool<byte>.Shared.Rent(text.Length * TinyhandConstants.MaxExpansionFactorWhileTranscoding) :
+            ? tempArray = ArrayPool<byte>.Shared.Rent(text.Length * TinyhandConstants.MaxExpansionFactorWhileTranscoding)
             // Use a normal alloc since the pool would create a normal alloc anyway based on the threshold (per current implementation)
             // and by using a normal alloc we can avoid the Clear().
-            new byte[TinyhandHelper.GetUtf8ByteCount(text.AsSpan())];
+            : new byte[TinyhandHelper.GetUtf8ByteCount(text.AsSpan())];
 
         try
         {

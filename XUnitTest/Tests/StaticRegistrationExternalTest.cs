@@ -118,8 +118,9 @@ public partial class StaticRegistrationGeneratorTest
     public void ReferencedTypeUsesActualInterfaces(bool implemented, bool immutable = false)
     {
         var options = new CSharpParseOptions(LanguageVersion.Preview);
-        var source = implemented ? ManualModelSource("[TinyhandObject(External = true)]") :
-            "[Tinyhand.TinyhandObject(External = true)] public class Model { }";
+        var source = implemented
+            ? ManualModelSource("[TinyhandObject(External = true)]")
+            : "[Tinyhand.TinyhandObject(External = true)] public class Model { }";
         if (immutable)
         {
             source = "[Tinyhand.TinyhandObject(AddImmutable = true)] public partial class Model { [Tinyhand.Key(0)] public int Number { get; set; } }";
