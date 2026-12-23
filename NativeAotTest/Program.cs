@@ -31,6 +31,8 @@ var identifier = TinyhandTypeIdentifier.GetTypeIdentifier<Item>();
 var encoded = TinyhandTypeIdentifier.TrySerialize(identifier, item);
 Check(TinyhandTypeIdentifier.TryDeserialize(identifier, encoded.ByteArray) is Item { Number: 42 }, "type identifier");
 Check(TinyhandTypeIdentifier.TryReconstruct(identifier) is Item, "identifier reconstruction");
+var genericIdentifier = (uint)Arc.Crypto.FarmHash.Hash64("System.Collections.Generic.Dictionary`2[System.String,Envelope`1[Item[]]]"); // The identifiers must be the same as in the JIT runtime.
+Check(TinyhandTypeIdentifier.TryReconstruct(genericIdentifier) is Dictionary<string, Envelope<Item[]>>, "identifier of a generic type");
 var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
 try
 {

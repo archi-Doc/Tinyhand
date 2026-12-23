@@ -414,6 +414,7 @@ public static class TinyhandTypeIdentifier
     /// Registers the specified type <typeparamref name="T"/> for type identifier mapping.
     /// </summary>
     /// <typeparam name="T">The type to register for type identifier mapping.</typeparam>
+    /// <exception cref="InvalidOperationException">Another type with the same identifier is already registered.</exception>
     public static void Register<T>()
     {
         if (Volatile.Read(ref TypeCache<T>.Registered))
@@ -421,10 +422,10 @@ public static class TinyhandTypeIdentifier
             return;
         }
 
-        var methods = MethodClass<T>.Instance;
-        if (!Methods.TryAdd(TypeCache<T>.Identifier, methods) && Methods[TypeCache<T>.Identifier].Type != typeof(T))
-        {
-            throw new InvalidOperationException($"Type identifier collision: {typeof(T)}.");
+        var registeredType = Methods.GetOrAdd(TypeCache<T>.Identifier, MethodClass<T>.Instance).Type;
+        if (registeredType != typeof(T))
+        {// Types which differ only in the assembly have the same identifier, so the assemblies are part of the message.
+            throw new InvalidOperationException($"Type identifier collision: {typeof(T).AssemblyQualifiedName} and {registeredType.AssemblyQualifiedName}.");
         }
 
         Volatile.Write(ref TypeCache<T>.Registered, true);
@@ -442,6 +443,7 @@ public static class TinyhandTypeIdentifier
     /// <summary>
     /// Gets the type identifier of the specified type <typeparamref name="T"/>.
     /// </summary>
+    /// <remarks>The identifier does not depend on the versions of .NET and of the assemblies, see <see cref="GetTypeIdentifier(Type)"/>.</remarks>
     /// <typeparam name="T">The type for which to get the identifier.</typeparam>
     /// <returns>The type identifier as a <see cref="uint"/>.</returns>
     public static uint GetTypeIdentifier<T>()
@@ -450,9 +452,13 @@ public static class TinyhandTypeIdentifier
     /// <summary>
     /// Gets the type identifier for the specified <see cref="Type"/>.
     /// </summary>
+    /// <remarks>
+    /// The identifier is derived from the names of the type and its type arguments, including the namespaces but not the assemblies.<br/>
+    /// It does not depend on the versions of .NET and of the assemblies, and changes only if one of these types is renamed or moved to another namespace.
+    /// </remarks>
     /// <param name="type">The type for which to get the identifier.</param>
     /// <returns>The type identifier as a <see cref="uint"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint GetTypeIdentifier(Type type)
-        => TypeToTypeIdentifier.GetOrAdd(type, x => (uint)Arc.Crypto.FarmHash.Hash64(x.FullName ?? string.Empty));
+        => TypeToTypeIdentifier.GetOrAdd(type, static x => (uint)Arc.Crypto.FarmHash.Hash64(x.ToString())); // Not Type.FullName, which contains the assembly versions of the type arguments.
 }

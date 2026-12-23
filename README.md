@@ -533,7 +533,7 @@ Place assembly attributes after `using` directives and before type declarations 
 
 An explicit `TinyhandRegister` for an unverified external type reports informational diagnostic `THAOT004`. It does not force Tinyhand to generate an implementation. `THAOT001` reports inaccessible registration scopes, `THAOT002` reports recursively expanding type graphs, and `THAOT003` reports open registration roots.
 
-`TinyhandTypeIdentifier` dispatches operations for registered types by a 32-bit identifier. Generated and built-in types register automatically; manual registrations use `Register<T>()`. Use `RegisterStringConvertible<T>()` for manually registered types needing their static string parser. Identifiers derive from type names, so renaming a type affects identifier-based persistence.
+`TinyhandTypeIdentifier` dispatches operations for registered types by a 32-bit identifier. Generated and built-in types register automatically; manual registrations use `Register<T>()`. Use `RegisterStringConvertible<T>()` for manually registered types needing their static string parser. Identifiers derive from the names of the type and its type arguments, including namespaces but not assemblies. They are therefore the same on every .NET version, but renaming a type affects identifier-based persistence. Up to version 0.150.0, identifiers of closed generic types such as `List<int>` or `int?` also depended on assembly versions, so persisted identifiers of these types differ from the current ones.
 
 See [NativeAOT setup and migration notes](doc/NativeAOT.md) for diagnostics, publishing commands, and verification details.
 
