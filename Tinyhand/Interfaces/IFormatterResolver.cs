@@ -2,6 +2,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using Tinyhand.Resolvers;
 
 namespace Tinyhand;
 
@@ -31,9 +32,8 @@ public static class FormatterResolverExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ITinyhandFormatter<T> GetFormatter<T>(this IFormatterResolver resolver)
     {
-        ITinyhandFormatter<T>? formatter;
-
-        formatter = resolver.TryGetFormatter<T>();
+        // A generic method of an interface is slow to call, so the resolver used by the standard options is called directly.
+        var formatter = ReferenceEquals(resolver, StandardResolver.Instance) ? StandardResolver.Instance.TryGetFormatter<T>() : resolver.TryGetFormatter<T>();
         if (formatter == null)
         {
             Throw(typeof(T), resolver);

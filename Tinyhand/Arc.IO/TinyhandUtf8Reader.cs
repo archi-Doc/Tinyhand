@@ -122,7 +122,7 @@ public ref struct TinyhandUtf8Reader
         {
             if (this.valueBinary is null && this.AtomType == TinyhandAtomType.Binary)
             {
-                var decoded = new byte[Arc.Crypto.FastBase64Url.GetDecodedLength(this.ValueSpan)];
+                var decoded = new byte[this.GetBase64DecodedLength()];
                 if (!Arc.Crypto.FastBase64Url.TryDecode(this.ValueSpan, decoded, out _))
                 {
                     this.ThrowBase64Exception();
@@ -156,7 +156,7 @@ public ref struct TinyhandUtf8Reader
     /// Initializes a new instance of the <see cref="TinyhandUtf8Reader"/> struct.
     /// </summary>
     /// <param name="utf8Data">The UTF-8 text.</param>
-    /// <param name="readContextualInformation"><see langword="true"/> to return separators, line feeds and comments as atoms.</param>
+    /// <param name="readContextualInformation"><see langword="true"/> to return line feeds as atoms, and to leave the line feed after a comment to the next atom.</param>
     /// <param name="ignoreSeparators"><see langword="true"/> to treat separators (',' and ';') as white space, so that no <see cref="TinyhandAtomType.Separator"/> atom is produced.</param>
     internal TinyhandUtf8Reader(ReadOnlySpan<byte> utf8Data, bool readContextualInformation, bool ignoreSeparators)
     {
@@ -201,16 +201,9 @@ public ref struct TinyhandUtf8Reader
         this.bytePositionInLine = InitialLinePosition;
     }
 
-    private string ExceptionMessage(string message) => string.Format($"Line: {this.lineNumber}, Byte Position: {this.BytePositionInLine}, {message}");
-
     internal void ThrowException(string message)
     {
-        throw new TinyhandException(this.ExceptionMessage(message));
-    }
-
-    internal void ThrowException(string message, Exception innerException)
-    {
-        throw new TinyhandException(this.ExceptionMessage(message), innerException);
+        throw new TinyhandException($"Line: {this.lineNumber}, Byte Position: {this.BytePositionInLine}, {message}");
     }
 
     /// <summary>
@@ -219,6 +212,23 @@ public ref struct TinyhandUtf8Reader
     internal void ThrowBase64Exception()
     {
         throw new TinyhandException($"Line: {this.AtomLineNumber}, Byte Position: {this.AtomBytePositionInLine + 2}, Cannot decode Base64 string.");
+    }
+
+    /// <summary>
+    /// Gets the decoded length of the Base64 text of the current atom. An invalid length or padding is reported like any other Base64 error.
+    /// </summary>
+    /// <returns>The decoded length in bytes.</returns>
+    internal int GetBase64DecodedLength()
+    {
+        try
+        {
+            return Arc.Crypto.FastBase64Url.GetDecodedLength(this.ValueSpan);
+        }
+        catch (FormatException)
+        {
+            this.ThrowBase64Exception();
+            return 0;
+        }
     }
 
     internal void ThrowUnexpectedCharacterException(byte b)
@@ -383,6 +393,8 @@ public ref struct TinyhandUtf8Reader
         b = localBuffer[position];
 
 Token:
+        this.AtomLineNumber = this.lineNumber; // A group that is opened by the indentation starts at its first token.
+        this.AtomBytePositionInLine = this.bytePositionInLine & BytePositionMask;
         if ((this.bytePositionInLine & LineFeedFlag) == 0 &&
             b != TinyhandConstants.Slash &&
             b != TinyhandConstants.NumberSign)
@@ -404,8 +416,6 @@ Token:
             }
         }
 
-        this.AtomLineNumber = this.lineNumber;
-        this.AtomBytePositionInLine = this.bytePositionInLine & BytePositionMask;
         switch (b)
         {
             case TinyhandConstants.OpenBrace: // {
@@ -416,7 +426,11 @@ Token:
                 return true;
 
             case TinyhandConstants.CloseBrace: // }
-                this.groupStack.AddCloseBracket();
+                if (!this.groupStack.TryAddCloseBracket())
+                {
+                    this.ThrowException("Close brace without a matching open brace.");
+                }
+
                 this.AtomType = this.groupStack.GetGroup();
                 this.ValueSpan = localBuffer.Slice(position, 1);
                 this.AddPosition(1);
@@ -441,7 +455,7 @@ Token:
 
             case TinyhandConstants.NumberSign: // #
                 this.AtomType = TinyhandAtomType.Comment;
-                this.ReadComment2();
+                this.ReadSingleLineComment(position);
                 return true;
 
             default: // Number, Binary, Modifier/Value, Identifier/Limited identifier
@@ -484,10 +498,9 @@ Token:
                 if (raw[0] == TinyhandConstants.ModifierPrefix)
                 {// Modifier
                     this.ValueSpan = raw.Slice(1);
-                    this.AddPosition(1);
                     if (this.ProcessModifier())
                     {
-                        this.AddPosition(this.ValueSpan.Length);
+                        this.AddPosition(raw.Length);
                         return true;
                     }
                 }
@@ -518,13 +531,12 @@ Unexpected_Symbol:
         { // @ Special Identifier
             type = TinyhandAtomType.SpecialIdentifier;
             this.ValueSpan = this.ValueSpan.Slice(1);
-            this.AddPosition(1);
-
             if (this.ValueSpan.Length == 0)
             {
                 return false;
             }
 
+            this.AddPosition(1);
             var b = this.ValueSpan[0];
             if (TinyhandHelper.IsDigit(b) || b == (byte)'+' || b == (byte)'-')
             { // Number
@@ -621,159 +633,73 @@ Unexpected_Symbol:
             return;
         }
 
-        ReadOnlySpan<byte> localBuffer = this.buffer;
-        if (localBuffer[this.Position] == TinyhandConstants.Slash)
+        var b = this.buffer[this.Position];
+        if (b == TinyhandConstants.Slash)
         { // Single line comment.
-            for (var remaining = localBuffer.Length - this.Position; remaining > 0;)
-            {
-                var val = localBuffer[this.Position];
-
-                if (val == TinyhandConstants.LineFeed)
-                { // \n
-                    if (localBuffer[this.Position - 1] == TinyhandConstants.CarriageReturn)
-                    {
-                        this.ValueSpan = localBuffer.Slice(startPosition, this.Position - 1 - startPosition);
-                    }
-                    else
-                    {
-                        this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
-                    }
-
-                    if (!this.readContextualInformation)
-                    {
-                        this.AddPosition(1);
-                        this.IncrementLineNumber();
-                    }
-                    return;
-                }
-
-                if (val == 0xE2 && remaining >= 3 && localBuffer[this.Position + 1] == 0x80)
-                {
-                    if (localBuffer[this.Position + 2] == 0xA8 || localBuffer[this.Position + 2] == 0xA9)
-                    {// U+2028- U+2029, E2 80 A8 to E2 80 A9
-                        this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
-                        if (!this.readContextualInformation)
-                        {
-                            this.AddPosition(3);
-                            this.IncrementLineNumber();
-                        }
-
-                        return;
-                    }
-                }
-
-                // other
-                remaining--;
-                this.AddPosition(1);
-            }
-
-            // The comment is terminated by the end of the data.
-            this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
+            this.ReadSingleLineComment(startPosition);
         }
-        else if (localBuffer[this.Position] == TinyhandConstants.Asterisk)
+        else if (b == TinyhandConstants.Asterisk)
         { // Multi line comment.
             this.AddPosition(1); // Skip asterisk, so that "/*/" does not close the comment.
-            for (var remaining = localBuffer.Length - this.Position; remaining > 0;)
-            {
-                var val = localBuffer[this.Position];
-
-                if (val == TinyhandConstants.LineFeed)
-                { // \n
-                    remaining--;
-                    this.AddPosition(1);
-                    this.IncrementLineNumber();
-                    continue;
-                }
-
-                if (val == 0xE2 && remaining >= 3 && localBuffer[this.Position + 1] == 0x80)
-                {
-                    if (localBuffer[this.Position + 2] == 0xA8 || localBuffer[this.Position + 2] == 0xA9)
-                    {// U+2028- U+2029, E2 80 A8 to E2 80 A9
-                        remaining -= 3;
-                        this.AddPosition(3);
-                        this.IncrementLineNumber();
-                        continue;
-                    }
-                }
-
-                if (val == TinyhandConstants.Asterisk && remaining >= 2 && localBuffer[this.Position + 1] == TinyhandConstants.Slash)
-                { // "*/" to exit.
-                    this.AddPosition(2);
-                    this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
-                    return;
-                }
-
-                // other
-                remaining--;
-                this.AddPosition(1);
-            }
-
-            // The comment is terminated by the end of the data.
-            this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
+            var length = this.buffer.Slice(this.Position).IndexOf("*/"u8);
+            this.AdvanceLines(length < 0 ? this.Remaining : length + 2); // The comment may be terminated by the end of the data.
+            this.ValueSpan = this.buffer.Slice(startPosition, this.Position - startPosition);
         }
         else
         { // Unexpected character.
-            this.ThrowUnexpectedCharacterException(localBuffer[this.Position]);
+            this.ThrowUnexpectedCharacterException(b);
         }
     }
 
-    private void ReadComment2()
+    private void ReadSingleLineComment(int startPosition)
     {
-        var startPosition = this.Position;
-        this.AddPosition(1); // Skip slash.
-        if (this.Position == this.Length)
-        { // No data left.
+        var comment = this.buffer.Slice(startPosition);
+        var index = TinyhandTextScanner.IndexOfLineBreak(comment, out var lineBreakLength);
+        if (index < 0)
+        {// The comment is terminated by the end of the data.
+            this.ValueSpan = comment;
+            this.AddPosition(this.Remaining);
             return;
         }
 
-        ReadOnlySpan<byte> localBuffer = this.buffer;
-        { // Single line comment.
-            for (var remaining = localBuffer.Length - this.Position; remaining > 0;)
+        this.ValueSpan = comment.Slice(0, lineBreakLength == 1 && comment[index - 1] == TinyhandConstants.CarriageReturn ? index - 1 : index);
+        this.AddPosition(startPosition + index - this.Position);
+        if (!this.readContextualInformation)
+        {
+            this.AddPosition(lineBreakLength);
+            this.IncrementLineNumber();
+        }
+    }
+
+    /// <summary>
+    /// Advances the position over text that can contain line breaks.
+    /// </summary>
+    private void AdvanceLines(int length)
+    {
+        while (true)
+        {
+            var index = TinyhandTextScanner.IndexOfLineBreak(this.buffer.Slice(this.Position, length), out var lineBreakLength);
+            if (index < 0)
             {
-                var val = localBuffer[this.Position];
-
-                if (val == TinyhandConstants.LineFeed)
-                { // \n
-                    if (localBuffer[this.Position - 1] == TinyhandConstants.CarriageReturn)
-                    {
-                        this.ValueSpan = localBuffer.Slice(startPosition, this.Position - 1 - startPosition);
-                    }
-                    else
-                    {
-                        this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
-                    }
-
-                    if (!this.readContextualInformation)
-                    {
-                        this.AddPosition(1);
-                        this.IncrementLineNumber();
-                    }
-                    return;
-                }
-
-                if (val == 0xE2 && remaining >= 3 && localBuffer[this.Position + 1] == 0x80)
-                {
-                    if (localBuffer[this.Position + 2] == 0xA8 || localBuffer[this.Position + 2] == 0xA9)
-                    {// U+2028- U+2029, E2 80 A8 to E2 80 A9
-                        this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
-                        if (!this.readContextualInformation)
-                        {
-                            this.AddPosition(3);
-                            this.IncrementLineNumber();
-                        }
-
-                        return;
-                    }
-                }
-
-                // other
-                remaining--;
-                this.AddPosition(1);
+                this.AddPosition(length);
+                return;
             }
 
-            // The comment is terminated by the end of the data.
-            this.ValueSpan = localBuffer.Slice(startPosition, this.Position - startPosition);
+            length -= index + lineBreakLength;
+            this.AddPosition(index + lineBreakLength);
+            this.IncrementLineNumber();
         }
+    }
+
+    /// <summary>
+    /// Advances the position over a string. Its line breaks are counted, so that the positions of the following atoms stay correct,
+    /// but the string is a value within a line, so the line feed flag (the indentation of the line is already processed) is kept.
+    /// </summary>
+    private void AdvanceLinesInValue(int length)
+    {
+        var lineFeedFlag = this.bytePositionInLine & LineFeedFlag;
+        this.AdvanceLines(length);
+        this.bytePositionInLine |= lineFeedFlag;
     }
 
     /// <summary>
@@ -796,61 +722,31 @@ Unexpected_Symbol:
         return localBuffer.Slice(0, position);
     }
 
+    /// <summary>
+    /// Gets the length of the single-line string that starts at the current position.
+    /// </summary>
+    /// <param name="q">The quote.</param>
     /// <param name="hasEscape">Receives whether the string contains an escape sequence.
     /// When it does not, the string is a verbatim slice of the source and needs no unescaping.</param>
-    private int GetQuotedStringLength(ReadOnlySpan<byte> utf8, byte q, out bool hasEscape)
+    /// <returns>The length without the closing quote.</returns>
+    private int GetQuotedStringLength(byte q, out bool hasEscape)
     {
-        int count;
         hasEscape = false;
-
-        for (count = 0; count < utf8.Length; count++)
+        var end = TinyhandTextScanner.FindEndOfShortString(this.buffer, this.Position, q);
+        if (end < 0)
         {
-            if (utf8[count] < 0x20)
+            end = TinyhandTextScanner.FindEndOfString(this.buffer, this.Position, q, out hasEscape);
+            if (end >= this.buffer.Length)
+            {
+                this.ThrowUnexpectedEndException();
+            }
+            else if (this.buffer[end] != q)
             {
                 this.ThrowException("\"Single-line literal\" cannot contain control characters. Use \"\"\"Multi-line literal\"\"\" instead.");
             }
-            else if (utf8[count] == q)
-            { // "
-                return count;
-            }
-            else if (utf8[count] == TinyhandConstants.BackSlash)
-            {
-                hasEscape = true;
-                if (count + 1 < utf8.Length)
-                { // Skip \?
-                    count++;
-                }
-            }
         }
 
-        this.ThrowUnexpectedEndException();
-        return count;
-    }
-
-    private int Get3QuotedStringLength(ReadOnlySpan<byte> utf8, byte q)
-    {
-        int count;
-
-        for (count = 0; count < utf8.Length; count++)
-        {
-            if (utf8[count] < 0x20)
-            {
-                if (utf8[count] < 0x09 || utf8[count] > 0x0D)
-                {
-                    this.ThrowException("A literal can not contain control characters except CR/LF.");
-                }
-            }
-            else if (utf8[count] == q)
-            { // "
-                if ((count + 2 < utf8.Length) && utf8[count + 1] == q && utf8[count + 2] == q)
-                { // """
-                    return count;
-                }
-            }
-        }
-
-        this.ThrowUnexpectedEndException();
-        return count;
+        return end - this.Position;
     }
 
     private bool ReadQuote(byte q)
@@ -860,46 +756,40 @@ Unexpected_Symbol:
         if (this.Remaining >= 2 && this.buffer[this.Position] == q && this.buffer[this.Position + 1] == q)
         { // """Triple quoted string""". Multi-line literal.
             this.AddPosition(2); // Skip 2 quotes.
-            var stringSpan = this.buffer.Slice(this.Position);
-            var length = this.Get3QuotedStringLength(stringSpan, q);
-            this.ValueSpan = stringSpan.Slice(0, length);
-
-            this.AddPosition(length + 3); // String + 3 quotes.
-
-            // Count the line breaks in the literal so that the positions of the following atoms stay correct.
-            var lineStart = 0;
-            for (var i = 0; i < length; i++)
+            var end = TinyhandTextScanner.FindEndOfLiteral(this.buffer, this.Position, q);
+            if (end >= this.buffer.Length)
             {
-                var lineBreak = stringSpan[i] == TinyhandConstants.LineFeed
-                    ? 1
-                    : (stringSpan[i] == 0xE2 && i + 2 < length && stringSpan[i + 1] == 0x80 && (stringSpan[i + 2] == 0xA8 || stringSpan[i + 2] == 0xA9)) ? 3 : 0;
-                if (lineBreak != 0)
-                {// \n or U+2028- U+2029, E2 80 A8 to E2 80 A9
-                    i += lineBreak - 1;
-                    lineStart = i + 1;
-                    this.lineNumber++;
-                }
+                this.ThrowUnexpectedEndException();
+            }
+            else if (this.buffer[end] != q)
+            {
+                this.ThrowException("A literal can not contain control characters except CR/LF.");
             }
 
-            if (lineStart != 0)
-            {// The literal is a value within a line, so the line feed flag (the indentation of the line is already processed) is kept.
-                this.bytePositionInLine = (this.bytePositionInLine & LineFeedFlag) | (InitialLinePosition + length - lineStart + 3);
-            }
+            var length = end - this.Position;
+            this.ValueSpan = this.buffer.Slice(this.Position, length);
+            this.AdvanceLinesInValue(length + 3); // String + 3 quotes.
             this.AtomType = TinyhandAtomType.String;
             this.ValueLong = 1; // Triple quoted.
         }
         else
         { // "single line string" or 'string'
-            var stringSpan = this.buffer.Slice(this.Position);
-            var length = this.GetQuotedStringLength(stringSpan, q, out var hasEscape);
+            var length = this.GetQuotedStringLength(q, out var hasEscape);
 
             // Without an escape sequence the string is a verbatim slice of the source,
             // so unescaping can be skipped entirely.
-            this.ValueSpan = hasEscape
-                ? this.Unescape(stringSpan.Slice(0, length))
-                : stringSpan.Slice(0, length);
+            var stringSpan = this.buffer.Slice(this.Position, length);
+            if (hasEscape)
+            {// A backslash can be followed by a line feed.
+                this.ValueSpan = this.Unescape(stringSpan);
+                this.AdvanceLinesInValue(length + 1); // String + quote.
+            }
+            else
+            {
+                this.ValueSpan = stringSpan;
+                this.AddPosition(length + 1); // String + quote.
+            }
 
-            this.AddPosition(length + 1); // String + quote.
             this.AtomType = TinyhandAtomType.String;
         }
         return true;
@@ -918,7 +808,16 @@ Unexpected_Symbol:
             this.unescapeBuffer = new byte[Math.Max(source.Length, MinimumUnescapeBufferLength)];
         }
 
-        TinyhandHelper.Unescape(source, this.unescapeBuffer, out var written);
+        var written = 0;
+        try
+        {
+            TinyhandHelper.Unescape(source, this.unescapeBuffer, out written);
+        }
+        catch (TinyhandException)
+        {// Report the position of the string.
+            this.ThrowException("Invalid \\u escape sequence.");
+        }
+
         return this.unescapeBuffer.AsSpan(0, written);
     }
 
@@ -927,9 +826,8 @@ Unexpected_Symbol:
         this.AddPosition(2); // Skip b"
 
         // "single line string" or 'string'
-        var stringSpan = this.buffer.Slice(this.Position);
-        var length = this.GetQuotedStringLength(stringSpan, q, out _);
-        this.ValueSpan = stringSpan.Slice(0, length);
+        var length = this.GetQuotedStringLength(q, out _);
+        this.ValueSpan = this.buffer.Slice(this.Position, length);
 
         // The Base64 text is decoded lazily by ValueBinary.
         this.AddPosition(length + 1); // String + quote.

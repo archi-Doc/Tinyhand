@@ -206,7 +206,7 @@ public class TrustedDataSecurityTest
     private static void Decompress(byte[] data, IBufferWriter<byte> writer)
     {
         var reader = new TinyhandReader(data, TinyhandSecurity.TrustedData);
-        TinyhandSerializer.TryDecompress(ref reader, writer);
+        TinyhandSerializer.TryDecompress(ref reader, ref writer);
     }
 
     private static void ReapplyTrustedPolicy(TinyhandSecurity initial)

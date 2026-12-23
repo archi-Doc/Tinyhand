@@ -61,6 +61,7 @@ Check(TinyhandTypeIdentifier.TryParseOrDeserializeFromString(stringIdentifier, "
 PrivateTypes.Verify();
 GenericScope<int>.Verify();
 GenericHelpers.Verify(new HelperItem { Number = 91 });
+InheritedAccessors.Verify(item);
 var named = Roundtrip(new NamedCollections { Values = [1, 2, 3] });
 Check(named.Values.SequenceEqual([1, 2, 3]), "constant string keys and primitive list");
 Check(ReferenceEquals(named.Empty, Array.Empty<Item>()), "empty generated array");
@@ -193,6 +194,56 @@ public static class GenericHelpers
         {
             throw new InvalidOperationException("generic helper chain");
         }
+    }
+}
+
+[TinyhandObject]
+public partial class InitValue<T>
+{
+    [Key(0)] public T? Value { get; init; }
+    [Key(1)] public T[] Array { get; init; } = [];
+}
+
+[TinyhandObject]
+public partial class InitLong : InitValue<long>
+{
+    [Key(2)] public int Number { get; init; }
+}
+
+[TinyhandObject]
+public partial class InitItem<TNumber, TItem> : InitValue<TItem>
+{
+    [Key(2)] public TNumber? Number { get; init; }
+}
+
+// The members of a constructed base class require generic accessors.
+public static partial class InheritedAccessors
+{
+    [TinyhandObject]
+    private partial class HiddenBase<T>
+    {
+        [Key(0)] public T? Value { get; init; }
+    }
+
+    [TinyhandObject]
+    private partial class Hidden : HiddenBase<Item>
+    {
+        [Key(1)] public int Number { get; init; }
+    }
+
+    public static void Verify(Item item)
+    {
+        var number = Copy(new InitLong { Value = 1, Array = [2, 3], Number = 4 });
+        var reference = Copy(new InitItem<int, Item> { Value = item, Array = [item, item], Number = 5 });
+        var hidden = Copy(new Hidden { Value = item, Number = 6 });
+        if (number is not { Value: 1, Array: [2, 3], Number: 4 } ||
+            reference is not { Value.Number: 42, Array: [{ Number: 42 }, { Number: 42 }], Number: 5 } ||
+            hidden is not { Value.Number: 42, Number: 6 })
+        {
+            throw new InvalidOperationException("accessors of a constructed base class");
+        }
+
+        static T Copy<T>(T value) => TinyhandSerializer.Clone(TinyhandSerializer.Deserialize<T>(TinyhandSerializer.Serialize(value)))!;
     }
 }
 

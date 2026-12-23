@@ -37,13 +37,13 @@ internal partial class LZ4Codec
 {
     /// <summary>Encodes the specified input.</summary>
     /// <param name="input">The input.</param>
-    /// <param name="output">The output.</param>
+    /// <param name="output">The output. At least <see cref="MaximumOutputLength(int)"/> bytes, because the encoder does not check every write.</param>
     /// <returns>Number of bytes written.</returns>
     public static unsafe int Encode(ReadOnlySpan<byte> input, Span<byte> output)
     {
-        if (output.Length == 0)
+        if (output.Length < MaximumOutputLength(input.Length))
         {
-            throw new LZ4Exception("Output is empty.");
+            throw new LZ4Exception("Output is too small.");
         }
 
         fixed (byte* inputPtr = input)

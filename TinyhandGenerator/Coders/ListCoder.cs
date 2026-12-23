@@ -26,8 +26,8 @@ public sealed class ListResolver : ICoderResolver
             {
                 if (arguments.Length == 1)
                 {
-                    if (arguments[0].Object.Kind == VisceralObjectKind.TypeParameter)
-                    {
+                    if (arguments[0].Object.DependsOnTypeParameter)
+                    {// The methods for lists are not generic.
                         return null;
                     }
 

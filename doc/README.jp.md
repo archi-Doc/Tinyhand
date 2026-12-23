@@ -43,7 +43,7 @@
 
 ## Requirements
 
-**Visual Studio 2026** 以降、**C# 14** 以降、**.NET 10** 以降を使用します。
+**Visual Studio 2026 バージョン 18.12** 以降、**C# 14** 以降、**.NET 11** 以降を使用します。
 
 NativeAOT では、使用する型の formatter と閉じたジェネリック型の登録コードを Source Generator が生成します。[設定・移行手順・検証内容](NativeAOT.md)を参照してください。
 

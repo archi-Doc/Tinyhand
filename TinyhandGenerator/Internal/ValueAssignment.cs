@@ -25,6 +25,16 @@ internal ref struct ValueAssignment
         this.@object = @object;
     }
 
+    /// <summary>
+    /// Gets or sets the expression which receives the value instead of the member or its generated property.
+    /// </summary>
+    public string? TargetName { get; set; }
+
+    /// <summary>
+    /// Gets or sets the expression of the lock which is released while the property is set.
+    /// </summary>
+    public string? ReleasedLock { get; set; }
+
     public void Start(bool requiresValueReference, bool brace = false)
     {
         var withNullable = this.@object?.TypeObjectWithNullable;
@@ -33,7 +43,7 @@ internal ref struct ValueAssignment
             return;
         }
 
-        if (this.@object.RefFieldDelegate is not null || this.@object.IsReadOnly)
+        if (this.@object.RefFieldDelegate is not null || this.@object.IsReadOnly || this.ReleasedLock is not null)
         {// TypeName vd;
             if (brace)
             {
@@ -43,7 +53,7 @@ internal ref struct ValueAssignment
             this.temporaryValue = this.ssb.ScopeFullObject("vd");
 
             if (requiresValueReference &&
-                withNullable.Object.Kind == VisceralObjectKind.Class)
+                withNullable.Object.Kind.IsReferenceType())
             {// Special handling for specific types is undesirable, but...
                 if (this.@object.RefFieldDelegate is not null)
                 {// Access the backing field through its generated accessor.
@@ -82,7 +92,9 @@ internal ref struct ValueAssignment
             prefix = $"{withNullable.FullNameWithNullable} ";
         }
 
-        var sourceName = this.parent.GetSourceName(this.destObject, this.@object);
+        var sourceName = this.@object.RefFieldDelegate is { } accessor
+            ? $"{(this.info.GeneratingStaticMethod ? (this.parent.RegionalName + ".") : string.Empty)}{accessor}({this.parent.InModifierIfStruct}{this.destObject})" // The getter may be inaccessible.
+            : this.parent.GetSourceName(this.destObject, this.@object);
         if (withNullable.Object.Kind == VisceralObjectKind.TypeParameter)
         {
             if (reuse)
@@ -112,6 +124,26 @@ internal ref struct ValueAssignment
                 this.ssb.AppendLine($"{prefix}vd = {withNullable.Object.NewInstanceCode()}!;");
             }
         }
+    }
+
+    /// <summary>
+    /// Starts with the default value, so that the deserializer creates a new instance instead of updating the current one.
+    /// </summary>
+    public void NewValue()
+    {
+        if (this.ssb is null || this.@object?.TypeObjectWithNullable is not { } withNullable)
+        {
+            return;
+        }
+
+        var prefix = string.Empty;
+        if (this.temporaryValue is null)
+        {
+            this.temporaryValue = this.ssb.ScopeFullObject("vd");
+            prefix = $"{withNullable.FullNameWithNullable} ";
+        }
+
+        this.ssb.AppendLine($"{prefix}vd = default!;");
     }
 
     public void End(bool isFixedObject = false)
@@ -152,7 +184,23 @@ internal ref struct ValueAssignment
             }
             else
             {
-                this.ssb.AppendLine($"{this.parent.GetSourceName(this.destObject, this.@object)} = vd;");
+                var assignment = $"{this.TargetName ?? this.parent.GetSourceName(this.destObject, this.@object)} = vd;";
+                if (this.ReleasedLock is null)
+                {
+                    this.ssb.AppendLine(assignment);
+                }
+                else if (this.ReleasedLock == TinyhandBody.LockObjectVariable)
+                {// Deserialize: The setter enters the lock by itself.
+                    this.ssb.AppendLine($"if ({TinyhandBody.LockTakenVariable}) {{ {TinyhandBody.LockObjectVariable}!.Exit(); {TinyhandBody.LockTakenVariable} = false; }}");
+                    this.ssb.AppendLine(assignment);
+                    this.ssb.AppendLine($"if ({TinyhandBody.LockObjectVariable} != null) {{ {TinyhandBody.LockObjectVariable}.Enter(); {TinyhandBody.LockTakenVariable} = true; }}");
+                }
+                else
+                {// EnterScope(): The scope exits the lock.
+                    this.ssb.AppendLine($"{this.ReleasedLock}.Exit();");
+                    this.ssb.AppendLine($"try {{ {assignment} }}");
+                    this.ssb.AppendLine($"finally {{ {this.ReleasedLock}.Enter(); }}");
+                }
             }
 
             if (this.braceScope != null)

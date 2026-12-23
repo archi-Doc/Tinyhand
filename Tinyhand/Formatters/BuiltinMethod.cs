@@ -27,12 +27,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt8Span(ref writer, value);
         }
     }
 
@@ -67,12 +62,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt8Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -126,12 +116,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt8Span(ref writer, value);
         }
     }
 
@@ -166,12 +151,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt8Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -225,12 +205,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt16Span(ref writer, value);
         }
     }
 
@@ -265,12 +240,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt16Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -324,12 +294,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt16Span(ref writer, value);
         }
     }
 
@@ -364,12 +329,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt16Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -423,12 +383,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt32Span(ref writer, value);
         }
     }
 
@@ -463,12 +418,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt32Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -522,12 +472,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt32Span(ref writer, value);
         }
     }
 
@@ -562,12 +507,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt32Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -621,12 +561,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt64Span(ref writer, value);
         }
     }
 
@@ -661,12 +596,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt64Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -720,12 +650,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt64Span(ref writer, value);
         }
     }
 
@@ -760,12 +685,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt64Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -819,12 +739,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteSingleSpan(ref writer, value);
         }
     }
 
@@ -859,12 +774,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteSingleSpan(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -918,12 +828,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteDoubleSpan(ref writer, value);
         }
     }
 
@@ -958,12 +863,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteDoubleSpan(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -1017,12 +917,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteBooleanSpan(ref writer, value);
         }
     }
 
@@ -1057,12 +952,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteBooleanSpan(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -1116,12 +1006,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteCharSpan(ref writer, value);
         }
     }
 
@@ -1156,12 +1041,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteCharSpan(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -1215,12 +1095,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteDateTimeSpan(ref writer, value);
         }
     }
 
@@ -1255,12 +1130,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteDateTimeSpan(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -1314,12 +1184,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt128Span(ref writer, value);
         }
     }
 
@@ -1354,12 +1219,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteInt128Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -1413,12 +1273,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt128Span(ref writer, value);
         }
     }
 
@@ -1453,12 +1308,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            WriteUInt128Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -1502,4 +1352,429 @@ public static partial class Builtin
             return array;
         }
     }
+
+    private static void WriteUInt8Span(ref TinyhandWriter writer, ReadOnlySpan<byte> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 2);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, byte value) => writer.Write(value);
+
+    private static void WriteInt8Span(ref TinyhandWriter writer, ReadOnlySpan<sbyte> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 2);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, sbyte value) => writer.Write(value);
+
+    private static void WriteUInt16Span(ref TinyhandWriter writer, ReadOnlySpan<ushort> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 3);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, ushort value) => writer.Write(value);
+
+    private static void WriteInt16Span(ref TinyhandWriter writer, ReadOnlySpan<short> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 3);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, short value) => writer.Write(value);
+
+    private static void WriteUInt32Span(ref TinyhandWriter writer, ReadOnlySpan<uint> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 5);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, uint value) => writer.Write(value);
+
+    private static void WriteInt32Span(ref TinyhandWriter writer, ReadOnlySpan<int> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 5);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, int value) => writer.Write(value);
+
+    private static void WriteUInt64Span(ref TinyhandWriter writer, ReadOnlySpan<ulong> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 9);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, ulong value) => writer.Write(value);
+
+    private static void WriteInt64Span(ref TinyhandWriter writer, ReadOnlySpan<long> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 9);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, long value) => writer.Write(value);
+
+    private static void WriteSingleSpan(ref TinyhandWriter writer, ReadOnlySpan<float> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 5);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, float value) => writer.Write(value);
+
+    private static void WriteDoubleSpan(ref TinyhandWriter writer, ReadOnlySpan<double> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 9);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, double value) => writer.Write(value);
+
+    private static void WriteBooleanSpan(ref TinyhandWriter writer, ReadOnlySpan<bool> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length);
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    private static void WriteCharSpan(ref TinyhandWriter writer, ReadOnlySpan<char> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 3);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, char value) => writer.Write(value);
+
+    private static void WriteDateTimeSpan(ref TinyhandWriter writer, ReadOnlySpan<DateTime> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 10);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, DateTime value) => writer.Write(value);
+
+    private static void WriteInt128Span(ref TinyhandWriter writer, ReadOnlySpan<Int128> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 18);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, Int128 value) => writer.Write(value);
+
+    private static void WriteUInt128Span(ref TinyhandWriter writer, ReadOnlySpan<UInt128> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+            var count = Math.Min(value.Length, span.Length / 18);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, UInt128 value) => writer.Write(value);
 }

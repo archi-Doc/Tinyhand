@@ -33,6 +33,9 @@ public static class TinyhandTreeHelper
             case LongValue l:
                 return l.ValueLong > 0;
 
+            case ULongValue ul:
+                return ul.ValueULong > 0;
+
             case StringValue s:
                 var c = s.Utf8;
                 if (c.Length == 4 && (c[0] == (byte)'t' || c[0] == (byte)'T') &&
@@ -62,6 +65,9 @@ public static class TinyhandTreeHelper
 
             case LongValue l:
                 return l.ValueLong == 0;
+
+            case ULongValue ul:
+                return ul.ValueULong == 0;
 
             case StringValue s:
                 var c = s.Utf8;
@@ -225,7 +231,7 @@ public static class TinyhandTreeHelper
 
         if (identifier == null)
         {
-            foreach (var x in group)
+            foreach (var x in group.ElementList)
             {
                 if (x is Value v)
                 {
@@ -236,7 +242,7 @@ public static class TinyhandTreeHelper
         }
         else
         {
-            foreach (var x in group)
+            foreach (var x in group.ElementList)
             {
                 if (x.TryGetRightValue(identifier, out value))
                 {

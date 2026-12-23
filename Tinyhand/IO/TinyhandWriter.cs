@@ -3,6 +3,7 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -1413,12 +1414,16 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Gets the written bytes without committing them (see <see cref="ByteBufferWriter.PeekWrittenSpan"/>).
+    /// Creates a writer over the second thread-static buffer, for binary data that is compressed or converted to text into the first one.
     /// </summary>
-    /// <returns>The written data, valid until the writer is reused or disposed.</returns>
+    /// <returns>The writer. Dispose it to release the buffer.</returns>
     internal static TinyhandWriter CreateFromThreadStaticBuffer2()
         => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(secondary: true), Level = DefaultLevel };
 
+    /// <summary>
+    /// Gets the written bytes without committing them (see <see cref="ByteBufferWriter.PeekWrittenSpan"/>).
+    /// </summary>
+    /// <returns>The written data, valid until the writer is reused or disposed.</returns>
     internal readonly ReadOnlySpan<byte> PeekWrittenSpan() => this.writer.PeekWrittenSpan();
 
     private static void WriteBigEndian(short value, Span<byte> span) => WriteBigEndian(unchecked((ushort)value), span);
@@ -1511,11 +1516,7 @@ public ref struct TinyhandWriter
         // move body and write prefix
         if (byteCount <= MessagePackRange.MaxFixStringLength)
         {
-            if (estimatedOffset != 1)
-            {
-                Buffer.MemoryCopy(pBuffer + estimatedOffset, pBuffer + 1, byteCount, byteCount);
-            }
-
+            Debug.Assert(estimatedOffset == 1); // Each character has at least one byte, so the estimation is based on the same or a smaller length.
             pBuffer[0] = (byte)(MessagePackCode.MinFixStr | byteCount);
             this.writer.Advance(byteCount + 1);
         }

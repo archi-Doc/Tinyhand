@@ -12,6 +12,7 @@ using System.Text.Unicode;
 using Arc;
 using Arc.Collections;
 
+#pragma warning disable SA1202 // Elements should be ordered by access
 #pragma warning disable SA1615 // Element return value should be documented
 
 namespace Tinyhand.IO;
@@ -24,7 +25,7 @@ public ref partial struct TinyhandReader
     private ref byte b;
     private int remaining;
     private int length;
-    private DeserializationBudget? budget;
+    private ref DeserializationBudget budget; // A null reference if the reader is unrestricted.
     private bool validateStringValues;
 
     /// <summary>
@@ -37,7 +38,7 @@ public ref partial struct TinyhandReader
         this.b = ref MemoryMarshal.GetReference(span);
         this.remaining = span.Length;
         this.length = span.Length;
-        this.budget = null;
+        this.budget = ref Unsafe.NullRef<DeserializationBudget>();
         this.validateStringValues = false;
         this.Depth = 0;
     }
@@ -62,7 +63,7 @@ public ref partial struct TinyhandReader
         this.b = ref MemoryMarshal.GetReference(span);
         this.remaining = span.Length;
         this.length = span.Length;
-        this.budget = null;
+        this.budget = ref Unsafe.NullRef<DeserializationBudget>();
         this.validateStringValues = false;
         this.Depth = 0;
     }
@@ -87,7 +88,7 @@ public ref partial struct TinyhandReader
     public TinyhandReader CreateSubReader(ReadOnlySpan<byte> span) => new TinyhandReader(span)
     {
         Depth = this.Depth,
-        budget = this.budget,
+        budget = ref this.budget,
         validateStringValues = this.validateStringValues,
     };
 
@@ -565,7 +566,21 @@ public ref partial struct TinyhandReader
     /// or some value between <see cref="MessagePackCode.MinFixInt"/> and <see cref="MessagePackCode.MaxFixInt"/>.
     /// </summary>
     /// <returns>The value.</returns>
-    public unsafe float ReadSingle()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public float ReadSingle()
+    {
+        if (this.remaining >= 5 && this.b == MessagePackCode.Float32)
+        {
+            var bits = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref this.b, 1));
+            this.remaining -= 5;
+            this.b = ref Unsafe.Add(ref this.b, 5);
+            return BitConverter.UInt32BitsToSingle(BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(bits) : bits);
+        }
+
+        return this.ReadSingleSlow();
+    }
+
+    private unsafe float ReadSingleSlow()
     {
         ThrowInsufficientBufferUnless(this.TryRead(out byte code));
 
@@ -631,7 +646,21 @@ public ref partial struct TinyhandReader
     /// or some value between <see cref="MessagePackCode.MinFixInt"/> and <see cref="MessagePackCode.MaxFixInt"/>.
     /// </summary>
     /// <returns>The value.</returns>
-    public unsafe double ReadDouble()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public double ReadDouble()
+    {
+        if (this.remaining >= 9 && this.b == MessagePackCode.Float64)
+        {
+            var bits = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref this.b, 1));
+            this.remaining -= 9;
+            this.b = ref Unsafe.Add(ref this.b, 9);
+            return BitConverter.UInt64BitsToDouble(BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(bits) : bits);
+        }
+
+        return this.ReadDoubleSlow();
+    }
+
+    private unsafe double ReadDoubleSlow()
     {
         ThrowInsufficientBufferUnless(this.TryRead(out byte code));
 
@@ -718,6 +747,15 @@ public ref partial struct TinyhandReader
     /// <returns>The value.</returns>
     public DateTime ReadDateTime()
     {
+        if (this.remaining >= 10 && this.b == MessagePackCode.FixExt8 && Unsafe.Add(ref this.b, 1) == MessagePackExtensionCodes.DateTime)
+        {
+            this.ReservePayload(sizeof(long), false);
+            var bits = Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref this.b, 2));
+            this.remaining -= 10;
+            this.b = ref Unsafe.Add(ref this.b, 10);
+            return DateTime.FromBinary(BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(bits) : bits);
+        }
+
         if (this.NextMessagePackType == MessagePackType.String)
         {// A string without an offset is UTC, so the result does not depend on the local time zone.
             return DateTime.Parse(this.ReadString() ?? string.Empty, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
@@ -1192,12 +1230,6 @@ public ref partial struct TinyhandReader
     /// Throws an exception indicating that there aren't enough bytes remaining in the buffer to store
     /// the promised data.
     /// </summary>
-    private static EndOfStreamException ThrowNotEnoughBytesException(Exception innerException) => throw new EndOfStreamException(null, innerException);
-
-    /// <summary>
-    /// Throws an exception indicating that there aren't enough bytes remaining in the buffer to store
-    /// the promised data.
-    /// </summary>
     private static EndOfStreamException ThrowNotEnoughBytesException() => throw new EndOfStreamException();
 
     private static void ThrowInsufficientBufferUnless(bool condition)
@@ -1549,17 +1581,8 @@ public ref partial struct TinyhandReader
                     return false;
                 }
 
-            default:
-                if ((code & 0xe0) == MessagePackCode.MinFixStr)
-                {
-                    length = code & 0x1F;
-                    return true;
-                }
-                else
-                {
-                    length = 0;
-                    return false;
-                }
+            default: // A fixed-length string was handled by the caller.
+                throw ThrowInvalidCode(code, MessagePackType.String);
         }
     }
 
@@ -1879,7 +1902,7 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an integer or a 128-bit integer extension as a <see cref="Int128"/>.
+    /// Reads an integer, a 128-bit integer extension, or its decimal string (the text representation) as a <see cref="Int128"/>.
     /// </summary>
     /// <returns>The decoded value; out-of-range values throw an overflow exception.</returns>
     public Int128 ReadInt128()
@@ -1939,12 +1962,12 @@ public ref partial struct TinyhandReader
                     }
                 }
 
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
+                return this.ReadIntegerString<Int128>(code);
         }
     }
 
     /// <summary>
-    /// Reads an integer or a 128-bit integer extension as a <see cref="UInt128"/>.
+    /// Reads an integer, a 128-bit integer extension, or its decimal string (the text representation) as a <see cref="UInt128"/>.
     /// </summary>
     /// <returns>The decoded value; out-of-range values throw an overflow exception.</returns>
     public UInt128 ReadUInt128()
@@ -2004,7 +2027,27 @@ public ref partial struct TinyhandReader
                     }
                 }
 
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
+                return this.ReadIntegerString<UInt128>(code);
         }
+    }
+
+    /// <summary>
+    /// Parses the string whose code has just been read as an integer.
+    /// </summary>
+    private T ReadIntegerString<T>(byte code)
+        where T : struct, IUtf8SpanParsable<T>
+    {
+        if (MessagePackCode.ToMessagePackType(code) == MessagePackType.String)
+        {
+            var reader = this;
+            reader.Rewind(1);
+            if (T.TryParse(reader.ReadStringSpan(), CultureInfo.InvariantCulture, out var value))
+            {
+                this = reader;
+                return value;
+            }
+        }
+
+        throw ThrowInvalidCode(code, MessagePackType.Integer);
     }
 }

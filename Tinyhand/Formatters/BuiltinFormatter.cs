@@ -199,7 +199,7 @@ internal sealed class StringArrayFormatter : ITinyhandFormatter<string[]>
 
     public string[] Reconstruct(TinyhandSerializerOptions options)
     {
-        return new string[0];
+        return Array.Empty<string>();
     }
 
     public string[]? Clone(string[]? value, TinyhandSerializerOptions options) => Tinyhand.Formatters.Builtin.CloneStringArray(value);

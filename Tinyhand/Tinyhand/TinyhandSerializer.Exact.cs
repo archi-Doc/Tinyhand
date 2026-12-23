@@ -18,25 +18,26 @@ public static partial class TinyhandSerializer
     public static T? DeserializeExact<T>(ReadOnlySpan<byte> buffer, TinyhandSerializerOptions? options = null)
     {
         options ??= DefaultOptions;
-        var reader = new TinyhandReader(buffer);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(buffer);
         try
         {
-            reader.ApplySecurity(options.Security);
+            reader.ApplySecurity(options.Security, ref budget);
             if (options.HasLz4CompressFlag)
             {
-                var sequence = new ByteSequence();
+                var decompressed = default(ContiguousBuffer);
                 try
                 {
-                    if (TryDecompress(ref reader, sequence))
+                    if (TryDecompress(ref reader, ref decompressed))
                     {
                         EnsureEnd(ref reader);
-                        var decompressed = reader.CreateSubReader(sequence.ToReadOnlySpan());
-                        return DeserializeSingleValue<T>(ref decompressed, options);
+                        var r = reader.CreateSubReader(decompressed.WrittenSpan);
+                        return DeserializeSingleValue<T>(ref r, options);
                     }
                 }
                 finally
                 {
-                    sequence.Dispose();
+                    decompressed.Dispose();
                 }
             }
 
@@ -71,7 +72,8 @@ public static partial class TinyhandSerializer
     internal static void ValidateSingleValue(ref TinyhandReader reader)
     {
         // Validation must not consume the shared allocation/payload budgets a second time.
-        var validation = reader.ForkForValidation();
+        TinyhandReader.DeserializationBudget budget = default;
+        var validation = reader.ForkForValidation(ref budget);
         validation.Skip();
         EnsureEnd(ref validation);
     }

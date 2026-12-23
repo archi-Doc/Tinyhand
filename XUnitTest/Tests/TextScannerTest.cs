@@ -1,0 +1,221 @@
+﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
+
+using System;
+using System.Linq;
+using System.Text;
+using Tinyhand;
+using Tinyhand.IO;
+using Tinyhand.Tree;
+using Xunit;
+
+namespace XUnitTest.Tests;
+
+/// <summary>
+/// Checks the vectorized searches against simple loops, and the positions and values of the text that contains line breaks and white spaces.
+/// </summary>
+public class TextScannerTest
+{
+    [Fact]
+    public void SearchesMatchSimpleLoops()
+    {
+        var random = new Random(20261224);
+        byte[] alphabet = [(byte)'a', (byte)'a', (byte)'a', (byte)' ', (byte)'"', (byte)'\'', (byte)'\\', 0x0A, 0x09, 0x0D, 0x0E, 0x01, 0x1F, 0x7F, 0xE2, 0x80, 0xA8, 0xA9, 0xE3];
+        var utf8 = new byte[80];
+        for (var i = 0; i < 40_000; i++)
+        {
+            // Mostly plain text, so that the searches pass the first block.
+            var special = random.Next(1, 12);
+            for (var j = 0; j < utf8.Length; j++)
+            {
+                utf8[j] = random.Next(special) == 0 ? alphabet[random.Next(alphabet.Length)] : (byte)'x';
+            }
+
+            var text = utf8.AsSpan(0, random.Next(utf8.Length));
+            var position = random.Next(text.Length + 1);
+            var quote = random.Next(2) == 0 ? (byte)'"' : (byte)'\'';
+
+            var end = FindEndOfString(text, position, quote, out var hasEscape);
+            Assert.Equal(end, TinyhandTextScanner.FindEndOfString(text, position, quote, out var hasEscape2));
+            Assert.Equal(hasEscape && end < text.Length, hasEscape2 && end < text.Length);
+
+            var shortEnd = TinyhandTextScanner.FindEndOfShortString(text, position, quote);
+            var isShort = !hasEscape && end < position + 16 && end < text.Length && text[end] == quote;
+            Assert.Equal(isShort && position + 16 <= text.Length ? end : -1, shortEnd);
+
+            Assert.Equal(FindEndOfLiteral(text, position, quote), TinyhandTextScanner.FindEndOfLiteral(text, position, quote));
+            Assert.Equal(IndexOfLineBreak(text, out var length), TinyhandTextScanner.IndexOfLineBreak(text, out var length2));
+            Assert.Equal(length, length2);
+        }
+    }
+
+    [Theory]
+    [InlineData("/* a\nb */ )", 2, 6)]
+    [InlineData("/* a\u2028b\u2029c */ )", 3, 6)]
+    [InlineData("// a\r\n// b\u2028)", 3, 1)]
+    [InlineData("# a\u2029)", 2, 1)]
+    [InlineData("#\n//\n)", 3, 1)]
+    [InlineData("a = \"\"\"x\ny\u2028z\u2029\"\"\" )", 4, 5)]
+    [InlineData("a = \"\"\"x\"\"\" )", 1, 13)]
+    [InlineData("a = 1\u2028\u3000\u00A0)", 2, 6)]
+    [InlineData("a = 1\u2029\n\n)", 4, 1)]
+    [InlineData("a = \"\u2028\u00E9\" )", 1, 13)] // Not a line break in a string.
+    [InlineData("a = 'x\u0002'", 1, 6)] // The position after the opening quote.
+    [InlineData("\n  a = \"x\n\"", 2, 8)]
+    [InlineData("\na = \"\"\"x\u0002\"\"\"", 2, 8)]
+    [InlineData("\na = \"\"\"x\"\"", 2, 8)]
+    [InlineData("\na = b\"AAEC", 2, 7)]
+    [InlineData("\na = b\"AA\\EC\"", 2, 7)]
+    [InlineData("{\"a\\\nb\",\n  1-2}", 3, 3)] // A line feed after a backslash.
+    [InlineData("a = \"\\\n\\\n\" )", 3, 3)]
+    [InlineData("a = & 5", 1, 5)]
+    [InlineData("a = &unknown 5", 1, 5)]
+    [InlineData("a = @ 5", 1, 5)]
+    [InlineData("a = @5", 1, 6)]
+    public void ErrorsHaveAPosition(string text, int line, int position)
+    {
+        var expected = $"Line: {line}, Byte Position: {position}, ";
+        var utf8 = Encoding.UTF8.GetBytes(text);
+        Assert.StartsWith(expected, Assert.Throws<TinyhandException>(() => FromText(utf8)).Message);
+        Assert.StartsWith(expected, Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(utf8)).Message);
+        Assert.StartsWith(expected, Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(utf8, TinyhandParserOptions.ContextualInformation)).Message);
+    }
+
+    [Theory]
+    [InlineData("a\u00A0=\u20001\u3000b\u200A=\u20022", "82A16101A16202")]
+    [InlineData("\u00E9\u3042\u201C\u2100 = \u30001", "81ABC3A9E38182E2809CE2848001")] // Bytes that also begin a white space.
+    [InlineData("\u3042\u00A0= 1", "81A3E3818201")]
+    [InlineData("a = 1\u2028b = 2\u2029c = 3", "83A16101A16202A16303")]
+    [InlineData("a =\u2028  b = 1", "81A16181A16201")]
+    [InlineData("a = /* 1 * / /* */ 2 /**/", "81A16102")]
+    [InlineData("a = 1 //\nb = 2 #\nc = 3 //", "83A16101A16202A16303")]
+    [InlineData("a = \"\"\"x\"y\"\"z\n\t\\'''\"\"\"", "81A161AC78227922227A0A095C272727")]
+    [InlineData("a = '''\"\"\"'''", "81A161A3222222")]
+    [InlineData("a = \"it's\", b = 'say \"hi\"'", "82A161A469742773A162A87361792022686922")]
+    [InlineData("a = \"0123456789abcdef'\\\"\", b = 'x\\ty'", "82A161B2303132333435363738396162636465662722A162A3780979")]
+    [InlineData("a = +5, b = -0, c = 1e2, d = 123456789012345678901", "")] // Too large.
+    [InlineData("a = +5, b = -7, c = 1e2, d = 12345678901234567890", "84A16105A162F9A163CB4059000000000000A164CFAB54A98CEB1F0AD2")]
+    [InlineData("nul = true, nulls = false, truE = null, falsy = -1x", "84A36E756CC3A56E756C6C73C2A474727545C0A566616C7379A32D3178")]
+    [InlineData("double.Na = double.NaN, double.NaNs = double.NegativeInfinity", "82A9646F75626C652E4E61CBFFF8000000000000AB646F75626C652E4E614E73CBFFF0000000000000")]
+    [InlineData("b = b, bb = b\"\", @id = 'b'", "83A162A162A26262C400A3406964A162")]
+    public void ValuesAreExact(string text, string binary)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(text);
+        if (binary.Length == 0)
+        {
+            Assert.Throws<TinyhandException>(() => FromText(utf8));
+            Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(utf8));
+            return;
+        }
+
+        Assert.Equal(binary, Convert.ToHexString(FromText(utf8)));
+        TinyhandTreeConverter.FromElementToBinary(TinyhandParser.Parse(utf8), out var fromTree, TinyhandSerializerOptions.Standard);
+        Assert.Equal(binary, Convert.ToHexString(fromTree));
+
+        // Text of any length may follow.
+        Assert.Equal(binary, Convert.ToHexString(FromText(Encoding.UTF8.GetBytes(text + "\n// " + new string('-', 40)))));
+    }
+
+    [Fact]
+    public void StringsOfAnyLengthAreCopied()
+    {
+        for (var length = 0; length < 70; length++)
+        {
+            for (var trailing = 0; trailing < 20; trailing++)
+            {
+                var value = string.Create(length, 0, static (span, _) =>
+                {
+                    for (var i = 0; i < span.Length; i++)
+                    {
+                        span[i] = (char)('A' + (i % 50));
+                    }
+                }).Replace('\\', '-');
+                var text = $"k{value} = \"{value}\"{new string(' ', trailing)}";
+                var binary = FromText(Encoding.UTF8.GetBytes(text));
+                var reader = new TinyhandReader(binary);
+                Assert.Equal(1, reader.ReadMapHeader());
+                Assert.Equal("k" + value, reader.ReadString());
+                Assert.Equal(value, reader.ReadString());
+                Assert.True(reader.End);
+            }
+        }
+    }
+
+    [Fact]
+    public void DeepGroupsAreLimited()
+    {
+        const int MaxDepth = 48;
+        var braces = new string('{', MaxDepth) + "1" + new string('}', MaxDepth);
+        Assert.Equal(string.Concat(Enumerable.Repeat("91", MaxDepth + 1)) + "01", Convert.ToHexString(FromText(Encoding.UTF8.GetBytes(braces))));
+        Assert.Throws<TinyhandException>(() => FromText(Encoding.UTF8.GetBytes("{" + braces + "}")));
+        Assert.Throws<TinyhandException>(() => TinyhandParser.Parse("{" + braces + "}"));
+
+        // The brackets of the groups that are still open are closed at the end of the text.
+        Assert.Equal("92019102", Convert.ToHexString(FromText("1, {2"u8.ToArray())));
+        Assert.Equal("9101", Convert.ToHexString(FromText("{1"u8.ToArray(), false)));
+    }
+
+    private static byte[] FromText(byte[] utf8, bool omitTopLevelBracket = true)
+    {
+        var writer = TinyhandWriter.CreateFromBytePool();
+        try
+        {
+            TinyhandTreeConverter.FromUtf8ToBinary(utf8, ref writer, omitTopLevelBracket);
+            return writer.FlushAndGetArray();
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
+
+    private static int FindEndOfString(ReadOnlySpan<byte> utf8, int position, byte quote, out bool hasEscape)
+    {
+        hasEscape = false;
+        for (; position < utf8.Length; position++)
+        {
+            if (utf8[position] == quote || utf8[position] < 0x20)
+            {
+                return position;
+            }
+            else if (utf8[position] == (byte)'\\')
+            {
+                hasEscape = true;
+                position++;
+            }
+        }
+
+        return utf8.Length;
+    }
+
+    private static int FindEndOfLiteral(ReadOnlySpan<byte> utf8, int position, byte quote)
+    {
+        for (; position < utf8.Length; position++)
+        {
+            if (utf8[position] < 0x20 && utf8[position] is < 0x09 or > 0x0D)
+            {
+                return position;
+            }
+            else if (utf8.Slice(position).StartsWith([quote, quote, quote]))
+            {
+                return position;
+            }
+        }
+
+        return utf8.Length;
+    }
+
+    private static int IndexOfLineBreak(ReadOnlySpan<byte> utf8, out int length)
+    {
+        for (var i = 0; i < utf8.Length; i++)
+        {
+            length = utf8[i] == 0x0A ? 1 : utf8.Slice(i).StartsWith("\u2028"u8) || utf8.Slice(i).StartsWith("\u2029"u8) ? 3 : 0;
+            if (length > 0)
+            {
+                return i;
+            }
+        }
+
+        length = 0;
+        return -1;
+    }
+}

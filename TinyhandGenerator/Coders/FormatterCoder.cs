@@ -32,7 +32,9 @@ public sealed class FormatterResolver : ICoderResolver
         this.AddFormatter("MessagePack.Nil?");
 
         this.AddFormatter(typeof(object[]));
+        this.AddFormatterForReferenceType("object?[]");
         this.AddFormatter(typeof(List<object>));
+        this.AddFormatterForReferenceType("System.Collections.Generic.List<object?>");
 
         this.AddFormatter(typeof(Memory<byte>));
         this.AddFormatter(typeof(Memory<byte>?));
@@ -54,6 +56,7 @@ public sealed class FormatterResolver : ICoderResolver
         this.AddGenericsType(typeof(Queue<>));
         this.AddGenericsType(typeof(Stack<>));
         this.AddGenericsType(typeof(HashSet<>));
+        this.AddGenericsType(typeof(SortedSet<>));
         this.AddGenericsType(typeof(ReadOnlyCollection<>));
         this.AddGenericsType(typeof(IList<>));
         this.AddGenericsType(typeof(ICollection<>));

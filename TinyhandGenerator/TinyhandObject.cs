@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Arc.Visceral;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tinyhand.Coders;
 using Tinyhand.Generator.Internal;
@@ -189,6 +190,8 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
 
     public string? RefFieldDelegate { get; private set; } // ref RefFieldDelegate(class), ref RefFieldDelegate(in struct)
 
+    public string? BackingFieldDelegate { get; private set; } // The backing field of a partial property, for replaying the journal.
+
     private ReconstructCondition reconstructCondition;
 
     public ReconstructCondition ReconstructCondition
@@ -318,6 +321,31 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
         }
     }
 
+    /// <summary>
+    /// Gets a value indicating whether the type depends on a type parameter at any depth (T, T[][], List&lt;T[]&gt;), so that it can only be named within the generic type.
+    /// </summary>
+    public bool DependsOnTypeParameter
+    {
+        get
+        {
+            return this.symbol is ITypeSymbol typeSymbol && Depends(typeSymbol);
+
+            static bool Depends(ITypeSymbol symbol)
+                => symbol switch
+                {
+                    ITypeParameterSymbol => true,
+                    IArrayTypeSymbol array => Depends(array.ElementType),
+                    INamedTypeSymbol named => named.TypeArguments.Any(Depends) || (named.ContainingType is { } containingType && Depends(containingType)),
+                    _ => false,
+                };
+        }
+    }
+
+    /// <summary>
+    /// Gets the name of the member for the generated code (a keyword requires the prefix, @event).
+    /// </summary>
+    public string MemberIdentifier => ToIdentifier(this.SimpleName);
+
     public string SimpleNameOrAddedProperty
     {
         get
@@ -326,11 +354,11 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
                 this.KeyAttribute!.PropertyAccessibility != PropertyAccessibility.GetterOnly &&
                 !this.ObjectFlags.HasFlag(TinyhandObjectFlags.IsRepeatableRead))
             {
-                return this.KeyAttribute!.PropertyName;
+                return ToIdentifier(this.KeyAttribute!.PropertyName);
             }
             else
             {
-                return this.SimpleName;
+                return this.MemberIdentifier;
             }
         }
     }
@@ -1205,13 +1233,14 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
 
         if (!string.IsNullOrEmpty(lockObjectName))
         {
-            var lockObject = this.AllMembers.FirstOrDefault(x => x.SimpleName == lockObjectName);
+            var lockObject = this.AllMembers.FirstOrDefault(x => x.SimpleName == lockObjectName || x.MemberIdentifier == lockObjectName);
             if (lockObject == null)
             {// Not found
                 this.Body.ReportDiagnostic(TinyhandBody.Error_LockObjectNotFound, this.Location);
             }
             else if (lockObject.TypeObject is { } typeObject)
             {
+                this.ObjectAttribute!.LockMemberName = lockObject.MemberIdentifier;
                 if (!lockObject.IsReadableFrom(this))
                 {// Not accessible
                     this.Body.ReportDiagnostic(TinyhandBody.Error_LockObjectNotAccessible, this.Location);
@@ -1440,12 +1469,26 @@ Exit:
                     this.Body.AddDiagnostic(TinyhandBody.Warning_InvalidKeyMarker, x.KeyVisceralAttribute?.Location);
                 }*/
 
-                var r = this.StringTrie.AddNode(s, x);
-                if (r.Result == VisceralTrieAddNodeResult.KeyCollision)
-                {
-                    this.Body.ReportDiagnostic(TinyhandBody.Error_StringKeyConflict, x.KeyVisceralAttribute?.Location);
-                }
+                this.AddStringKey(s, x);
             }
+        }
+    }
+
+    private void AddStringKey(string key, TinyhandObject member)
+    {
+        var r = this.StringTrie!.AddNode(key, member);
+        if (r.Result == VisceralTrieAddNodeResult.KeyCollision)
+        {
+            this.Body.ReportDiagnostic(TinyhandBody.Error_StringKeyConflict, member.KeyVisceralAttribute?.Location);
+        }
+        else if (r.Result == VisceralTrieAddNodeResult.NullKey)
+        {
+            this.Body.ReportDiagnostic(TinyhandBody.Error_StringKeyNull, member.KeyVisceralAttribute?.Location);
+        }
+
+        if (r.KeyResized)
+        {
+            this.Body.ReportDiagnostic(TinyhandBody.Warning_StringKeySizeLimit, member.KeyVisceralAttribute?.Location, TinyhandBody.MaxStringKeySizeInBytes);
         }
     }
 
@@ -1535,11 +1578,7 @@ Exit:
                         keyAttribute.AlternateKey = x.SimpleName;
                     }
 
-                    var r = this.StringTrie.AddNode(keyAttribute.AlternateKey, x);
-                    if (r.Result == VisceralTrieAddNodeResult.KeyCollision)
-                    {
-                        this.Body.ReportDiagnostic(TinyhandBody.Error_StringKeyConflict, x.KeyVisceralAttribute?.Location);
-                    }
+                    this.AddStringKey(keyAttribute.AlternateKey, x);
                 }
             }
         }
@@ -2188,6 +2227,16 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         {
             member.RefFieldDelegate = this.Identifier.GetIdentifier();
         }
+
+        // The members of a base class are shared, so the identifier of another class is always replaced.
+        var replaysJournal = this.ObjectAttribute?.Structural == true &&
+            !this.ObjectFlags.HasFlag(TinyhandObjectFlags.IStructuralObjectImplemented) &&
+            !this.ObjectFlags.HasFlag(TinyhandObjectFlags.IsRepeatableRead);
+        foreach (var member in this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget))
+        {
+            var accessesBackingField = replaysJournal && member.IsPartialPropertyDefinition && member.RefFieldDelegate is null;
+            member.BackingFieldDelegate = accessesBackingField ? this.Identifier.GetIdentifier() : null;
+        }
     }
 
     internal void Generate_PrepareSecondary()
@@ -2205,6 +2254,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         for (var n = 0; n < this.Members.Length; n++)
         {
             this.Members[n].RefFieldDelegate = od.Members[n].RefFieldDelegate;
+            this.Members[n].BackingFieldDelegate = od.Members[n].BackingFieldDelegate;
         }
     }
 
@@ -2290,7 +2340,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                         }*/
                     }
 
-                    ssb.AppendLine($"public {memberType.FullNameWithNullable} {x.SimpleName} => this.{TinyhandBody.UnderlyingObjectName}.{x.SimpleName};");
+                    ssb.AppendLine($"public {memberType.FullNameWithNullable} {x.MemberIdentifier} => this.{TinyhandBody.UnderlyingObjectName}.{x.MemberIdentifier};");
                 }
             }
 
@@ -2308,19 +2358,120 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
     internal void GenerateAccessorDelegate(ScopingStringBuilder ssb, GenerationContext info)
     {
         // Ref field delegate
-        foreach (var x in this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget).Where(x => x.RefFieldDelegate is not null))
+        foreach (var x in this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget).Where(x => x.RefFieldDelegate is not null || x.BackingFieldDelegate is not null))
         {
-            if (x.Kind == VisceralObjectKind.Field)
+            var fieldName = x.Kind == VisceralObjectKind.Property ? string.Format(TinyhandBody.BackingFieldFormat, x.SimpleName) : x.SimpleName;
+            var attribute = $"[UnsafeAccessor(UnsafeAccessorKind.Field, Name = \"{fieldName}\")]";
+            var accessorName = x.RefFieldDelegate ?? x.BackingFieldDelegate;
+            var accessor = $"ref {x.TypeObjectWithNullable?.FullNameWithNullable} {accessorName}({this.InModifierIfStruct}{x.ContainingObject!.FullName} obj)"; // x.TypeObject!.FullName
+            if (x.GetInheritedGenericField((INamedTypeSymbol)this.symbol!) is not { } field)
             {
-                ssb.AppendLine($"[UnsafeAccessor(UnsafeAccessorKind.Field, Name = \"{x.SimpleName}\")]");
-            }
-            else if (x.Kind == VisceralObjectKind.Property)
-            {
-                ssb.AppendLine($"[UnsafeAccessor(UnsafeAccessorKind.Field, Name = \"{string.Format(TinyhandBody.BackingFieldFormat, x.SimpleName)}\")]");
+                ssb.AppendLine(attribute);
+                ssb.AppendLine($"private static extern {accessor};");
+                continue;
             }
 
-            ssb.AppendLine($"private static extern ref {x.TypeObjectWithNullable?.FullNameWithNullable} {x.RefFieldDelegate}({this.InModifierIfStruct}{x.ContainingObject!.FullName} obj);"); // x.TypeObject!.FullName
+            // The signature of the accessor must be that of the definition, so a field of Base<int> requires a generic class.
+            var className = $"{accessorName}Class";
+            if (field.IsAccessible && this.symbol is INamedTypeSymbol { IsGenericType: true })
+            {// A nested class would also have the type parameters of this class.
+                if (info.GetOrCreateBlock($"Accessor::{field.ContainingType}.{fieldName}", out var block))
+                {
+                    GenerateClass(block.Ssb, "internal", $"Accessor_{block.SerialNumber:0000}");
+                }
+
+                className = $"{info.GeneratedClassFullName}.Accessor_{block.SerialNumber:0000}";
+            }
+            else
+            {
+                GenerateClass(ssb, "private", className);
+            }
+
+            ssb.AppendLine($"private static {accessor} => ref {className}<{field.TypeArguments}>.Get(obj);");
+
+            void GenerateClass(ScopingStringBuilder builder, string modifier, string name)
+            {
+                using (var scopeClass = builder.ScopeBrace($"{modifier} static class {name}<{field.TypeParameters}>{field.Constraints}"))
+                {
+                    builder.AppendLine(attribute);
+                    builder.AppendLine($"internal static extern ref {field.Type} Get({field.ContainingType} obj);");
+                }
+            }
         }
+    }
+
+    private static readonly SymbolDisplayFormat ConstraintFormat = new(
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
+        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters | SymbolDisplayGenericsOptions.IncludeTypeConstraints,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers | SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>
+    /// Gets the definition of a field if its type contains a type parameter of a base class which is constructed with other types.
+    /// </summary>
+    /// <param name="derivedType">The type which accesses the field.</param>
+    /// <returns>The names of the definition and the type arguments, or <see langword="null"/> if the field can be accessed directly.</returns>
+    internal (string Type, string ContainingType, string TypeParameters, string Constraints, string TypeArguments, bool IsAccessible)? GetInheritedGenericField(INamedTypeSymbol derivedType)
+    {
+        var definition = this.symbol?.OriginalDefinition;
+        var type = (definition as IFieldSymbol)?.Type ?? (definition as IPropertySymbol)?.Type;
+        if (definition is null ||
+            type is null ||
+            SymbolEqualityComparer.Default.Equals(this.symbol, definition) ||
+            !ContainsTypeParameter(type))
+        {
+            return null;
+        }
+
+        var arguments = GetAll(this.symbol!.ContainingType, x => x.TypeArguments);
+        var derivedParameters = GetAll(derivedType, x => x.TypeParameters);
+        if (derivedParameters.Count >= arguments.Count &&
+            arguments.Zip(derivedParameters, (x, y) => SymbolEqualityComparer.Default.Equals(x, y)).All(x => x))
+        {// Derived<T> : Base<T>, the positions of the type parameters are the same.
+            return null;
+        }
+
+        var constraints = string.Empty;
+        for (var x = definition.ContainingType; x is not null; x = x.ContainingType)
+        {// From the base class to the outermost class.
+            var name = x.ToDisplayString(ConstraintFormat); // Base<T> where T : struct
+            var index = name.IndexOf(" where ", StringComparison.Ordinal);
+            if (index >= 0)
+            {
+                constraints += name.Substring(index);
+            }
+        }
+
+        return (this.Body.SymbolToFullName(type, true),
+            this.Body.SymbolToFullName(definition.ContainingType),
+            string.Join(", ", GetAll(definition.ContainingType, x => x.TypeParameters).Select(x => x.Name)),
+            constraints,
+            string.Join(", ", arguments.Select(x => this.Body.SymbolToFullName(x, true))),
+            IsAccessible(type) && IsAccessible(definition.ContainingType));
+
+        static List<ITypeSymbol> GetAll(INamedTypeSymbol type, Func<INamedTypeSymbol, IEnumerable<ITypeSymbol>> selector)
+        {// From the outermost class to the type, which is the order of the metadata.
+            var list = type.ContainingType is null ? new() : GetAll(type.ContainingType, selector);
+            list.AddRange(selector(type));
+            return list;
+        }
+
+        static bool ContainsTypeParameter(ITypeSymbol type) => type switch
+        {
+            ITypeParameterSymbol => true,
+            IArrayTypeSymbol array => ContainsTypeParameter(array.ElementType),
+            INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter) || (named.ContainingType is not null && ContainsTypeParameter(named.ContainingType)),
+            _ => false,
+        };
+
+        static bool IsAccessible(ITypeSymbol type) => type switch
+        {
+            ITypeParameterSymbol => true,
+            IArrayTypeSymbol array => IsAccessible(array.ElementType),
+            INamedTypeSymbol named => named.DeclaredAccessibility is not (Accessibility.Private or Accessibility.Protected or Accessibility.ProtectedAndInternal) &&
+                named.TypeArguments.All(IsAccessible) &&
+                (named.ContainingType is null || IsAccessible(named.ContainingType)),
+            _ => false,
+        };
     }
 
     internal void Generate_CallbackMethod(ScopingStringBuilder ssb, CallbackKind kind)
@@ -2420,7 +2571,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                     if (this.ObjectAttribute!.LockObjectType == LockObjectType.SemaphoreLock ||
                         this.ObjectAttribute!.LockObjectType == LockObjectType.Lock)
                     {
-                        ssb.AppendLine($"{ssb.FullObject}.{this.ObjectAttribute!.LockMemberName}!.Exit();");
+                        ssb.AppendLine($"if ({TinyhandBody.LockTakenVariable}) {ssb.FullObject}.{this.ObjectAttribute!.LockMemberName}!.Exit();");
                     }
                     else
                     {
@@ -2770,6 +2921,23 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
     }
 
+    internal void GenerateJournal_ClearParent(ScopingStringBuilder ssb, TinyhandObject? child, string currentValue, string parent)
+    {// The changes of the replaced object must not be recorded as those of the new one. It is left as it is if it already belongs to another member.
+        if (!this.SupportsStructuralObject ||
+            child?.TypeObject is not { } typeObject ||
+            child.KeyAttribute?.IntKey is not int key)
+        {
+            return;
+        }
+
+        if (typeObject.IsStructuralTarget)
+        {
+            var keyString = key.ToString();
+            var objName = "previous" + keyString;
+            ssb.AppendLine($"if ({currentValue} is {TinyhandBody.IStructuralObjectName} {objName} && ReferenceEquals({objName}.StructuralParent, {parent}) && {objName}.StructuralKey == {keyString}) {objName}.{TinyhandBody.SetupStructureMethod}(null);");
+        }
+    }
+
     internal void GenerateJournal_Delete(ScopingStringBuilder ssb, TinyhandObject? child)
     {
         if (child?.TypeObject is not { } typeObject || child.KeyAttribute?.IntKey is not int key)
@@ -2925,6 +3093,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
     internal void GenerateAddProperty(ScopingStringBuilder ssb, GenerationContext info)
     {// SetMethod IsInitOnly
+        var count = 0;
         foreach (var x in this.GetMembersWithFlag(TinyhandObjectFlags.AddPropertyTarget))
         {
             if (x.TypeObjectWithNullable is not { } withNullable)
@@ -3010,7 +3179,9 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                             x.CodeJournal(ssb, null);
                         }
 
+                        this.GenerateJournal_ClearParent(ssb, x, ssb.FullObject, "this");
                         ssb.AppendLine($"{ssb.FullObject} = value;");
+                        this.GenerateJournal_SetParent(ssb, x, "this", ref count);
 
                         // Update link
                         if (this.ObjectFlags.HasFlag(TinyhandObjectFlags.HasValueLinkObject) &&
@@ -3193,13 +3364,13 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             if (firstFlag)
             {
                 ssb.Append("[MemberNotNull(nameof(");
-                ssb.Append(x.SimpleName, false);
+                ssb.Append(x.MemberIdentifier, false);
                 firstFlag = false;
             }
             else
             {
                 ssb.Append("), nameof(", false);
-                ssb.Append(x.SimpleName, false);
+                ssb.Append(x.MemberIdentifier, false);
             }
         }
 
@@ -3234,14 +3405,19 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
     {
         var st = string.Empty;
         TinyhandObject? constructor = default;
-        if (this.BaseObject is not null)
+        if (!this.Kind.IsReferenceType())
+        {
+            this.PreparePrimaryConstructor();
+        }
+
+        if (this.PrimaryConstructor is not null)
+        {
+            constructor = this.PrimaryConstructor;
+        }
+        else if (this.BaseObject is not null)
         {
             this.BaseObject.PrepareMinimumConstructor();
             constructor = this.BaseObject.PublicMinimumConstructor ?? this.BaseObject.MinimumConstructor;
-        }
-        else if (this.PrimaryConstructor is not null)
-        {
-            constructor = this.PrimaryConstructor;
         }
 
         if (constructor is not null)
@@ -3281,13 +3457,18 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             {
                 sb2 ??= new();
                 // sb2.Append($"[MemberNotNull(nameof({x.SimpleName}))] ");
-                sb2.Append($"this.{x.SimpleName} = default!; ");
+                sb2.Append($"this.{x.MemberIdentifier} = default!; ");
             }
         }
 
         var memberNotNull = sb2?.ToString() ?? string.Empty;
 
         ssb.AppendLine();
+
+        if (this.Kind.IsReferenceType() && this.symbol is INamedTypeSymbol typeSymbol && this.HasImplicitDefaultConstructor(typeSymbol))
+        {// The implicit constructor would disappear because of the constructor below.
+            ssb.AppendLine($"{(typeSymbol.IsAbstract ? "protected" : "public")} {this.SimpleName}() {{ }}");
+        }
 
         string constructorAccessibility;
         if (this.IsSealed)
@@ -3300,8 +3481,22 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
 
         ssb.AppendLine($"[SetsRequiredMembers] {constructorAccessibility} {this.SimpleName}({TinyhandBody.UnsafeEnumName} p) {st}{{ {memberNotNull}}}");
-        ssb.AppendLine($" public static {this.LocalName} {TinyhandBody.UnsafeConstructorName}() => new({TinyhandBody.UnsafeEnumName}.Parameter);");
+        if (this.symbol?.IsAbstract != true)
+        {
+            ssb.AppendLine($" public static {this.LocalName} {TinyhandBody.UnsafeConstructorName}() => new({TinyhandBody.UnsafeEnumName}.Parameter);");
+        }
     }
+
+    /// <summary>
+    /// Determines whether the compiler provides the default constructor, which requires that of the base class.
+    /// </summary>
+    /// <param name="type">The type to examine.</param>
+    /// <returns><see langword="true"/> if the default constructor is implicit and valid.</returns>
+    private bool HasImplicitDefaultConstructor(INamedTypeSymbol type)
+        => type.InstanceConstructors.Any(x => x.Parameters.Length == 0 && x.IsImplicitlyDeclared) &&
+        (type.BaseType is not { } baseType ||
+        this.HasImplicitDefaultConstructor(baseType) ||
+        baseType.InstanceConstructors.Any(x => x.Parameters.All(y => y.IsOptional || y.IsParams) && !x.IsImplicitlyDeclared && this.Body.Compilation.IsSymbolAccessibleWithin(x, type)));
 
     internal void GenerateIStructuralObject(ScopingStringBuilder ssb, GenerationContext info)
     {
@@ -3487,7 +3682,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
             if (this.MethodCondition_ReadCustomRecord == MethodImplementationKind.Declared ||
                 this.MethodCondition_ReadCustomRecord == MethodImplementationKind.ExplicitlyDeclared ||
-                this.BaseObject is not null)
+                (this.BaseObject is not null && (!this.IsSealed || this.AllInterfaces.Any(x => x == TinyhandBody.ITinyhandCustomJournalFullName))))
             {// ITinyhandCustomJournal
                 using (var scopeTry = ssb.ScopeBrace("try"))
                 {
@@ -3510,6 +3705,9 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             {
                 ssb.AppendLine("KeyLoop:", false);
             }
+
+            var enumAsString = info.EnumAsString;
+            info.EnumAsString = false; // The journal always contains the numbers (JournalShared.CodeWriter).
 
             ssb.AppendLine("if (!reader.TryReadJournalRecord(out JournalRecordType record)) return false;");
             using (var scopeKey = ssb.ScopeBrace("if (record == JournalRecordType.Key)"))
@@ -3563,6 +3761,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
             }
 
+            info.EnumAsString = enumAsString;
             lockScope?.Dispose();
 
             ssb.AppendLine("return false;");
@@ -3578,9 +3777,15 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
 
         var count = 0;
-        var assignment = new ValueAssignment(ssb, info, this, x);
         var destObject = ssb.FullObject; // Hidden members
-        using (var m = this.ScopeSimpleMember(ssb, x))
+        var storageName = this.GetStorageName(info, destObject, x);
+        var assignment = new ValueAssignment(ssb, info, this, x) { TargetName = storageName };
+        if (x.Kind == VisceralObjectKind.Property && x.BackingFieldDelegate is null && this.RequiresLockRelease(x))
+        {
+            assignment.ReleasedLock = $"{destObject}.{this.ObjectAttribute!.LockMemberName}!";
+        }
+
+        using (var m = ssb.ScopeFullObject(storageName))
         {
             if (x.TypeObject?.IsStructuralTarget == true)
             {
@@ -3594,21 +3799,36 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 ssb.AppendLine($"return (({TinyhandBody.IStructuralObjectName}){ssb.FullObject}).ProcessJournalRecord(ref reader);");
             }*/
 
+            ScopingStringBuilder.IScope? notNull = null;
+            if (x.HasNullableAnnotation ||
+                (withNullable.Object.Kind.IsReferenceType() && withNullable.Nullable != Arc.Visceral.NullableAnnotation.NotAnnotated))
+            {// The member was set to null.
+                using (var scopeNull = ssb.ScopeBrace("if (reader.TryReadNil())"))
+                {
+                    this.GenerateJournal_ClearParent(ssb, x, storageName, destObject);
+                    assignment.Start(false);
+                    ssb.AppendLine($"{ssb.FullObject} = default;");
+                    assignment.End();
+                }
+
+                notNull = ssb.ScopeBrace("else");
+            }
+
             assignment.Start(false);
 
             var coder = this.Body.CoderResolver.TryGetCoder(withNullable)!;
             if (coder != null)
             {
                 if (coder.RequiresRefValue)
-                {
-                    assignment.RefValue(true);
+                {// The member was replaced. Its current value must not remain in the new one.
+                    assignment.NewValue();
                 }
 
                 coder.CodeDeserialize(ssb, info, true);
             }
             else
             {
-                assignment.RefValue(x.ObjectFlags.HasFlag(TinyhandObjectFlags.ReuseInstanceTarget));
+                assignment.NewValue();
                 if (x.HasNullableAnnotation || withNullable.Object.Kind.IsValueType() || x.TypeObject?.IsTypeParameterWithValueTypeConstraint() == true)
                 {// T?
                     ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.FullName}>().Deserialize(ref reader, ref vd, options);");
@@ -3621,7 +3841,9 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
             }
 
+            this.GenerateJournal_ClearParent(ssb, x, storageName, destObject);
             assignment.End();
+            notNull?.Dispose();
 
             this.GenerateJournal_SetParent(ssb, x, destObject, ref count);
 
@@ -3629,6 +3851,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 x.AllAttributes.Any(y => y.FullName == "ValueLink.LinkAttribute"))
             {
                 ssb.AppendLine($"this.{TinyhandBody.ValueLinkUpdateMethodPrefix}{x.SimpleName}();");
+            }
+
+            if (this.ObjectFlags.HasFlag(TinyhandObjectFlags.HasIIntegralityObject))
+            {
+                ssb.AppendLine($"(({TinyhandBody.IIntegralityObjectFullName})this).ClearIntegralityHash();");
             }
 
             ssb.AppendLine("if (reader.IsNextKeyRecord()) goto KeyLoop;");
@@ -3799,7 +4026,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         {
             for (var n = 0; n < array.Length; n++)
             {
-                ssb.AppendLine($"this.{array[n].SimpleName} = v{n};");
+                ssb.AppendLine($"this.{array[n].MemberIdentifier} = v{n};");
             }
         }
     }
@@ -3844,14 +4071,45 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         if (x.ObjectFlags.HasFlag(TinyhandObjectFlags.HiddenMember) &&
             x.ContainingObject is not null)
         {// ((BaseClass)v).Member
-            var name = $"(({x.ContainingObject.FullName}){ssb.FullObject}).{x.SimpleName}";
+            var name = $"(({x.ContainingObject.FullName}){ssb.FullObject}).{x.MemberIdentifier}";
             return ssb.ScopeFullObject(name);
         }
         else
         {// v.Member
-            return ssb.ScopeObject(x.SimpleName);
+            return ssb.ScopeObject(x.MemberIdentifier);
         }
     }
+
+    // Gets the storage of a member. Unlike the property, it neither enters the lock nor writes a journal.
+    internal string GetStorageName(GenerationContext info, string sourceObject, TinyhandObject x)
+    {
+        if ((x.RefFieldDelegate ?? x.BackingFieldDelegate) is { } accessor)
+        {
+            var prefix = info.GeneratingStaticMethod ? (this.RegionalName + ".") : string.Empty;
+            return $"{prefix}{accessor}({this.InModifierIfStruct}{sourceObject})";
+        }
+        else if (x.ObjectFlags.HasFlag(TinyhandObjectFlags.HiddenMember) &&
+            x.ContainingObject is not null)
+        {// ((BaseClass)v).Member
+            return $"(({x.ContainingObject.FullName}){sourceObject}).{x.MemberIdentifier}";
+        }
+        else
+        {// v.Member
+            return $"{sourceObject}.{x.MemberIdentifier}";
+        }
+    }
+
+    // A generated setter enters the lock of the object, which is already held by the caller. SemaphoreLock is not reentrant.
+    internal bool RequiresLockRelease(TinyhandObject x)
+        => !string.IsNullOrEmpty(this.ObjectAttribute?.LockMemberName) &&
+        this.ObjectAttribute!.LockObjectType == LockObjectType.SemaphoreLock &&
+        !this.ObjectFlags.HasFlag(TinyhandObjectFlags.IsRepeatableRead) &&
+        !string.IsNullOrEmpty(x.ContainingObject?.ObjectAttribute?.LockMemberName) &&
+        x.RefFieldDelegate is null &&
+        !x.IsReadOnly &&
+        (x.IsPartialPropertyDefinition ||
+        x.SimpleNameOrAddedProperty != x.MemberIdentifier ||
+        (x.Kind == VisceralObjectKind.Property && !x.IsSameAssembly(this))); // Whether the setter is generated is unknown.
 
     internal string GetSourceName(string sourceObject, TinyhandObject x)
     {// ssb.ScopeObject(x.SimpleNameOrAddedProperty) -> this.ScopeMember(ssb, x)
@@ -3876,7 +4134,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
 
         var count = 0;
-        var assignment = new ValueAssignment(ssb, info, this, x);
+        var assignment = new ValueAssignment(ssb, info, this, x) { ReleasedLock = this.RequiresLockRelease(x) ? TinyhandBody.LockObjectVariable : null };
         var destObject = ssb.FullObject; // Hidden members
         using (var m = this.ScopeMember(ssb, x))
         {
@@ -3970,7 +4228,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             return;
         }
 
-        var assignment = new ValueAssignment(ssb, info, this, x);
+        var assignment = new ValueAssignment(ssb, info, this, x) { ReleasedLock = this.RequiresLockRelease(x) ? TinyhandBody.LockObjectVariable : null };
         using (var m = this.ScopeMember(ssb, x))
         {
             var originalName = ssb.FullObject;
@@ -4121,7 +4379,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             return;
         }
 
-        ValueAssignment assignment = new(ssb, info, this, x);
+        ValueAssignment assignment = new(ssb, info, this, x) { ReleasedLock = this.RequiresLockRelease(x) ? TinyhandBody.LockObjectVariable : null };
         using (var c = ssb.ScopeObject(x.SimpleNameOrAddedProperty))
         {
             var originalName = ssb.FullObject;
@@ -4743,11 +5001,18 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
     private bool IsPartialProperty
         => this.symbol is IPropertySymbol ps && ps.IsPartialDefinition;
 
+    // Unlike IsPartialProperty, this includes the members of a constructed generic class (Base<int>).
+    private bool IsPartialPropertyDefinition
+        => this.symbol is IPropertySymbol ps && ps.OriginalDefinition.IsPartialDefinition;
+
     private string SimpleNameOrField
-        => this.IsPartialProperty ? "field" : $"this.{this.SimpleName}";
+        => this.IsPartialProperty ? "field" : $"this.{this.MemberIdentifier}";
 
     private string AddedPropertyOrPartialProperty
-        => this.IsPartialProperty ? this.SimpleName : this.KeyAttribute?.PropertyName ?? string.Empty;
+        => this.IsPartialProperty ? this.MemberIdentifier : ToIdentifier(this.KeyAttribute?.PropertyName ?? string.Empty);
+
+    private static string ToIdentifier(string name)
+        => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 
     private bool IsStructuralTarget
     {

@@ -18,15 +18,23 @@ namespace Tinyhand;
 /// </summary>
 public static class TinyhandParser
 {
+    private const int MaxNestedAssignments = TinyhandGroupStack.MaxDepth;
+
     internal class ParserCore
     {
-        public ParserCore(TinyhandParserOptions options)
+        public ParserCore(TinyhandParserOptions options, bool ignoreModifiers = false)
         {
             this.Options = options;
+            this.IgnoreModifiers = ignoreModifiers;
             this.ElementStack.Push(this.Root);
         }
 
         public TinyhandParserOptions Options { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether modifiers are left out. They have no binary representation, but as an element they would take the place of a key or a value.
+        /// </summary>
+        public bool IgnoreModifiers { get; }
 
         public Stack<Group> ElementStack { get; set; } = new Stack<Group>();
 
@@ -36,9 +44,26 @@ public static class TinyhandParser
 
         public Element Parse(ref TinyhandUtf8Reader reader)
         {
+            var root = this.ParseRoot(ref reader);
+            if (root.ElementList.Count == 1 && root.ElementList[0].Type == ElementType.Group)
+            {
+                var group = (Group)root.ElementList[0];
+                if (root.forwardContextual?.contextualChain is not null)
+                {// Comments before the brace.
+                    root.forwardContextual.MoveContextualChainTo(group.GetOrCreateForwardContextual(), true);
+                }
+
+                root = group;
+            }
+
+            return root;
+        }
+
+        public Group ParseRoot(ref TinyhandUtf8Reader reader)
+        {
             Element? currentElement = null;
             Element? previousElement = null;
-            var contextualElement = this.Root.forwardContextual; // {
+            var contextualElement = this.GetForwardContextual(this.Root); // {
 
             while (true)
             {
@@ -50,7 +75,7 @@ public static class TinyhandParser
                         if (currentElement.Type == ElementType.Comment || currentElement.Type == ElementType.LineFeed)
                         { // Comment or LineFeed
                           // Add to the previous element's contextual chain.
-                            contextualElement.contextualChain = currentElement;
+                            contextualElement!.contextualChain = currentElement;
                             contextualElement = currentElement;
                             currentElement = null;
                         }
@@ -104,7 +129,7 @@ public static class TinyhandParser
 
                     previousElement = null;
                     currentElement = null;
-                    contextualElement = currentGroup.forwardContextual;
+                    contextualElement = this.GetForwardContextual(currentGroup);
                     this.ElementStack.Push(currentGroup);
 
                     continue;
@@ -114,6 +139,11 @@ public static class TinyhandParser
                 { // =, If the current element is TinyhandAssignment, set LeftElement.
                     if (previousElement != null)
                     {
+                        if (previousElement.Type == ElementType.Assignment)
+                        {// a = b = c
+                            CheckNestedAssignments(previousElement, currentAssignment);
+                        }
+
                         currentAssignment.LeftElement = previousElement;
                     }
                 }
@@ -130,13 +160,7 @@ public static class TinyhandParser
                 reader.ThrowException("Group depth should be 0 at the end of the data.");
             }
 
-            var root = this.ElementStack.Peek();
-            if (root.ElementList.Count == 1 && root.ElementList[0].Type == ElementType.Group)
-            {
-                root = (Group)root.ElementList[0];
-            }
-
-            return root;
+            return this.ElementStack.Peek();
 
             void ProcessPreviousElement()
             {
@@ -148,7 +172,7 @@ public static class TinyhandParser
                     {
                         if (previousAssignment.RightElement == null)
                         { // Double equal (= =) is not supported.
-                            throw new Exception("Invalid Tinyhand syntax: double equals (==).");
+                            throw new TinyhandException($"Line: {currentElement.LineNumber}, Byte Position: {currentElement.BytePositionInLine}, Invalid Tinyhand syntax: double equals (==).");
                         }
                         else
                         {
@@ -204,7 +228,7 @@ public static class TinyhandParser
                     return identifier;
 
                 case TinyhandAtomType.Modifier: // i32: key(1): required
-                    return new Modifier(reader.ValueSpan.ToArray());
+                    return this.IgnoreModifiers ? null : new Modifier(reader.ValueSpan.ToArray());
 
                 case TinyhandAtomType.Assignment: // =
                     var assignment = new Assignment();
@@ -254,6 +278,23 @@ public static class TinyhandParser
                     return null;
             }
         }
+
+        /// <summary>
+        /// Limits the nesting of assignments like that of groups, because the methods that process the tree are recursive.
+        /// </summary>
+        private static void CheckNestedAssignments(Element? left, Assignment assignment)
+        {
+            for (var count = 1; left is Assignment nested; left = nested.LeftElement, count++)
+            {
+                if (count >= MaxNestedAssignments)
+                {
+                    throw new TinyhandException($"Line: {assignment.LineNumber}, Byte Position: {assignment.BytePositionInLine}, The maximum number of nested assignments ({MaxNestedAssignments}) has been reached.");
+                }
+            }
+        }
+
+        private Element? GetForwardContextual(Group group)
+            => this.Options.ParseContextualInformation ? group.GetOrCreateForwardContextual() : null;
     }
 
     /// <summary>Reads a UTF-8 file and parses its complete contents.</summary>
@@ -295,7 +336,7 @@ public static class TinyhandParser
     public static Element Parse(ReadOnlySpan<byte> utf8, TinyhandParserOptions? options = null)
     {
         options ??= TinyhandParserOptions.Standard;
-        var reader = new TinyhandUtf8Reader(utf8, true);
+        var reader = new TinyhandUtf8Reader(utf8, options.ParseContextualInformation); // Comments and line feeds are contextual information.
         var core = new ParserCore(options);
 
         return core.Parse(ref reader);
@@ -312,7 +353,7 @@ public static class TinyhandParser
 
         if (stream is MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> streamBuffer))
         {// MemoryStream
-            var span = streamBuffer.AsSpan(checked((int)ms.Position));
+            var span = streamBuffer.AsSpan((int)Math.Min(ms.Position, streamBuffer.Count)); // The position can be beyond the end.
             ms.Seek(span.Length, SeekOrigin.Current);
             return Parse(span, options);
         }
@@ -376,5 +417,17 @@ public static class TinyhandParser
                 ArrayPool<byte>.Shared.Return(tempArray);
             }
         }
+    }
+
+    /// <summary>
+    /// Parses UTF-8 text into a group that contains all top level elements, without modifiers.<br/>
+    /// <see cref="Parse(ReadOnlySpan{byte}, TinyhandParserOptions?)"/> returns the element itself if it is the only one and a group.
+    /// </summary>
+    /// <param name="utf8">The UTF-8 text.</param>
+    /// <returns>The group of the top level elements.</returns>
+    internal static Group ParseRoot(ReadOnlySpan<byte> utf8)
+    {
+        var reader = new TinyhandUtf8Reader(utf8, false);
+        return new ParserCore(TinyhandParserOptions.Standard, true).ParseRoot(ref reader);
     }
 }

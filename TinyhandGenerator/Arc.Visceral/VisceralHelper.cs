@@ -394,6 +394,7 @@ internal static class VisceralHelper
     public static bool IsReferenceType(this TypeKind typeKind) =>
         typeKind == TypeKind.Array ||
         typeKind == TypeKind.Class ||
+        typeKind == TypeKind.Interface ||
         typeKind == TypeKind.Dynamic;
 
     public static bool IsValueType(this TypeKind typeKind) =>
@@ -672,6 +673,7 @@ internal static class VisceralHelper
     {
         "Void" => "void",
         "Object" => "object",
+        "Object?" => "object?",
         "Boolean" => "bool",
         "Boolean?" => "bool?",
         "Boolean[]" => "bool[]",

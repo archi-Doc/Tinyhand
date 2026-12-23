@@ -1,6 +1,7 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
+using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -154,7 +155,7 @@ internal sealed class VersionFormatter : ITinyhandFormatter<Version>
         return new Version();
     }
 
-    public Version? Clone(Version? value, TinyhandSerializerOptions options) => value == null ? null : new Version(value.ToString());
+    public Version? Clone(Version? value, TinyhandSerializerOptions options) => value; // Version is immutable.
 }
 
 internal sealed class KeyValuePairFormatter<TKey, TValue> : ITinyhandFormatter<KeyValuePair<TKey, TValue>>
@@ -310,7 +311,17 @@ internal sealed class StringBuilderFormatter : ITinyhandFormatter<StringBuilder>
         }
         else
         {
-            writer.Write(value.ToString());
+            var length = value.Length;
+            var buffer = ArrayPool<char>.Shared.Rent(length);
+            try
+            {
+                value.CopyTo(0, buffer, length);
+                writer.Write(buffer.AsSpan(0, length));
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(buffer);
+            }
         }
     }
 
@@ -328,7 +339,7 @@ internal sealed class StringBuilderFormatter : ITinyhandFormatter<StringBuilder>
         return new StringBuilder();
     }
 
-    public StringBuilder? Clone(StringBuilder? value, TinyhandSerializerOptions options) => value == null ? null : new StringBuilder(value.ToString());
+    public StringBuilder? Clone(StringBuilder? value, TinyhandSerializerOptions options) => value == null ? null : new StringBuilder(value.Length).Append(value);
 }
 
 internal sealed class BitArrayFormatter : ITinyhandFormatter<BitArray>
@@ -392,7 +403,10 @@ internal sealed class BigIntegerFormatter : ITinyhandFormatter<System.Numerics.B
 
     public void Serialize(ref TinyhandWriter writer, System.Numerics.BigInteger value, TinyhandSerializerOptions options)
     {
-        writer.Write(value.ToByteArray());
+        var length = value.GetByteCount();
+        writer.WriteBinHeader(length);
+        value.TryWriteBytes(writer.GetSpan(length), out _);
+        writer.Advance(length);
         return;
     }
 
@@ -477,7 +491,7 @@ internal sealed class LazyFormatter<[DynamicallyAccessedMembers(DynamicallyAcces
                 var v = resolver.GetFormatter<T>().Deserialize(ref reader, options);
                 if (v != null)
                 {
-                    value = new Lazy<T>(() => v);
+                    value = new Lazy<T>(v);
                 }
                 else
                 {
@@ -505,6 +519,6 @@ internal sealed class LazyFormatter<[DynamicallyAccessedMembers(DynamicallyAcces
 
         // Clone now: a deferred clone would copy the value as it is at the first access, not at the time of cloning.
         var v = options.Resolver.GetFormatter<T>().Clone(value.Value, options)!;
-        return new Lazy<T>(() => v);
+        return new Lazy<T>(v);
     }
 }

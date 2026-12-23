@@ -283,7 +283,7 @@ public ref struct ByteBufferWriter
     {
         if (this.bufferWriter == null)
         { // Initial Buffer
-            array = this.initialBuffer!;
+            array = this.initialBuffer ?? [];
             written = this.spanSize;
             isInitialBuffer = true;
             return;
@@ -413,7 +413,7 @@ public ref struct ByteBufferWriter
         {
             if (this.span.Length == 0)
             {
-                this.Allocate();
+                this.Allocate(); // Not the rest of the source: each segment becomes an LZ4 block, and a receiver can limit the size of a block.
             }
 
             var writable = Math.Min(bytesLeftToCopy, this.span.Length);

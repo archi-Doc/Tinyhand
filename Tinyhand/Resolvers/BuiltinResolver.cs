@@ -122,6 +122,8 @@ internal sealed class BuiltinResolver : IFormatterResolver
         FormatterCache<IPEndPoint>.Formatter = IPEndPointFormatter.Instance;
         FormatterCache<Struct128>.Formatter = Struct128Formatter.Instance;
         FormatterCache<Struct256>.Formatter = Struct256Formatter.Instance;
+        FormatterCache<Utf8String>.Formatter = Utf8StringFormatter.Instance;
+        FormatterCache<Utf8String?>.Formatter = new StaticNullableFormatter<Utf8String>(Utf8StringFormatter.Instance);
     }
 
     private BuiltinResolver()
@@ -232,6 +234,8 @@ internal sealed class BuiltinResolver : IFormatterResolver
         TinyhandTypeIdentifier.Register<IPEndPoint>();
         TinyhandTypeIdentifier.Register<Struct128>();
         TinyhandTypeIdentifier.Register<Struct256>();
+        TinyhandTypeIdentifier.Register<Utf8String>();
+        TinyhandTypeIdentifier.Register<Utf8String?>();
     }
 
     private static class FormatterCache<T>

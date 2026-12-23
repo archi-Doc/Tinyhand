@@ -2,6 +2,7 @@
 
 using System.Linq;
 using Arc.Visceral;
+using Microsoft.CodeAnalysis.CSharp;
 using Tinyhand.Generator;
 
 namespace Tinyhand.Generator;
@@ -19,7 +20,7 @@ internal static class JournalShared
         {// string
             if (attribute.MaxLength >= 0)
             {
-                using (var scopeIf = ssb.ScopeBrace($"if (value.Length > {attribute.MaxLength})"))
+                using (var scopeIf = ssb.ScopeBrace($"if (value is {{ Length: > {attribute.MaxLength} }})"))
                 {// text = text.Substring(0, MaxLength);
                     ssb.AppendLine($"value = value.Substring(0, {attribute.MaxLength});");
                 }
@@ -29,7 +30,7 @@ internal static class JournalShared
         {// T[]
             if (attribute.MaxLength >= 0)
             {
-                using (var scopeIf = ssb.ScopeBrace($"if (value.Length > {attribute.MaxLength})"))
+                using (var scopeIf = ssb.ScopeBrace($"if (value is {{ Length: > {attribute.MaxLength} }})"))
                 {// array = array[..MaxLength];
                     ssb.AppendLine($"value = value[..{attribute.MaxLength}];");
                 }
@@ -39,23 +40,11 @@ internal static class JournalShared
             {
                 if (typeObject.Array_Element?.FullName == "string")
                 {// string[]
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < value.Length; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if (value[i].Length > {attribute.MaxChildLength})"))
-                        {// text = text.Substring(0, MaxLength);
-                            ssb.AppendLine($"value[i] = value[i].Substring(0, {attribute.MaxChildLength});");
-                        }
-                    }
+                    GenerateValue_MaxChildLength(ssb, "Length", "value[..]", $".Substring(0, {attribute.MaxChildLength})", attribute.MaxChildLength); // text = text.Substring(0, MaxLength);
                 }
                 else if (typeObject.Array_Element?.Array_Rank == 1)
                 {// T[][]
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < value.Length; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if (value[i].Length > {attribute.MaxChildLength})"))
-                        {
-                            ssb.AppendLine($"value[i] = value[i][..{attribute.MaxChildLength}];");
-                        }
-                    }
+                    GenerateValue_MaxChildLength(ssb, "Length", "value[..]", $"[..{attribute.MaxChildLength}]", attribute.MaxChildLength);
                 }
             }
         }
@@ -66,7 +55,7 @@ internal static class JournalShared
         {// List<T>
             if (attribute.MaxLength >= 0)
             {
-                using (var scopeIf = ssb.ScopeBrace($"if (value.Count > {attribute.MaxLength})"))
+                using (var scopeIf = ssb.ScopeBrace($"if (value is {{ Count: > {attribute.MaxLength} }})"))
                 {// list = list.GetRange(0, MaxLength);
                     ssb.AppendLine($"value = value.GetRange(0, {attribute.MaxLength});");
                 }
@@ -76,23 +65,11 @@ internal static class JournalShared
             {
                 if (typeObject.Generics_Arguments[0].FullName == "string")
                 {// List<string>
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < value.Count; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if (value[i].Length > {attribute.MaxChildLength})"))
-                        {// text = text.Substring(0, MaxLength);
-                            ssb.AppendLine($"value[i] = value[i].Substring(0, {attribute.MaxChildLength});");
-                        }
-                    }
+                    GenerateValue_MaxChildLength(ssb, "Count", "value.GetRange(0, value.Count)", $".Substring(0, {attribute.MaxChildLength})", attribute.MaxChildLength); // text = text.Substring(0, MaxLength);
                 }
                 else if (typeObject.Generics_Arguments[0].Array_Rank == 1)
                 {// List<T[]>
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < value.Count; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if (value[i].Length > {attribute.MaxChildLength})"))
-                        {
-                            ssb.AppendLine($"value[i] = value[i][..{attribute.MaxChildLength}];");
-                        }
-                    }
+                    GenerateValue_MaxChildLength(ssb, "Count", "value.GetRange(0, value.Count)", $"[..{attribute.MaxChildLength}]", attribute.MaxChildLength);
                 }
             }
         }
@@ -126,13 +103,18 @@ internal static class JournalShared
             }
         }
 
+        if (intKey < 0 && stringKey is null)
+        {// ImplicitMemberNameAsKey
+            stringKey = obj.KeyAttribute?.StringKey;
+        }
+
         if (intKey >= 0)
         {
             return $"writer.Write({intKey.ToString()});";
         }
         else if (stringKey is not null)
         {
-            return $"writer.WriteString(\"{stringKey}\"u8);";
+            return $"writer.WriteString({SymbolDisplay.FormatLiteral(stringKey, true)}u8);";
         }
         else
         {
@@ -260,5 +242,19 @@ internal static class JournalShared
         }
 
         return $"TinyhandSerializer.Serialize(ref writer, {valueString});";
+    }
+
+    private static void GenerateValue_MaxChildLength(ScopingStringBuilder ssb, string lengthName, string copyExpression, string truncation, int maxChildLength)
+    {
+        using (var scopeValue = ssb.ScopeBrace($"if (value is {{ {lengthName}: > 0 }})"))
+        {
+            ssb.AppendLine("var copied = false; // The collection of the caller is not modified.");
+            using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < value.{lengthName}; i++)"))
+            using (var scopeChild = ssb.ScopeBrace($"if (value[i] is {{ Length: > {maxChildLength} }} child)"))
+            {
+                ssb.AppendLine($"if (!copied) {{ value = {copyExpression}; copied = true; }}");
+                ssb.AppendLine($"value[i] = child{truncation};");
+            }
+        }
     }
 }

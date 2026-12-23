@@ -35,6 +35,12 @@ public static partial class TinyhandTreeConverter
     private const int OutputSpanHint = 256;
     private const int MaxFormattedNumberLength = 32;
 
+    [InlineArray(InitialStackDepth)]
+    private struct InitialStack
+    {
+        private long entry;
+    }
+
     /// <summary>
     /// A thread-local, recyclable array that may be used for short bursts of code.
     /// </summary>
@@ -91,19 +97,21 @@ public static partial class TinyhandTreeConverter
         // The decompression buffer is only created when the data can actually be an LZ4 block array.
         if (MayBeCompressed(span))
         {
-            var reader = new TinyhandReader(span, options.Security);
-            var byteSequence = new ByteSequence();
+            TinyhandReader.DeserializationBudget budget = default;
+            scoped TinyhandReader reader = new(span);
+            reader.ApplySecurity(options.Security, ref budget);
+            var decompressed = default(ContiguousBuffer);
             try
             {
-                if (TinyhandSerializer.TryDecompress(ref reader, byteSequence))
+                if (TinyhandSerializer.TryDecompress(ref reader, ref decompressed))
                 {
-                    ConvertAllToUtf8(byteSequence.ToReadOnlySpan(), ref writer, options.Compose, omitTopLevelBracket);
+                    ConvertAllToUtf8(decompressed.WrittenSpan, ref writer, options.Compose, omitTopLevelBracket);
                     return;
                 }
             }
             finally
             {
-                byteSequence.Dispose();
+                decompressed.Dispose();
             }
         }
 
@@ -171,7 +179,7 @@ public static partial class TinyhandTreeConverter
             (code >= MessagePackCode.FixExt1 && code <= MessagePackCode.FixExt16);
     }
 
-    private static void ConvertAllToUtf8(ReadOnlySpan<byte> source, ref TinyhandRawWriter writer, TinyhandComposeOption compose, bool omitTopLevelBracket)
+    internal static void ConvertAllToUtf8(ReadOnlySpan<byte> source, ref TinyhandRawWriter writer, TinyhandComposeOption compose, bool omitTopLevelBracket)
     {
         var groupWriter = new TinyhandGroupWriter(compose);
         var destination = writer.GetSpan(OutputSpanHint);
@@ -179,10 +187,24 @@ public static partial class TinyhandTreeConverter
         var sourcePosition = 0;
         while (sourcePosition < source.Length)
         {
+            if (sourcePosition != 0)
+            {// Separate the top level values like the items of an array.
+                if (groupWriter.IsIndentEnabled)
+                {
+                    groupWriter.AddLineFeed();
+                }
+                else
+                {
+                    Ensure(ref writer, ref destination, ref destinationPosition, 2);
+                    destination[destinationPosition++] = TinyhandConstants.Separator;
+                    destination[destinationPosition++] = TinyhandConstants.Space;
+                }
+            }
+
             ConvertElementToUtf8(source, ref sourcePosition, ref writer, ref destination, ref destinationPosition, ref groupWriter, omitTopLevelBracket, false);
-            FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
         }
 
+        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
         writer.Advance(destinationPosition);
     }
 
@@ -205,7 +227,8 @@ public static partial class TinyhandTreeConverter
         var commaBetweenPairs = compose == TinyhandComposeOption.Simple || compose == TinyhandComposeOption.Strict;
 
         // Stack entry: (remaining items << 2) | (is map ? 2 : 0) | (bracket omitted ? 1 : 0).
-        Span<long> stack = stackalloc long[InitialStackDepth];
+        Unsafe.SkipInit(out InitialStack initialStack); // Unlike stackalloc, it does not prevent the tiered compilation.
+        Span<long> stack = initialStack;
         long[]? rentedStack = null;
         var depth = 0;
         var toIdentifier = convertToIdentifier;
@@ -464,16 +487,30 @@ Ext:
                         dt = dt.ToUniversalTime();
                     }
 
-                    Span<byte> formatted = stackalloc byte[64];
-                    dt.TryFormat(formatted, out var formattedLength, "o", CultureInfo.InvariantCulture);
-                    WriteQuotedString(ref writer, ref destination, ref destinationPosition, formatted.Slice(0, formattedLength));
+                    // Do not use stackalloc here: this code runs once per element without returning, so the stack would overflow.
+                    WriteQuotedValue(ref writer, ref destination, ref destinationPosition, dt, "o");
                 }
                 else if (extHeader.TypeCode == MessagePackExtensionCodes.Identifier)
                 {// Identifier
                     var identifier = extReader.ReadRaw((int)extHeader.Length);
-                    Ensure(ref writer, ref destination, ref destinationPosition, identifier.Length);
-                    identifier.CopyTo(destination.Slice(destinationPosition));
-                    destinationPosition += identifier.Length;
+                    if (IsValidIdentifier(identifier))
+                    {
+                        Ensure(ref writer, ref destination, ref destinationPosition, identifier.Length);
+                        identifier.CopyTo(destination.Slice(destinationPosition));
+                        destinationPosition += identifier.Length;
+                    }
+                    else
+                    {// An enum name can be "A, B" ([Flags]) or "8" (undefined value).
+                        WriteQuotedString(ref writer, ref destination, ref destinationPosition, identifier);
+                    }
+                }
+                else if (extHeader is { TypeCode: MessagePackExtensionCodes.Int128, Length: 16 })
+                {// An integer literal is limited to 64 bits. TinyhandReader reads the value from the string.
+                    WriteQuotedValue(ref writer, ref destination, ref destinationPosition, BinaryPrimitives.ReadInt128BigEndian(extReader.ReadRaw(16)), default);
+                }
+                else if (extHeader is { TypeCode: MessagePackExtensionCodes.UInt128, Length: 16 })
+                {
+                    WriteQuotedValue(ref writer, ref destination, ref destinationPosition, BinaryPrimitives.ReadUInt128BigEndian(extReader.ReadRaw(16)), default);
                 }
                 else
                 {// "[TypeCode,\"Base64\"]"
@@ -510,6 +547,11 @@ Array:
                     if (count == 0)
                     {// {}
                         FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
+                        if (groupWriter.IndentLevel >= TinyhandGroupStack.MaxDepth)
+                        {// It cannot be read back, like any other group at this depth.
+                            TinyhandGroupStack.ThrowIndentationDepthException();
+                        }
+
                         Ensure(ref writer, ref destination, ref destinationPosition, 2);
                         destination[destinationPosition] = TinyhandConstants.OpenBrace;
                         destination[destinationPosition + 1] = TinyhandConstants.CloseBrace;
@@ -563,6 +605,11 @@ Map:
                     if (count == 0)
                     {// {}
                         FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
+                        if (groupWriter.IndentLevel >= TinyhandGroupStack.MaxDepth)
+                        {// It cannot be read back, like any other group at this depth.
+                            TinyhandGroupStack.ThrowIndentationDepthException();
+                        }
+
                         Ensure(ref writer, ref destination, ref destinationPosition, 2);
                         destination[destinationPosition] = TinyhandConstants.OpenBrace;
                         destination[destinationPosition + 1] = TinyhandConstants.CloseBrace;
@@ -611,6 +658,11 @@ AfterElement:
                     {// Map
                         if ((remaining & 1) != 0)
                         {// A key has been written -> "="
+                            if (!isPrimitive)
+                            {// Close the indented group first.
+                                FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
+                            }
+
                             Ensure(ref writer, ref destination, ref destinationPosition, 1);
                             destination[destinationPosition++] = TinyhandConstants.EqualsSign;
                             toIdentifier = false;
@@ -954,6 +1006,20 @@ AfterElement:
         destinationPosition = position;
     }
 
+    /// <summary>
+    /// Writes the invariant text of a value, which must be short and must not need escaping, surrounded by quotes.
+    /// </summary>
+    private static void WriteQuotedValue<T>(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, T value, ReadOnlySpan<char> format)
+        where T : IUtf8SpanFormattable
+    {
+        const int MaxLength = 64;
+        Ensure(ref writer, ref destination, ref destinationPosition, MaxLength);
+        destination[destinationPosition++] = TinyhandConstants.Quote;
+        value.TryFormat(destination.Slice(destinationPosition), out var written, format, CultureInfo.InvariantCulture);
+        destinationPosition += written;
+        destination[destinationPosition++] = TinyhandConstants.Quote;
+    }
+
     private static void WriteExtensionAsString(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, byte typeCode, scoped ReadOnlySpan<byte> data)
     {// "[TypeCode,\"Base64\"]"
         var maxLength = Base64.GetMaxEncodedToUtf8Length(data.Length) + 16;
@@ -1016,6 +1082,11 @@ AfterElement:
             return false;
         }
 
+        if (first == 0xEF && s.StartsWith(TinyhandConstants.Utf8Bom))
+        {// U+FEFF at the beginning of the text would be skipped as the byte order mark.
+            return false;
+        }
+
         if (s.StartsWith("double."u8))
         {// double.NaN, double.PositiveInfinity, double.NegativeInfinity
             return false;
@@ -1071,6 +1142,11 @@ AfterElement:
         public byte[] Array => this.array;
 
         public int Length { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether a group has assignments but is not a list of "key = value", so its binary is not valid.
+        /// </summary>
+        public bool IsIrregular { get; set; }
 
         public ReadOnlySpan<byte> Span => this.array.AsSpan(0, this.Length);
 
@@ -1138,19 +1214,32 @@ AfterElement:
     public static TinyhandUtf8LinePosition GetTextPositionFromBinaryPosition(ReadOnlySpan<byte> utf8, long position, bool omitTopLevelBracket = false)
     {
         var positions = new List<AtomPosition>();
+        bool isIrregular;
         var buffer = BinaryBuffer.Acquire();
         try
         {
             FromUtf8ToBinaryWithReader(utf8, omitTopLevelBracket, ref buffer, positions);
+            isIrregular = buffer.IsIrregular;
         }
         finally
         {
             buffer.Release();
         }
 
+        var result = default(TinyhandUtf8LinePosition);
+        if (isIrregular)
+        {// The binary has been created from the syntax tree.
+            if (GetElementFromRoot(TinyhandParser.ParseRoot(utf8), position + 1, omitTopLevelBracket) is { } element)
+            {
+                result.LineNumber = element.LineNumber;
+                result.BytePositionInLine = element.BytePositionInLine;
+            }
+
+            return result;
+        }
+
         // The positions are sorted, so the last atom that starts at or before the position is wanted.
         var span = CollectionsMarshal.AsSpan(positions);
-        var result = default(TinyhandUtf8LinePosition);
         for (var i = 0; i < span.Length; i++)
         {
             if (span[i].Position > position)
@@ -1197,12 +1286,40 @@ AfterElement:
         {
             FromUtf8ToBinaryFast(utf8, omitTopLevelBracket, ref buffer);
         }
-        catch (TinyhandException)
-        {// The specialized lexer keeps its loop lean and does not count the line breaks in """literals""",
+        catch (Exception ex) when (ex is TinyhandException or FormatException)
+        {// The specialized lexer does not track positions,
             // so the reader, which recognizes the same syntax, reports the error with the exact position.
             // If the reader accepts the text, the lexer disagrees with it, and its own exception is rethrown.
             FromUtf8ToBinaryWithReader(utf8, omitTopLevelBracket, ref buffer, null);
             throw;
+        }
+
+        if (buffer.IsIrregular)
+        {
+            FromUtf8ToBinaryWithTree(utf8, omitTopLevelBracket, ref buffer);
+        }
+    }
+
+    /// <summary>
+    /// Converts text in which a key or a value is missing, such as { "file", path = "a", format = }.<br/>
+    /// The syntax tree tells the elements apart, and the missing keys and values become nil.<br/>
+    /// Items that can still be paired are not irregular: a forgotten equals sign or value, as in { path "a", format = 1 }, does not change the keys of the other items.
+    /// </summary>
+    internal static void FromUtf8ToBinaryWithTree(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
+    {
+        var root = TinyhandParser.ParseRoot(utf8);
+        var writer = TinyhandWriter.CreateFromBytePool();
+        try
+        {
+            FromRootToBinary(root, omitTopLevelBracket, ref writer, null);
+            writer.FlushAndGetReadOnlySpan(out var span, out _);
+            var array = EnsureCapacity(ref buffer, buffer.Array, 0, span.Length);
+            span.CopyTo(array);
+            buffer.Length = span.Length;
+        }
+        finally
+        {
+            writer.Dispose();
         }
     }
 
@@ -1221,220 +1338,166 @@ AfterElement:
         var position = 0;
 
         // Stack entry: (header position << 32) | (item count << 1) | (assignment found ? 1 : 0).
-        Span<long> stack = stackalloc long[InitialStackDepth];
-        long[]? rentedStack = null;
+        // The first entry is the top level group, whose brackets are omitted or do not exist. The group stack of the text limits the depth.
+        Span<long> stack = stackalloc long[TinyhandGroupStack.MaxDepth + 1];
+        stack[0] = 0;
         var depth = 0;
-        var stopDepth = 0;
 
-        try
-        {
-            if (omitTopLevelBracket)
-            {// A virtual top level group.
-                array = EnsureCapacity(ref buffer, array, position, 1);
-                position = 1;
-                stack[depth++] = 0;
-                stopDepth = 1;
-            }
-
-            while (reader.Read())
-            {
-                switch (reader.AtomType)
-                {
-                    case TinyhandAtomType.StartGroup: // {
-                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                        array = EnsureCapacity(ref buffer, array, position, 1);
-                        if (depth == stack.Length)
-                        {
-                            GrowStack(ref stack, ref rentedStack);
-                        }
-
-                        stack[depth++] = (long)position << 32;
-                        position++;
-                        break;
-
-                    case TinyhandAtomType.EndGroup: // }
-                        if (depth == stopDepth)
-                        {// The end of the top level group: the rest is ignored.
-                            goto Done;
-                        }
-
-                        depth--;
-                        array = FinalizeGroup(stack[depth], ref buffer, array, ref position, positions);
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] += 2;
-                        }
-
-                        break;
-
-                    case TinyhandAtomType.Identifier: // objectA
-                    case TinyhandAtomType.String: // "text"
-                        {
-                            positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                            var value = reader.ValueSpan;
-                            array = EnsureCapacity(ref buffer, array, position, value.Length + 5);
-                            position = WriteStringHeader(array, position, value.Length);
-                            value.CopyTo(array.AsSpan(position));
-                            position += value.Length;
-                            if (depth > 0)
-                            {
-                                stack[depth - 1] += 2;
-                            }
-
-                            break;
-                        }
-
-                    case TinyhandAtomType.SpecialIdentifier: // @mode
-                        {
-                            positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                            var value = reader.ValueSpan;
-                            array = EnsureCapacity(ref buffer, array, position, value.Length + 6);
-                            position = WriteStringHeader(array, position, value.Length + 1);
-                            array[position++] = TinyhandConstants.IdentifierPrefix;
-                            value.CopyTo(array.AsSpan(position));
-                            position += value.Length;
-                            if (depth > 0)
-                            {
-                                stack[depth - 1] += 2;
-                            }
-
-                            break;
-                        }
-
-                    case TinyhandAtomType.Assignment: // =
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] |= 1;
-                        }
-
-                        break;
-
-                    case TinyhandAtomType.Binary: // b"Base64"
-                        {
-                            positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                            var base64 = reader.ValueSpan;
-                            var decodedLength = Arc.Crypto.FastBase64Url.GetDecodedLength(base64);
-                            array = EnsureCapacity(ref buffer, array, position, decodedLength + 5);
-                            position = WriteBinHeader(array, position, decodedLength);
-                            if (!Arc.Crypto.FastBase64Url.TryDecode(base64, array.AsSpan(position, decodedLength), out var written) ||
-                                written != decodedLength)
-                            {
-                                reader.ThrowBase64Exception();
-                            }
-
-                            position += decodedLength;
-                            if (depth > 0)
-                            {
-                                stack[depth - 1] += 2;
-                            }
-
-                            break;
-                        }
-
-                    case TinyhandAtomType.Long: // -123(long)
-                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                        array = EnsureCapacity(ref buffer, array, position, 9);
-                        position = WriteInt64(array, position, reader.ValueLong);
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] += 2;
-                        }
-
-                        break;
-
-                    case TinyhandAtomType.ULong: // 123(ulong)
-                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                        array = EnsureCapacity(ref buffer, array, position, 9);
-                        position = WriteUInt64(array, position, reader.ValueULong);
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] += 2;
-                        }
-
-                        break;
-
-                    case TinyhandAtomType.Double: // 1.23(double)
-                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                        array = EnsureCapacity(ref buffer, array, position, 9);
-                        array[position] = MessagePackCode.Float64;
-                        BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), reader.ValueDouble);
-                        position += 9;
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] += 2;
-                        }
-
-                        break;
-
-                    case TinyhandAtomType.Null: // null
-                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                        array = EnsureCapacity(ref buffer, array, position, 1);
-                        array[position++] = MessagePackCode.Nil;
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] += 2;
-                        }
-
-                        break;
-
-                    case TinyhandAtomType.True: // true
-                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                        array = EnsureCapacity(ref buffer, array, position, 1);
-                        array[position++] = MessagePackCode.True;
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] += 2;
-                        }
-
-                        break;
-
-                    case TinyhandAtomType.False: // false
-                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
-                        array = EnsureCapacity(ref buffer, array, position, 1);
-                        array[position++] = MessagePackCode.False;
-                        if (depth > 0)
-                        {
-                            stack[depth - 1] += 2;
-                        }
-
-                        break;
-
-                    default: // Separator, LineFeed, Modifier, Comment
-                        break;
-                }
-            }
-
-Done:
-            // Unclosed groups (including the virtual top level group) are closed at the end of the data.
-            while (depth > 0)
-            {
-                depth--;
-                array = FinalizeGroup(stack[depth], ref buffer, array, ref position, positions);
-                if (depth > 0)
-                {
-                    stack[depth - 1] += 2;
-                }
-            }
-
-            buffer.Length = position;
+        if (omitTopLevelBracket)
+        {// The header of the top level group.
+            array = EnsureCapacity(ref buffer, array, position, 1);
+            position = 1;
         }
-        finally
+
+        while (reader.Read())
         {
-            if (rentedStack is not null)
+            switch (reader.AtomType)
             {
-                ArrayPool<long>.Shared.Return(rentedStack);
+                case TinyhandAtomType.StartGroup: // {
+                    positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                    array = EnsureCapacity(ref buffer, array, position, 1);
+                    stack[++depth] = (long)position << 32;
+                    position++;
+                    break;
+
+                case TinyhandAtomType.EndGroup: // }
+                    array = FinalizeGroup(stack[depth--], ref buffer, array, ref position, positions);
+                    stack[depth] += 2;
+                    break;
+
+                case TinyhandAtomType.Identifier: // objectA
+                case TinyhandAtomType.String: // "text"
+                    {
+                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                        var value = reader.ValueSpan;
+                        array = EnsureCapacity(ref buffer, array, position, value.Length + 5);
+                        position = WriteStringHeader(array, position, value.Length);
+                        value.CopyTo(array.AsSpan(position));
+                        position += value.Length;
+                        stack[depth] += 2;
+                        break;
+                    }
+
+                case TinyhandAtomType.SpecialIdentifier: // @mode
+                    {
+                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                        var value = reader.ValueSpan;
+                        array = EnsureCapacity(ref buffer, array, position, value.Length + 6);
+                        position = WriteStringHeader(array, position, value.Length + 1);
+                        array[position++] = TinyhandConstants.IdentifierPrefix;
+                        value.CopyTo(array.AsSpan(position));
+                        position += value.Length;
+                        stack[depth] += 2;
+                        break;
+                    }
+
+                case TinyhandAtomType.Assignment: // =
+                    stack[depth] = AddAssignment(stack[depth]);
+                    break;
+
+                case TinyhandAtomType.Binary: // b"Base64"
+                    {
+                        positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                        var base64 = reader.ValueSpan;
+                        var decodedLength = reader.GetBase64DecodedLength();
+                        array = EnsureCapacity(ref buffer, array, position, decodedLength + 5);
+                        position = WriteBinHeader(array, position, decodedLength);
+                        if (!Arc.Crypto.FastBase64Url.TryDecode(base64, array.AsSpan(position, decodedLength), out var written) ||
+                            written != decodedLength)
+                        {
+                            reader.ThrowBase64Exception();
+                        }
+
+                        position += decodedLength;
+                        stack[depth] += 2;
+                        break;
+                    }
+
+                case TinyhandAtomType.Long: // -123(long)
+                    positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                    array = EnsureCapacity(ref buffer, array, position, 9);
+                    position = WriteInt64(array, position, reader.ValueLong);
+                    stack[depth] += 2;
+                    break;
+
+                case TinyhandAtomType.ULong: // 123(ulong)
+                    positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                    array = EnsureCapacity(ref buffer, array, position, 9);
+                    position = WriteUInt64(array, position, reader.ValueULong);
+                    stack[depth] += 2;
+                    break;
+
+                case TinyhandAtomType.Double: // 1.23(double)
+                    positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                    array = EnsureCapacity(ref buffer, array, position, 9);
+                    array[position] = MessagePackCode.Float64;
+                    BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), reader.ValueDouble);
+                    position += 9;
+                    stack[depth] += 2;
+                    break;
+
+                case TinyhandAtomType.Null: // null
+                    positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                    array = EnsureCapacity(ref buffer, array, position, 1);
+                    array[position++] = MessagePackCode.Nil;
+                    stack[depth] += 2;
+                    break;
+
+                case TinyhandAtomType.True: // true
+                    positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                    array = EnsureCapacity(ref buffer, array, position, 1);
+                    array[position++] = MessagePackCode.True;
+                    stack[depth] += 2;
+                    break;
+
+                case TinyhandAtomType.False: // false
+                    positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
+                    array = EnsureCapacity(ref buffer, array, position, 1);
+                    array[position++] = MessagePackCode.False;
+                    stack[depth] += 2;
+                    break;
+
+                default: // Separator, LineFeed, Modifier, Comment
+                    break;
             }
         }
+
+        // Unclosed groups are closed at the end of the data.
+        while (depth > 0)
+        {
+            array = FinalizeGroup(stack[depth--], ref buffer, array, ref position, positions);
+            stack[depth] += 2;
+        }
+
+        if (omitTopLevelBracket)
+        {
+            array = FinalizeGroup(stack[0], ref buffer, array, ref position, positions);
+        }
+
+        buffer.Length = position;
     }
+
+    /// <summary>
+    /// Adds an equals sign to the stack entry of a group. The last item is only its key if the number of items is odd; otherwise the sign bit marks the group as irregular.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static long AddAssignment(long entry) => entry | 1 | ((~entry & 2) << 62);
 
     /// <summary>
     /// Writes the header of a completed group. The header was reserved as one byte; a larger header shifts the content of the group.
     /// </summary>
     private static byte[] FinalizeGroup(long entry, ref BinaryBuffer buffer, byte[] array, ref int position, List<AtomPosition>? positions)
     {
+        if (entry < 0 || (entry & 3) == 3)
+        {// An equals sign without a key of its own, or a map with an odd number of items.
+            buffer.IsIrregular = true;
+            entry &= long.MaxValue;
+        }
+
         var headerPosition = (int)(entry >> 32);
         var count = (int)((entry >> 1) & 0x7FFF_FFFF);
         var isMap = (entry & 1) != 0;
+
         var n = isMap ? count >> 1 : count;
 
         if (n <= MessagePackRange.MaxFixMapCount)
@@ -1625,8 +1688,7 @@ Done:
         var w = new TinyhandWriter(initialBuffer);
         try
         {
-            var state = new ToBinaryCoreState(options, -1);
-            FromElementToBinary_Core(element, ref w, state);
+            FromElementToBinary_Core(element, ref w, null);
             byteArray = w.FlushAndGetArray();
         }
         finally
@@ -1652,9 +1714,9 @@ Done:
         var w = new TinyhandWriter(initialBuffer);
         try
         {
-            var state = new ToBinaryCoreState(options, position);
+            var state = new ToBinaryCoreState(position);
             FromElementToBinary_Core(element, ref w, state);
-            return state.ElementFound;
+            return state.GetResult(w.Written);
         }
         finally
         {
@@ -1662,42 +1724,131 @@ Done:
         }
     }
 
+    /// <summary>
+    /// Finds the element that corresponds to a position in the binary.
+    /// </summary>
     internal class ToBinaryCoreState
     {
-        public ToBinaryCoreState(TinyhandSerializerOptions options, long positionToSearch)
+        public ToBinaryCoreState(long positionToSearch)
         {
-            this.Options = options;
             this.PositionToSearch = positionToSearch;
         }
-
-        public TinyhandSerializerOptions Options { get; }
 
         public long PositionToSearch { get; }
 
         public Element? PreviousElement { get; set; }
 
         public Element? ElementFound { get; set; }
+
+        /// <summary>
+        /// Checks the next element before it is written.
+        /// </summary>
+        /// <param name="element">The next element.</param>
+        /// <param name="written">The number of bytes written before the element.</param>
+        /// <returns><see langword="true"/> if the element has been found, so that nothing more has to be written.</returns>
+        public bool Next(Element element, long written)
+        {
+            if (this.ElementFound != null)
+            {// Found
+                return true;
+            }
+
+            if (written < this.PositionToSearch)
+            {
+                this.PreviousElement = element;
+                return false;
+            }
+
+            this.ElementFound = this.PreviousElement;
+            return true;
+        }
+
+        public Element? GetResult(long written)
+        {// No element follows the last one, so it is found by the end of the data.
+            return this.ElementFound ?? (this.PositionToSearch <= written ? this.PreviousElement : null);
+        }
     }
 
-    private static void FromElementToBinary_Core(Element element, ref TinyhandWriter writer, ToBinaryCoreState state)
+    /// <summary>
+    /// Finds the element of the text that corresponds to a position in the binary created by <see cref="FromUtf8ToBinaryWithTree"/>.
+    /// </summary>
+    private static Element? GetElementFromRoot(Group root, long position, bool omitTopLevelBracket)
     {
-        if (state.PositionToSearch >= 0)
+        var writer = TinyhandWriter.CreateFromBytePool();
+        try
         {
-            if (state.ElementFound != null)
-            {// Found
-                return;
+            var state = new ToBinaryCoreState(position);
+            FromRootToBinary(root, omitTopLevelBracket, ref writer, state);
+            return state.GetResult(writer.Written);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Writes the elements of a text. Without an omitted top level bracket, they are written one after another.
+    /// </summary>
+    private static void FromRootToBinary(Group root, bool omitTopLevelBracket, ref TinyhandWriter writer, ToBinaryCoreState? state)
+    {
+        if (omitTopLevelBracket)
+        {
+            FromElementToBinary_Core(root, ref writer, state);
+            return;
+        }
+
+        foreach (var x in root.ElementList)
+        {
+            FromElementToBinary_Core(x, ref writer, state);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FromAssignmentToBinary(Assignment assignment, ref TinyhandWriter writer, ToBinaryCoreState? state)
+    {
+        FromOperandToBinary(assignment, assignment.LeftElement, ref writer, state);
+        FromOperandToBinary(assignment, assignment.RightElement, ref writer, state);
+    }
+
+    /// <summary>
+    /// Writes the left or right side of an assignment, or nil if there is none.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FromOperandToBinary(Assignment assignment, Element? operand, ref TinyhandWriter writer, ToBinaryCoreState? state)
+    {
+        if (operand is not null && operand.Type is ElementType.Value or ElementType.Group)
+        {
+            FromElementToBinary_Core(operand, ref writer, state);
+        }
+        else
+        {
+            if (operand is not null && operand.Type == ElementType.Assignment)
+            {// a = b = c
+                ThrowNestedAssignment(assignment);
             }
 
-            var position = writer.Written;
-            if (position < state.PositionToSearch)
-            {
-                state.PreviousElement = element;
-            }
-            else
-            {
-                state.ElementFound = state.PreviousElement;
-                return;
-            }
+            writer.WriteNil(); // A modifier has no binary representation.
+        }
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNestedAssignment(Assignment assignment)
+    {// Report the first equals sign without a key of its own.
+        while (assignment.LeftElement is Assignment { LeftElement: Assignment } left)
+        {
+            assignment = left;
+        }
+
+        throw new TinyhandException($"Line: {assignment.LineNumber}, Byte Position: {assignment.BytePositionInLine}, An assignment cannot be a key or a value.");
+    }
+
+    private static void FromElementToBinary_Core(Element element, ref TinyhandWriter writer, ToBinaryCoreState? state)
+    {
+        if (state is not null && state.Next(element, writer.Written))
+        {
+            return;
         }
 
         if (element.Type == ElementType.Value)
@@ -1747,60 +1898,56 @@ Done:
         }
         else if (element.Type == ElementType.Assignment)
         {
-            var assignment = (Assignment)element;
-            if (assignment.LeftElement == null)
-            {
-                writer.WriteNil();
-            }
-            else
-            {
-                FromElementToBinary_Core(assignment.LeftElement, ref writer, state);
-            }
-
-            if (assignment.RightElement == null)
-            {
-                writer.WriteNil();
-            }
-            else
-            {
-                FromElementToBinary_Core(assignment.RightElement, ref writer, state);
-            }
+            FromAssignmentToBinary((Assignment)element, ref writer, state);
         }
         else if (element.Type == ElementType.Group)
         {
-            var group = (Group)element;
+            var elements = CollectionsMarshal.AsSpan(((Group)element).ElementList);
             var isMap = false;
-            for (var i = 0; i < group.ElementList.Count; i++)
+            var count = elements.Length;
+            foreach (var x in elements)
             {
-                if (group.ElementList[i].Type == ElementType.Assignment)
+                if (x.Type == ElementType.Assignment)
                 {
                     isMap = true;
-                    break;
+                }
+                else if (x.Type == ElementType.Modifier)
+                {// Modifiers have no binary representation.
+                    count--;
                 }
             }
 
             if (isMap)
             {
-                writer.WriteMapHeader(group.ElementList.Count);
-                for (var i = 0; i < group.ElementList.Count; i++)
-                {
-                    if (group.ElementList[i] is Assignment assignment)
-                    {
-                        FromElementToBinary_Core(assignment, ref writer, state);
-                    }
-                    else
-                    {
-                        writer.WriteNil();
-                        FromElementToBinary_Core(group.ElementList[i], ref writer, state);
-                    }
-                }
+                writer.WriteMapHeader(count);
             }
             else
             {
-                writer.WriteArrayHeader(group.ElementList.Count);
-                for (var i = 0; i < group.ElementList.Count; i++)
+                writer.WriteArrayHeader(count);
+            }
+
+            foreach (var x in elements)
+            {
+                if (x.Type == ElementType.Assignment)
                 {
-                    FromElementToBinary_Core(group.ElementList[i], ref writer, state);
+                    if (state is null || !state.Next(x, writer.Written))
+                    {
+                        FromAssignmentToBinary((Assignment)x, ref writer, state);
+                    }
+                }
+                else if (x.Type != ElementType.Modifier)
+                {
+                    if (isMap)
+                    {// A value without a key. The nil belongs to the value, so that an error is reported at its position.
+                        if (state is not null && state.Next(x, writer.Written))
+                        {
+                            continue;
+                        }
+
+                        writer.WriteNil();
+                    }
+
+                    FromElementToBinary_Core(x, ref writer, state);
                 }
             }
         }
@@ -1814,18 +1961,20 @@ Done:
     /// <param name="options">The serialization options.</param>
     public static void FromBinaryToElement(byte[] byteArray, out Element element, TinyhandSerializerOptions options)
     {
-        var reader = new TinyhandReader(byteArray, options.Security);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(byteArray);
+        reader.ApplySecurity(options.Security, ref budget);
         if (options.Security.RequireCompleteInput)
         {
             TinyhandSerializer.ValidateSingleValue(ref reader);
         }
 
-        var byteSequence = new ByteSequence();
+        var decompressed = default(ContiguousBuffer);
         try
         {
-            if (TinyhandSerializer.TryDecompress(ref reader, byteSequence))
+            if (TinyhandSerializer.TryDecompress(ref reader, ref decompressed))
             {
-                var r = reader.CreateSubReader(byteSequence.ToReadOnlySpan());
+                var r = reader.CreateSubReader(decompressed.WrittenSpan);
                 if (options.Security.RequireCompleteInput)
                 {
                     TinyhandSerializer.ValidateSingleValue(ref r);
@@ -1849,7 +1998,7 @@ Done:
         }
         finally
         {
-            byteSequence.Dispose();
+            decompressed.Dispose();
         }
     }
 
@@ -1976,13 +2125,21 @@ Done:
                 }
                 else if (extHeader.TypeCode == MessagePackExtensionCodes.Identifier)
                 {// Identifier
-                    var identifier = reader.ReadRaw((int)extHeader.Length);
-                    return new IdentifierValue(false, identifier.ToArray());
+                    var identifier = reader.ReadRaw((int)extHeader.Length).ToArray();
+                    return IsValidIdentifier(identifier) ? new IdentifierValue(false, identifier) : new StringValue(identifier); // Same as the UTF-8 path.
+                }
+                else if (extHeader is { TypeCode: MessagePackExtensionCodes.Int128, Length: 16 })
+                {// Same as the UTF-8 path.
+                    return new StringValue(BinaryPrimitives.ReadInt128BigEndian(reader.ReadRaw(16)).ToString(CultureInfo.InvariantCulture));
+                }
+                else if (extHeader is { TypeCode: MessagePackExtensionCodes.UInt128, Length: 16 })
+                {
+                    return new StringValue(BinaryPrimitives.ReadUInt128BigEndian(reader.ReadRaw(16)).ToString(CultureInfo.InvariantCulture));
                 }
                 else
                 {
                     var data = reader.ReadRaw((int)extHeader.Length);
-                    return new StringValue("[" + extHeader.TypeCode + ",\"" + Convert.ToBase64String(data.ToArray()) + "\"]");
+                    return new StringValue("[" + extHeader.TypeCode + ",\"" + Convert.ToBase64String(data) + "\"]");
                 }
 
             case MessagePackType.Nil:

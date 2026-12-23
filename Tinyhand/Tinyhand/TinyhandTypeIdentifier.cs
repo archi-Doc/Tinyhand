@@ -42,9 +42,9 @@ public static class TinyhandTypeIdentifier
 
         public abstract object? DeserializeReader(ref TinyhandReader reader, TinyhandSerializerOptions? options);
 
-        public abstract object? TryDeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options);
+        public abstract object? DeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options);
 
-        public abstract object? TryParseOrDeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options);
+        public abstract object? ParseOrDeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options);
 
         public abstract object? Reconstruct(TinyhandSerializerOptions? options);
     }
@@ -53,7 +53,7 @@ public static class TinyhandTypeIdentifier
     {
         internal static readonly MethodClass<T> Instance = new();
 
-        internal Func<ReadOnlySpan<char>, TinyhandSerializerOptions?, T?>? Parser;
+        internal Func<ReadOnlySpan<char>, TinyhandSerializerOptions?, object?>? Parser; // Returns null if the text is not valid.
 
         public override Type Type => typeof(T);
 
@@ -67,12 +67,12 @@ public static class TinyhandTypeIdentifier
 
         public override object? DeserializeReader(ref TinyhandReader reader, TinyhandSerializerOptions? options) => TinyhandSerializer.Deserialize<T>(ref reader, options);
 
-        public override object? TryDeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options) => TinyhandSerializer.DeserializeFromStringOrDefault<T>(utf16, options);
+        public override object? DeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options) => TinyhandSerializer.DeserializeFromString<T>(utf16, options);
 
-        public override object? TryParseOrDeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options)
+        public override object? ParseOrDeserializeFromString(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options)
         {
             var parser = Volatile.Read(ref this.Parser);
-            return parser is null ? TinyhandSerializer.DeserializeFromStringOrDefault<T>(utf16, options) : parser(utf16, options);
+            return parser is null ? TinyhandSerializer.DeserializeFromString<T>(utf16, options) : parser(utf16, options);
         }
 
         public override object? Reconstruct(TinyhandSerializerOptions? options) => TinyhandSerializer.Reconstruct<T>(options);
@@ -257,6 +257,7 @@ public static class TinyhandTypeIdentifier
     /// <summary>
     /// Tries to serialize the specified value using the given type identifier.
     /// </summary>
+    /// <remarks>If the serialization fails halfway, the writer keeps the bytes which were written before the failure.</remarks>
     /// <param name="writer">The buffer writer to serialize with.</param>
     /// <param name="typeIdentifier">The type identifier associated with the value's type.</param>
     /// <param name="value">The value to serialize.</param>
@@ -298,9 +299,25 @@ public static class TinyhandTypeIdentifier
             return default;
         }
 
-        return methodClass.TryDeserializeFromString(utf16, options);
+        try
+        {
+            return methodClass.DeserializeFromString(utf16, options);
+        }
+        catch
+        {
+            return default;
+        }
     }
 
+    /// <summary>
+    /// Tries to parse the specified UTF-16 string with the registered parser of the type, or to deserialize it if the type has no parser.
+    /// </summary>
+    /// <param name="typeIdentifier">The type identifier associated with the target type.</param>
+    /// <param name="utf16">The UTF-16 string to parse or deserialize.</param>
+    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
+    /// <returns>
+    /// The object, or <c>null</c> if the text is not valid.
+    /// </returns>
     public static object? TryParseOrDeserializeFromString(uint typeIdentifier, ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -308,7 +325,14 @@ public static class TinyhandTypeIdentifier
             return default;
         }
 
-        return methodClass.TryParseOrDeserializeFromString(utf16, options);
+        try
+        {
+            return methodClass.ParseOrDeserializeFromString(utf16, options);
+        }
+        catch
+        {
+            return default;
+        }
     }
 
     /// <summary>
@@ -412,7 +436,7 @@ public static class TinyhandTypeIdentifier
         where T : ITinyhandSerializable<T>, IStringConvertible<T>
     {
         Register<T>();
-        Volatile.Write(ref MethodClass<T>.Instance.Parser, TinyhandSerializer.ParseOrDeserializeFromStringOrDefault<T>);
+        Volatile.Write(ref MethodClass<T>.Instance.Parser, static (utf16, options) => TinyhandSerializer.TryParseOrDeserializeFromString<T>(utf16, out var value, options) ? (object?)value : null);
     }
 
     /// <summary>

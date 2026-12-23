@@ -101,6 +101,11 @@ internal sealed class TwoDimensionalArrayFormatter<T> : ITinyhandFormatter<T[,]>
         }
 
         var formatter = options.Resolver.GetFormatter<T>();
+        if (CollectionCloneHelper.CanCopy(formatter))
+        {
+            return (T[,])value.Clone();
+        }
+
         var iLength = value.GetLength(0);
         var jLength = value.GetLength(1);
         var maxLen = value.Length;
@@ -229,6 +234,11 @@ internal sealed class ThreeDimensionalArrayFormatter<T> : ITinyhandFormatter<T[,
         }
 
         var formatter = options.Resolver.GetFormatter<T>();
+        if (CollectionCloneHelper.CanCopy(formatter))
+        {
+            return (T[,,])value.Clone();
+        }
+
         var iLength = value.GetLength(0);
         var jLength = value.GetLength(1);
         var kLength = value.GetLength(2);
@@ -376,6 +386,11 @@ internal sealed class FourDimensionalArrayFormatter<T> : ITinyhandFormatter<T[,,
         }
 
         var formatter = options.Resolver.GetFormatter<T>();
+        if (CollectionCloneHelper.CanCopy(formatter))
+        {
+            return (T[,,,])value.Clone();
+        }
+
         var iLength = value.GetLength(0);
         var jLength = value.GetLength(1);
         var kLength = value.GetLength(2);

@@ -70,8 +70,8 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
     }
 
     public ImmutableArray<T> Reconstruct(TinyhandSerializerOptions options)
-    {
-        return default;
+    {// The default value of ImmutableArray<T> is not usable.
+        return ImmutableArray<T>.Empty;
     }
 
     public ImmutableArray<T> Clone(ImmutableArray<T> value, TinyhandSerializerOptions options)
@@ -100,21 +100,11 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
     }
 }
 
-internal class ImmutableListFormatter<T> : CollectionFormatterBase<T, ImmutableList<T>.Builder, ImmutableList<T>.Enumerator, ImmutableList<T>>
+internal class ImmutableListFormatter<T> : ArrayCollectionFormatterBase<T, ImmutableList<T>.Enumerator, ImmutableList<T>>
 {
-    protected override void Add(ImmutableList<T>.Builder collection, int index, T value, TinyhandSerializerOptions options)
-    {
-        collection.Add(value);
-    }
-
-    protected override ImmutableList<T> Complete(ImmutableList<T>.Builder intermediateCollection)
-    {
-        return intermediateCollection.ToImmutable();
-    }
-
-    protected override ImmutableList<T>.Builder Create(int count, TinyhandSerializerOptions options)
-    {
-        return ImmutableList.CreateBuilder<T>();
+    protected override ImmutableList<T> Complete(T[] intermediateCollection)
+    {// The tree is built at once instead of being balanced for each element.
+        return ImmutableList.Create(intermediateCollection);
     }
 
     protected override ImmutableList<T>.Enumerator GetSourceEnumerator(ImmutableList<T> source)
@@ -140,7 +130,17 @@ internal class ImmutableDictionaryFormatter<TKey, TValue> : DictionaryFormatterB
     }
 
     protected override ImmutableDictionary<TKey, TValue>.Builder Create(ImmutableDictionary<TKey, TValue>? reuse, int count, TinyhandSerializerOptions options)
-        => ImmutableDictionary.CreateBuilder<TKey, TValue>(options.Security.GetEqualityComparer<TKey>());
+    {
+        var comparer = options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data.
+        return reuse is not null && !options.Security.HashCollisionResistant
+            ? ImmutableDictionary.CreateBuilder(reuse.KeyComparer, reuse.ValueComparer)
+            : ImmutableDictionary.CreateBuilder<TKey, TValue>(comparer);
+    }
+
+    protected override ImmutableDictionary<TKey, TValue>.Builder CreateForClone(ImmutableDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
+    {
+        return this.Create(source, count, options); // Keeps the comparers.
+    }
 
     protected override ImmutableDictionary<TKey, TValue>.Enumerator GetSourceEnumerator(ImmutableDictionary<TKey, TValue> source)
     {
@@ -163,6 +163,17 @@ internal class ImmutableHashSetFormatter<T> : CollectionFormatterBase<T, Immutab
     protected override ImmutableHashSet<T>.Builder Create(int count, TinyhandSerializerOptions options)
     {
         return ImmutableHashSet.CreateBuilder<T>(options.Security.GetEqualityComparer<T>());
+    }
+
+    protected override ImmutableHashSet<T>.Builder CreateForClone(ImmutableHashSet<T> source, int count, TinyhandSerializerOptions options)
+    {
+        return this.CreateForDeserialize(source, count, options); // Keeps the comparer.
+    }
+
+    protected override ImmutableHashSet<T>.Builder CreateForDeserialize(ImmutableHashSet<T>? existing, int count, TinyhandSerializerOptions options)
+    {
+        var comparer = options.Security.GetEqualityComparer<T>(); // Rejects unsupported keys of untrusted data.
+        return ImmutableHashSet.CreateBuilder<T>(existing is not null && !options.Security.HashCollisionResistant ? existing.KeyComparer : comparer);
     }
 
     protected override ImmutableHashSet<T>.Enumerator GetSourceEnumerator(ImmutableHashSet<T> source)
@@ -188,7 +199,10 @@ internal class ImmutableSortedDictionaryFormatter<TKey, TValue> : DictionaryForm
     }
 
     protected override ImmutableSortedDictionary<TKey, TValue>.Builder Create(ImmutableSortedDictionary<TKey, TValue>? reuse, int count, TinyhandSerializerOptions options)
-        => ImmutableSortedDictionary.CreateBuilder<TKey, TValue>();
+        => ImmutableSortedDictionary.CreateBuilder(reuse?.KeyComparer, reuse?.ValueComparer);
+
+    protected override ImmutableSortedDictionary<TKey, TValue>.Builder CreateForClone(ImmutableSortedDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
+        => ImmutableSortedDictionary.CreateBuilder(source.KeyComparer, source.ValueComparer);
 
     protected override ImmutableSortedDictionary<TKey, TValue>.Enumerator GetSourceEnumerator(ImmutableSortedDictionary<TKey, TValue> source)
     {
@@ -213,6 +227,16 @@ internal class ImmutableSortedSetFormatter<T> : CollectionFormatterBase<T, Immut
         return ImmutableSortedSet.CreateBuilder<T>();
     }
 
+    protected override ImmutableSortedSet<T>.Builder CreateForClone(ImmutableSortedSet<T> source, int count, TinyhandSerializerOptions options)
+    {
+        return ImmutableSortedSet.CreateBuilder<T>(source.KeyComparer);
+    }
+
+    protected override ImmutableSortedSet<T>.Builder CreateForDeserialize(ImmutableSortedSet<T>? existing, int count, TinyhandSerializerOptions options)
+    {
+        return ImmutableSortedSet.CreateBuilder<T>(existing?.KeyComparer);
+    }
+
     protected override ImmutableSortedSet<T>.Enumerator GetSourceEnumerator(ImmutableSortedSet<T> source)
     {
         return source.GetEnumerator();
@@ -220,21 +244,11 @@ internal class ImmutableSortedSetFormatter<T> : CollectionFormatterBase<T, Immut
 }
 
 // not best for performance(does not use ImmutableQueue<T>.Enumerator)
-internal class ImmutableQueueFormatter<T> : CollectionFormatterBase<T, ImmutableQueueBuilder<T>, ImmutableQueue<T>>
+internal class ImmutableQueueFormatter<T> : ArrayCollectionFormatterBase<T, ImmutableQueue<T>>
 {
-    protected override void Add(ImmutableQueueBuilder<T> collection, int index, T value, TinyhandSerializerOptions options)
+    protected override ImmutableQueue<T> Complete(T[] intermediateCollection)
     {
-        collection.Add(value);
-    }
-
-    protected override ImmutableQueue<T> Complete(ImmutableQueueBuilder<T> intermediateCollection)
-    {
-        return intermediateCollection.Q;
-    }
-
-    protected override ImmutableQueueBuilder<T> Create(int count, TinyhandSerializerOptions options)
-    {
-        return new ImmutableQueueBuilder<T>();
+        return ImmutableQueue.Create(intermediateCollection);
     }
 }
 
@@ -248,7 +262,7 @@ internal class ImmutableStackFormatter<T> : CollectionFormatterBase<T, T[], Immu
 
     protected override ImmutableStack<T> Complete(T[] intermediateCollection)
     {
-        return ImmutableStack.CreateRange(intermediateCollection);
+        return ImmutableStack.Create(intermediateCollection);
     }
 
     protected override T[] Create(int count, TinyhandSerializerOptions options)
@@ -257,21 +271,11 @@ internal class ImmutableStackFormatter<T> : CollectionFormatterBase<T, T[], Immu
     }
 }
 
-internal class InterfaceImmutableListFormatter<T> : CollectionFormatterBase<T, ImmutableList<T>.Builder, IImmutableList<T>>
+internal class InterfaceImmutableListFormatter<T> : ArrayCollectionFormatterBase<T, IImmutableList<T>>
 {
-    protected override void Add(ImmutableList<T>.Builder collection, int index, T value, TinyhandSerializerOptions options)
+    protected override IImmutableList<T> Complete(T[] intermediateCollection)
     {
-        collection.Add(value);
-    }
-
-    protected override IImmutableList<T> Complete(ImmutableList<T>.Builder intermediateCollection)
-    {
-        return intermediateCollection.ToImmutable();
-    }
-
-    protected override ImmutableList<T>.Builder Create(int count, TinyhandSerializerOptions options)
-    {
-        return ImmutableList.CreateBuilder<T>();
+        return ImmutableList.Create(intermediateCollection);
     }
 }
 
@@ -292,7 +296,17 @@ internal class InterfaceImmutableDictionaryFormatter<TKey, TValue> : DictionaryF
     }
 
     protected override ImmutableDictionary<TKey, TValue>.Builder Create(IImmutableDictionary<TKey, TValue>? reuse, int count, TinyhandSerializerOptions options)
-        => ImmutableDictionary.CreateBuilder<TKey, TValue>(options.Security.GetEqualityComparer<TKey>());
+    {
+        var comparer = options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data.
+        return reuse is ImmutableDictionary<TKey, TValue> dictionary && !options.Security.HashCollisionResistant
+            ? ImmutableDictionary.CreateBuilder(dictionary.KeyComparer, dictionary.ValueComparer)
+            : ImmutableDictionary.CreateBuilder<TKey, TValue>(comparer);
+    }
+
+    protected override ImmutableDictionary<TKey, TValue>.Builder CreateForClone(IImmutableDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
+    {
+        return this.Create(source, count, options); // Keeps the comparers.
+    }
 }
 
 internal class InterfaceImmutableSetFormatter<T> : CollectionFormatterBase<T, ImmutableHashSet<T>.Builder, IImmutableSet<T>>
@@ -311,23 +325,24 @@ internal class InterfaceImmutableSetFormatter<T> : CollectionFormatterBase<T, Im
     {
         return ImmutableHashSet.CreateBuilder<T>(options.Security.GetEqualityComparer<T>());
     }
+
+    protected override ImmutableHashSet<T>.Builder CreateForClone(IImmutableSet<T> source, int count, TinyhandSerializerOptions options)
+    {
+        return this.CreateForDeserialize(source, count, options); // Keeps the comparer.
+    }
+
+    protected override ImmutableHashSet<T>.Builder CreateForDeserialize(IImmutableSet<T>? existing, int count, TinyhandSerializerOptions options)
+    {
+        var comparer = options.Security.GetEqualityComparer<T>(); // Rejects unsupported keys of untrusted data.
+        return ImmutableHashSet.CreateBuilder<T>(existing is ImmutableHashSet<T> set && !options.Security.HashCollisionResistant ? set.KeyComparer : comparer);
+    }
 }
 
-internal class InterfaceImmutableQueueFormatter<T> : CollectionFormatterBase<T, ImmutableQueueBuilder<T>, IImmutableQueue<T>>
+internal class InterfaceImmutableQueueFormatter<T> : ArrayCollectionFormatterBase<T, IImmutableQueue<T>>
 {
-    protected override void Add(ImmutableQueueBuilder<T> collection, int index, T value, TinyhandSerializerOptions options)
+    protected override IImmutableQueue<T> Complete(T[] intermediateCollection)
     {
-        collection.Add(value);
-    }
-
-    protected override IImmutableQueue<T> Complete(ImmutableQueueBuilder<T> intermediateCollection)
-    {
-        return intermediateCollection.Q;
-    }
-
-    protected override ImmutableQueueBuilder<T> Create(int count, TinyhandSerializerOptions options)
-    {
-        return new ImmutableQueueBuilder<T>();
+        return ImmutableQueue.Create(intermediateCollection);
     }
 }
 
@@ -340,22 +355,11 @@ internal class InterfaceImmutableStackFormatter<T> : CollectionFormatterBase<T, 
 
     protected override IImmutableStack<T> Complete(T[] intermediateCollection)
     {
-        return ImmutableStack.CreateRange(intermediateCollection);
+        return ImmutableStack.Create(intermediateCollection);
     }
 
     protected override T[] Create(int count, TinyhandSerializerOptions options)
     {
         return count == 0 ? Array.Empty<T>() : new T[count];
-    }
-}
-
-// pseudo builders
-internal class ImmutableQueueBuilder<T>
-{
-    public ImmutableQueue<T> Q { get; set; } = ImmutableQueue<T>.Empty;
-
-    public void Add(T value)
-    {
-        this.Q = this.Q.Enqueue(value);
     }
 }

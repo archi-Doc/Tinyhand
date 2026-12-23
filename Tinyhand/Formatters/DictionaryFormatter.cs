@@ -1,9 +1,11 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using Tinyhand.IO;
 
 #pragma warning disable SA1009 // Closing parenthesis should be spaced correctly
@@ -72,6 +74,7 @@ internal abstract class DictionaryFormatterBase<TKey, TValue, TIntermediate, TEn
             {
                 while (e.MoveNext())
                 {
+                    count--;
                     KeyValuePair<TKey, TValue> item = e.Current;
                     keyFormatter.Serialize(ref writer, item.Key, options);
                     valueFormatter.Serialize(ref writer, item.Value, options);
@@ -80,6 +83,11 @@ internal abstract class DictionaryFormatterBase<TKey, TValue, TIntermediate, TEn
             finally
             {
                 e.Dispose();
+            }
+
+            if (count != 0)
+            {// The header does not match the elements.
+                CollectionHelper.ThrowModified();
             }
         }
     }
@@ -159,6 +167,10 @@ internal abstract class DictionaryFormatterBase<TKey, TValue, TIntermediate, TEn
         var resolver = options.Resolver;
         var keyFormatter = resolver.GetFormatter<TKey>();
         var valueFormatter = resolver.GetFormatter<TValue>();
+        if (CollectionCloneHelper.CanCopy(keyFormatter) && CollectionCloneHelper.CanCopy(valueFormatter) && this.TryCopy(value, options, out var copy))
+        {
+            return copy;
+        }
 
         if (this.GetSnapshot(value) is { } snapshot)
         {
@@ -193,19 +205,24 @@ internal abstract class DictionaryFormatterBase<TKey, TValue, TIntermediate, TEn
         }
 
         var dict = this.CreateForClone(value, count, options);
+        var index = 0;
         var e = this.GetSourceEnumerator(value);
         try
         {
-            var i = 0;
             while (e.MoveNext())
             {
                 var item = e.Current;
-                this.Add(dict, i++, keyFormatter.Clone(item.Key, options)!, valueFormatter.Clone(item.Value, options)!, options);
+                this.Add(dict, index++, keyFormatter.Clone(item.Key, options)!, valueFormatter.Clone(item.Value, options)!, options);
             }
         }
         finally
         {
             e.Dispose();
+        }
+
+        if (index != count)
+        {
+            CollectionHelper.ThrowModified();
         }
 
         return this.Complete(dict);
@@ -215,6 +232,13 @@ internal abstract class DictionaryFormatterBase<TKey, TValue, TIntermediate, TEn
 
     // A concurrent dictionary can change between reading its count and enumerating it, so it provides an atomic snapshot instead.
     protected virtual KeyValuePair<TKey, TValue>[]? GetSnapshot(TDictionary source) => null;
+
+    // Copies all entries at once (they do not have to be cloned individually) if the dictionary supports it.
+    protected virtual bool TryCopy(TDictionary source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out TDictionary copy)
+    {
+        copy = default;
+        return false;
+    }
 
     // A clone keeps the comparer of the source dictionary.
     protected virtual TIntermediate CreateForClone(TDictionary source, int count, TinyhandSerializerOptions options) => this.Create(default, count, options);
@@ -279,6 +303,13 @@ internal sealed class DictionaryFormatter<TKey, TValue> : DictionaryFormatterBas
         return new Dictionary<TKey, TValue>(count, comparer);
     }
 
+    protected override bool TryCopy(Dictionary<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out Dictionary<TKey, TValue> copy)
+    {
+        options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
+        copy = new Dictionary<TKey, TValue>(source, source.Comparer);
+        return true;
+    }
+
     protected override Dictionary<TKey, TValue> CreateForClone(Dictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
     {
         options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
@@ -332,11 +363,32 @@ internal sealed class GenericDictionaryFormatter<TKey, TValue, TDictionary> : Di
 
         return this.factory(count, comparer);
     }
+
+    protected override TDictionary CreateForClone(TDictionary source, int count, TinyhandSerializerOptions options)
+    {
+        if (!options.Security.HashCollisionResistant)
+        {// Keeps the comparer if the source exposes it.
+#pragma warning disable CS8714 // This runtime type check does not add a notnull constraint to arbitrary IDictionary keys.
+            switch (source)
+            {
+                case Dictionary<TKey, TValue> dictionary:
+                    return this.factory(count, dictionary.Comparer);
+
+                case OrderedDictionary<TKey, TValue> dictionary:
+                    return this.factory(count, dictionary.Comparer);
+            }
+#pragma warning restore CS8714
+        }
+
+        return this.Create(default, count, options);
+    }
 }
 
 internal sealed class InterfaceDictionaryFormatter<TKey, TValue> : DictionaryFormatterBase<TKey, TValue, Dictionary<TKey, TValue>, IDictionary<TKey, TValue>>
     where TKey : notnull
 {
+    protected override KeyValuePair<TKey, TValue>[]? GetSnapshot(IDictionary<TKey, TValue> source) => source is ConcurrentDictionary<TKey, TValue> dictionary ? dictionary.ToArray() : null;
+
     protected override void Add(Dictionary<TKey, TValue> collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
         if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
@@ -355,6 +407,12 @@ internal sealed class InterfaceDictionaryFormatter<TKey, TValue> : DictionaryFor
         }
 
         return new Dictionary<TKey, TValue>(count, comparer);
+    }
+
+    protected override Dictionary<TKey, TValue> CreateForClone(IDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
+    {
+        var comparer = options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
+        return new Dictionary<TKey, TValue>(count, options.Security.HashCollisionResistant ? comparer : CollectionHelper.GetComparer(source) ?? comparer);
     }
 
     protected override IDictionary<TKey, TValue> Complete(Dictionary<TKey, TValue> intermediateCollection)
@@ -454,6 +512,8 @@ internal sealed class ReadOnlyDictionaryFormatter<TKey, TValue> : DictionaryForm
 internal sealed class InterfaceReadOnlyDictionaryFormatter<TKey, TValue> : DictionaryFormatterBase<TKey, TValue, Dictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>>
     where TKey : notnull
 {
+    protected override KeyValuePair<TKey, TValue>[]? GetSnapshot(IReadOnlyDictionary<TKey, TValue> source) => source is ConcurrentDictionary<TKey, TValue> dictionary ? dictionary.ToArray() : null;
+
     protected override void Add(Dictionary<TKey, TValue> collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
         if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
@@ -470,6 +530,12 @@ internal sealed class InterfaceReadOnlyDictionaryFormatter<TKey, TValue> : Dicti
     protected override Dictionary<TKey, TValue> Create(IReadOnlyDictionary<TKey, TValue>? reuse, int count, TinyhandSerializerOptions options)
     {// A read-only dictionary cannot be reused.
         return new Dictionary<TKey, TValue>(count, options.Security.GetEqualityComparer<TKey>());
+    }
+
+    protected override Dictionary<TKey, TValue> CreateForClone(IReadOnlyDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
+    {
+        var comparer = options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
+        return new Dictionary<TKey, TValue>(count, options.Security.HashCollisionResistant ? comparer : CollectionHelper.GetComparer(source) ?? comparer);
     }
 }
 
@@ -496,12 +562,27 @@ internal sealed class ConcurrentDictionaryFormatter<TKey, TValue> : DictionaryFo
         }
 
         // concurrent dictionary can't access defaultConcurrecyLevel so does not use count overload.
-        return new ConcurrentDictionary<TKey, TValue>(comparer);
+        return CreateWithCapacity(count, comparer);
     }
 
     protected override ConcurrentDictionary<TKey, TValue> CreateForClone(ConcurrentDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
     {
         options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
-        return new ConcurrentDictionary<TKey, TValue>(source.Comparer);
+        return CreateWithCapacity(count, source.Comparer);
+    }
+
+    // The constructor with a capacity fixes the number of locks. The constructor with a collection reserves its count, and the locks still grow with the dictionary.
+    private static ConcurrentDictionary<TKey, TValue> CreateWithCapacity(int count, IEqualityComparer<TKey> comparer)
+        => new(new EmptyCollection(count), comparer);
+
+    private sealed class EmptyCollection : IReadOnlyCollection<KeyValuePair<TKey, TValue>>
+    {
+        public EmptyCollection(int count) => this.Count = count;
+
+        public int Count { get; }
+
+        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() => ((IEnumerable<KeyValuePair<TKey, TValue>>)Array.Empty<KeyValuePair<TKey, TValue>>()).GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
     }
 }

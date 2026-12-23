@@ -29,21 +29,22 @@ public static partial class TinyhandSerializer
         where T : ITinyhandSerializable<T>
     {
         options = options ?? TinyhandSerializerOptions.ConvertToString;
-        var omitTopLevelBracket = OmitTopLevelBracket<T>(options);
-
-        if (options.HasLz4CompressFlag)
-        {// The compression uses the second thread-static buffer, so the binary goes through an array.
-            var binary = SerializeObject(value, options);
-            return BinaryToUtf8Array(binary, options, omitTopLevelBracket);
-        }
 
         // The binary is written to the second thread-static buffer and the text to the first one: no intermediate array.
         var binaryWriter = TinyhandWriter.CreateFromThreadStaticBuffer2();
         try
         {
-            SerializeObject(ref binaryWriter, value, options);
-            binaryWriter.FlushAndGetReadOnlySpan(out var binary, out _);
-            return BinaryToUtf8Array(binary, options, omitTopLevelBracket);
+            SerializeObjectWithoutCompression(ref binaryWriter, value, options);
+            var writer = TinyhandRawWriter.CreateFromThreadStaticBuffer();
+            try
+            {
+                ConvertToUtf8<T>(ref binaryWriter, ref writer, options);
+                return writer.FlushAndGetArray();
+            }
+            finally
+            {
+                writer.Dispose();
+            }
         }
         finally
         {
@@ -62,19 +63,25 @@ public static partial class TinyhandSerializer
         where T : ITinyhandSerializable<T>
     {
         options = options ?? TinyhandSerializerOptions.ConvertToString;
-        var rentMemory = SerializeObjectToRentMemory(value, options);
-        var omitTopLevelBracket = OmitTopLevelBracket<T>(options);
 
-        var writer = TinyhandRawWriter.CreateFromBytePool();
+        var binaryWriter = TinyhandWriter.CreateFromThreadStaticBuffer2();
         try
         {
-            TinyhandTreeConverter.FromBinaryToUtf8(rentMemory.Span, ref writer, options, omitTopLevelBracket);
-            return writer.FlushAndGetRentMemory();
+            SerializeObjectWithoutCompression(ref binaryWriter, value, options);
+            var writer = TinyhandRawWriter.CreateFromBytePool();
+            try
+            {
+                ConvertToUtf8<T>(ref binaryWriter, ref writer, options);
+                return writer.FlushAndGetRentMemory();
+            }
+            finally
+            {
+                writer.Dispose();
+            }
         }
         finally
         {
-            rentMemory.Return();
-            writer.Dispose();
+            binaryWriter.Dispose();
         }
     }
 
@@ -96,10 +103,12 @@ public static partial class TinyhandSerializer
         try
         {
             TinyhandTreeConverter.FromUtf8ToBinary(utf8, omitTopLevelBracket, ref buffer);
-            var reader = new TinyhandReader(buffer.Span);
+            TinyhandReader.DeserializationBudget budget = default;
+            scoped TinyhandReader reader = new(buffer.Span);
 
             try
             {
+                reader.ApplySecurity(options.Security, ref budget);
                 T.Deserialize(ref reader, ref value, options);
             }
             catch (TinyhandUnexpectedCodeException invalidCode)
@@ -128,39 +137,18 @@ public static partial class TinyhandSerializer
     {
         options = options ?? TinyhandSerializerOptions.ConvertToString;
 
-        // The same layout as SerializeToUtf8<T>(T), so the text can be read back by DeserializeFromUtf8<T>.
-        var omitTopLevelBracket = OmitTopLevelBracket<T>(options);
-
         // Slow
         // TinyhandTreeConverter.FromBinaryToElement(binary, out var element, options);
         // TinyhandComposer.Compose(writer, element, options.Compose);
 
-        if (options.HasLz4CompressFlag)
-        {
-            var binary = Serialize<T>(value, options);
-            var writer = new TinyhandRawWriter(bufferWriter);
-            try
-            {
-                TinyhandTreeConverter.FromBinaryToUtf8(binary, ref writer, options, omitTopLevelBracket);
-                writer.Flush(); // Commit the last segment to the buffer writer.
-            }
-            finally
-            {
-                writer.Dispose();
-            }
-
-            return;
-        }
-
         var binaryWriter = TinyhandWriter.CreateFromThreadStaticBuffer2();
         try
         {
-            Serialize(ref binaryWriter, value, options);
-            binaryWriter.FlushAndGetReadOnlySpan(out var binary, out _);
+            SerializeWithoutCompression(ref binaryWriter, value, options);
             var writer = new TinyhandRawWriter(bufferWriter);
             try
             {
-                TinyhandTreeConverter.FromBinaryToUtf8(binary, ref writer, options, omitTopLevelBracket);
+                ConvertToUtf8<T>(ref binaryWriter, ref writer, options);
                 writer.Flush(); // Commit the last segment to the buffer writer.
             }
             finally
@@ -184,25 +172,26 @@ public static partial class TinyhandSerializer
     public static byte[] SerializeToUtf8<T>(T value, TinyhandSerializerOptions? options = null)
     {
         options = options ?? TinyhandSerializerOptions.ConvertToString;
-        var omitTopLevelBracket = OmitTopLevelBracket<T>(options);
 
         // Slow
         // TinyhandTreeConverter.FromBinaryToElement(binary, out var element, options);
         // return TinyhandComposer.Compose(element, options.Compose);
 
-        if (options.HasLz4CompressFlag)
-        {// The compression uses the second thread-static buffer, so the binary goes through an array.
-            var binary = Serialize<T>(value, options);
-            return BinaryToUtf8Array(binary, options, omitTopLevelBracket);
-        }
-
         // The binary is written to the second thread-static buffer and the text to the first one: no intermediate array.
         var binaryWriter = TinyhandWriter.CreateFromThreadStaticBuffer2();
         try
         {
-            Serialize(ref binaryWriter, value, options);
-            binaryWriter.FlushAndGetReadOnlySpan(out var binary, out _);
-            return BinaryToUtf8Array(binary, options, omitTopLevelBracket);
+            SerializeWithoutCompression(ref binaryWriter, value, options);
+            var writer = TinyhandRawWriter.CreateFromThreadStaticBuffer();
+            try
+            {
+                ConvertToUtf8<T>(ref binaryWriter, ref writer, options);
+                return writer.FlushAndGetArray();
+            }
+            finally
+            {
+                writer.Dispose();
+            }
         }
         finally
         {
@@ -219,7 +208,29 @@ public static partial class TinyhandSerializer
     /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
     public static string SerializeToString<T>(T value, TinyhandSerializerOptions? options = null)
     {
-        return TinyhandHelper.GetTextFromUtf8(SerializeToUtf8(value, options));
+        options = options ?? TinyhandSerializerOptions.ConvertToString;
+
+        // The string is decoded from the thread-static buffer: no intermediate array.
+        var binaryWriter = TinyhandWriter.CreateFromThreadStaticBuffer2();
+        try
+        {
+            SerializeWithoutCompression(ref binaryWriter, value, options);
+            var writer = TinyhandRawWriter.CreateFromThreadStaticBuffer();
+            try
+            {
+                ConvertToUtf8<T>(ref binaryWriter, ref writer, options);
+                writer.FlushAndGetReadOnlySpan(out var utf8, out _);
+                return TinyhandHelper.GetTextFromUtf8(utf8);
+            }
+            finally
+            {
+                writer.Dispose();
+            }
+        }
+        finally
+        {
+            binaryWriter.Dispose();
+        }
     }
 
     /// <summary>
@@ -243,10 +254,12 @@ public static partial class TinyhandSerializer
         try
         {
             TinyhandTreeConverter.FromUtf8ToBinary(utf8, omitTopLevelBracket, ref buffer);
-            var reader = new TinyhandReader(buffer.Span);
+            TinyhandReader.DeserializationBudget budget = default;
+            scoped TinyhandReader reader = new(buffer.Span);
 
             try
             {
+                reader.ApplySecurity(options.Security, ref budget);
                 return options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
             }
             catch (TinyhandUnexpectedCodeException invalidCode)
@@ -269,9 +282,11 @@ public static partial class TinyhandSerializer
         options = options ?? DefaultOptions;
         TinyhandTreeConverter.FromElementToBinary(element, out var binary, options);
 
-        var reader = new TinyhandReader(binary);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(binary);
         try
         {
+            reader.ApplySecurity(options.Security, ref budget);
             return options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
         }
         catch (TinyhandUnexpectedCodeException invalidCode)
@@ -337,6 +352,53 @@ public static partial class TinyhandSerializer
     public static T? ParseOrDeserializeFromStringOrDefault<T>(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>, IStringConvertible<T>
     {
+        TryParseOrDeserializeFromString<T>(utf16, out var value, options);
+        return value;
+    }
+
+    /// <summary>
+    /// Deserializes a value of a given type from a string (UTF-16).
+    /// </summary>
+    /// <typeparam name="T">The type of value to deserialize.</typeparam>
+    /// <param name="utf16">The string (UTF-16) to deserialize from.</param>
+    /// <param name="options">The options, or <see langword="null"/> to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
+    /// <returns>The deserialized value.</returns>
+    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
+    public static T? DeserializeFromString<T>(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
+    {
+        const int MaxSizeWithoutCounting = 1024 * 1024;
+
+        // Short text uses the maximum size; the bytes of longer text are counted to avoid renting far more than necessary.
+        var maximumByteCount = utf16.Length <= (MaxSizeWithoutCounting / TinyhandConstants.MaxExpansionFactorWhileTranscoding)
+            ? utf16.Length * TinyhandConstants.MaxExpansionFactorWhileTranscoding
+            : TinyhandHelper.GetUtf8ByteCount(utf16);
+        var tempArray = ArrayPool<byte>.Shared.Rent(maximumByteCount);
+        Span<byte> utf8 = tempArray;
+
+        try
+        {
+            int actualByteCount = TinyhandHelper.GetUtf8FromText(utf16, utf8);
+            utf8 = utf8.Slice(0, actualByteCount);
+            return DeserializeFromUtf8<T>(utf8, options);
+        }
+        finally
+        {
+            utf8.Clear();
+            ArrayPool<byte>.Shared.Return(tempArray);
+        }
+    }
+
+    /// <summary>
+    /// Deserializes text in braces, and parses other text with the parser of the type.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="utf16">The string (UTF-16) to parse or deserialize.</param>
+    /// <param name="value">The value, or the value that the parser provided if the text is not valid.</param>
+    /// <param name="options">The options, or <see langword="null"/> to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
+    /// <returns><see langword="true"/> if the text is valid.</returns>
+    internal static bool TryParseOrDeserializeFromString<T>(ReadOnlySpan<char> utf16, out T? value, TinyhandSerializerOptions? options)
+        where T : ITinyhandSerializable<T>, IStringConvertible<T>
+    {
         if (utf16.Length >= 2 &&
             utf16[0] == TinyhandConstants.OpenBraceChar &&
             utf16[^1] == TinyhandConstants.CloseBraceChar)
@@ -350,68 +412,60 @@ public static partial class TinyhandSerializer
                     utf16 = utf16.Slice(1, utf16.Length - 2);
                 }
 
-                return DeserializeFromString<T>(utf16, options);
+                value = DeserializeFromString<T>(utf16, options);
+                return true;
             }
             catch
             {
-                return default;
+                value = default;
+                return false;
             }
         }
         else
         {// text
-            T.TryParse(utf16, out var obj, out _);
-            return obj;
+            return T.TryParse(utf16, out value, out _);
         }
     }
 
     /// <summary>
-    /// Deserializes a value of a given type from a string (UTF-16).
+    /// Serializes a value as the source of its text. The compression flag is ignored because the binary would be decompressed again.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="utf16">The string (UTF-16) to deserialize from.</param>
-    /// <param name="options">The options, or <see langword="null"/> to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
-    public static T? DeserializeFromString<T>(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
+    private static void SerializeWithoutCompression<T>(ref TinyhandWriter writer, T value, TinyhandSerializerOptions options)
     {
-        const long ArrayPoolMaxSizeBeforeUsingNormalAlloc = 1024 * 1024;
-        byte[]? tempArray = null;
-
-        Span<byte> utf8 = utf16.Length <= (ArrayPoolMaxSizeBeforeUsingNormalAlloc / TinyhandConstants.MaxExpansionFactorWhileTranscoding)
-            ? tempArray = ArrayPool<byte>.Shared.Rent(utf16.Length * TinyhandConstants.MaxExpansionFactorWhileTranscoding)
-            : new byte[TinyhandHelper.GetUtf8ByteCount(utf16)];
-
         try
         {
-            int actualByteCount = TinyhandHelper.GetUtf8FromText(utf16, utf8);
-            utf8 = utf8.Slice(0, actualByteCount);
-            return DeserializeFromUtf8<T>(utf8, options);
+            options.Resolver.GetFormatter<T>().Serialize(ref writer, value, options);
         }
-        finally
+        catch (Exception ex)
         {
-            if (tempArray != null)
-            {
-                utf8.Clear();
-                ArrayPool<byte>.Shared.Return(tempArray);
-            }
+            throw new TinyhandException($"Failed to serialize {typeof(T).FullName} value.", ex);
         }
     }
 
     /// <summary>
-    /// Converts a binary to UTF-8 text using the first thread-static buffer and returns the text as a new array.
+    /// Serializes a Tinyhand object as the source of its text. The compression flag is ignored because the binary would be decompressed again.
     /// </summary>
-    private static byte[] BinaryToUtf8Array(ReadOnlySpan<byte> binary, TinyhandSerializerOptions options, bool omitTopLevelBracket)
+    private static void SerializeObjectWithoutCompression<T>(ref TinyhandWriter writer, T value, TinyhandSerializerOptions options)
+        where T : ITinyhandSerializable<T>
     {
-        var writer = TinyhandRawWriter.CreateFromThreadStaticBuffer();
         try
         {
-            TinyhandTreeConverter.FromBinaryToUtf8(binary, ref writer, options, omitTopLevelBracket);
-            return writer.FlushAndGetArray();
+            SerializeObject(ref writer, value, options);
         }
-        finally
+        catch (Exception ex)
         {
-            writer.Dispose();
+            throw new TinyhandException($"Failed to serialize {typeof(T).FullName} value.", ex);
         }
+    }
+
+    /// <summary>
+    /// Converts the binary that was just serialized to text. The input limits of <see cref="TinyhandTreeConverter.FromBinaryToUtf8"/> are not applied
+    /// because the binary is not external data.
+    /// </summary>
+    private static void ConvertToUtf8<T>(ref TinyhandWriter binaryWriter, ref TinyhandRawWriter writer, TinyhandSerializerOptions options)
+    {
+        binaryWriter.FlushAndGetReadOnlySpan(out var binary, out _);
+        TinyhandTreeConverter.ConvertAllToUtf8(binary, ref writer, options.Compose, OmitTopLevelBracket<T>(options));
     }
 
     /// <summary>

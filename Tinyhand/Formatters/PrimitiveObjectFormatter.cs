@@ -13,26 +13,6 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
 {
     public static readonly ITinyhandFormatter<object> Instance = new PrimitiveObjectFormatter();
 
-    private static readonly Dictionary<Type, int> TypeToJumpCode = new Dictionary<Type, int>()
-    {
-        // When adding types whose size exceeds 32-bits, add support in TinyhandSecurity.GetHashCollisionResistantEqualityComparer<T>()
-        { typeof(Boolean), 0 },
-        { typeof(Char), 1 },
-        { typeof(SByte), 2 },
-        { typeof(Byte), 3 },
-        { typeof(Int16), 4 },
-        { typeof(UInt16), 5 },
-        { typeof(Int32), 6 },
-        { typeof(UInt32), 7 },
-        { typeof(Int64), 8 },
-        { typeof(UInt64), 9 },
-        { typeof(Single), 10 },
-        { typeof(Double), 11 },
-        { typeof(DateTime), 12 },
-        { typeof(string), 13 },
-        { typeof(byte[]), 14 },
-    };
-
     private PrimitiveObjectFormatter()
     {
     }
@@ -46,119 +26,93 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
         }
 
         Type t = value.GetType();
-
-        int code;
-        if (TypeToJumpCode.TryGetValue(t, out code))
-        {
-            switch (code)
-            {
-                case 0:
-                    writer.Write((bool)value);
-                    return;
-                case 1:
-                    writer.Write((char)value);
-                    return;
-                case 2:
-                    writer.WriteInt8((sbyte)value);
-                    return;
-                case 3:
-                    writer.WriteUInt8((byte)value);
-                    return;
-                case 4:
-                    writer.WriteInt16((Int16)value);
-                    return;
-                case 5:
-                    writer.WriteUInt16((UInt16)value);
-                    return;
-                case 6:
-                    writer.WriteInt32((Int32)value);
-                    return;
-                case 7:
-                    writer.WriteUInt32((UInt32)value);
-                    return;
-                case 8:
-                    writer.WriteInt64((Int64)value);
-                    return;
-                case 9:
-                    writer.WriteUInt64((UInt64)value);
-                    return;
-                case 10:
-                    writer.Write((Single)value);
-                    return;
-                case 11:
-                    writer.Write((double)value);
-                    return;
-                case 12:
-                    writer.Write((DateTime)value);
-                    return;
-                case 13:
-                    writer.Write((string)value);
-                    return;
-                case 14:
-                    writer.Write((byte[])value);
-                    return;
-                default:
-                    throw new TinyhandException("Not supported primitive object resolver. type:" + t.Name);
-            }
+        switch (Type.GetTypeCode(t))
+        {// An enum has the type code of its underlying type.
+            // When adding types whose size exceeds 32-bits, add support in TinyhandSecurity.GetHashCollisionResistantEqualityComparer<T>()
+            case TypeCode.Boolean:
+                writer.Write((bool)value);
+                return;
+            case TypeCode.Char:
+                writer.Write((char)value);
+                return;
+            case TypeCode.SByte:
+                writer.WriteInt8((sbyte)value);
+                return;
+            case TypeCode.Byte:
+                writer.WriteUInt8((byte)value);
+                return;
+            case TypeCode.Int16:
+                writer.WriteInt16((Int16)value);
+                return;
+            case TypeCode.UInt16:
+                writer.WriteUInt16((UInt16)value);
+                return;
+            case TypeCode.Int32:
+                writer.WriteInt32((Int32)value);
+                return;
+            case TypeCode.UInt32:
+                writer.WriteUInt32((UInt32)value);
+                return;
+            case TypeCode.Int64:
+                writer.WriteInt64((Int64)value);
+                return;
+            case TypeCode.UInt64:
+                writer.WriteUInt64((UInt64)value);
+                return;
+            case TypeCode.Single:
+                writer.Write((Single)value);
+                return;
+            case TypeCode.Double:
+                writer.Write((double)value);
+                return;
+            case TypeCode.DateTime:
+                writer.Write((DateTime)value);
+                return;
+            case TypeCode.String:
+                writer.Write((string)value);
+                return;
         }
-        else
+
+        if (t == typeof(byte[]))
         {
-            if (t.IsEnum)
+            writer.Write((byte[])value);
+            return;
+        }
+        else if (value is System.Collections.IDictionary d)
+        {
+            // check IDictionary first
+            var remaining = d.Count;
+            writer.WriteMapHeader(remaining);
+            foreach (System.Collections.DictionaryEntry item in d)
             {
-                Type underlyingType = Enum.GetUnderlyingType(t);
-                var code2 = TypeToJumpCode[underlyingType];
-                switch (code2)
-                {
-                    case 2:
-                        writer.WriteInt8((sbyte)value);
-                        return;
-                    case 3:
-                        writer.WriteUInt8((byte)value);
-                        return;
-                    case 4:
-                        writer.WriteInt16((Int16)value);
-                        return;
-                    case 5:
-                        writer.WriteUInt16((UInt16)value);
-                        return;
-                    case 6:
-                        writer.WriteInt32((Int32)value);
-                        return;
-                    case 7:
-                        writer.WriteUInt32((UInt32)value);
-                        return;
-                    case 8:
-                        writer.WriteInt64((Int64)value);
-                        return;
-                    case 9:
-                        writer.WriteUInt64((UInt64)value);
-                        return;
-                    default:
-                        break;
-                }
+                remaining--;
+                this.Serialize(ref writer, item.Key, options);
+                this.Serialize(ref writer, item.Value, options);
             }
-            else if (value is System.Collections.IDictionary d)
-            {
-                // check IDictionary first
-                writer.WriteMapHeader(d.Count);
-                foreach (System.Collections.DictionaryEntry item in d)
-                {
-                    this.Serialize(ref writer, item.Key, options);
-                    this.Serialize(ref writer, item.Value, options);
-                }
 
-                return;
+            if (remaining != 0)
+            {// The header does not match the elements.
+                CollectionHelper.ThrowModified();
             }
-            else if (value is System.Collections.ICollection c)
-            {
-                writer.WriteArrayHeader(c.Count);
-                foreach (var item in c)
-                {
-                    this.Serialize(ref writer, item, options);
-                }
 
-                return;
+            return;
+        }
+        else if (value is System.Collections.ICollection c)
+        {
+            var remaining = c.Count;
+            writer.WriteArrayHeader(remaining);
+            foreach (var item in c)
+            {
+                remaining--;
+                this.Serialize(ref writer, item, options);
             }
+
+            if (remaining != 0)
+            {
+                CollectionHelper.ThrowModified();
+            }
+
+            return;
         }
 
         throw new TinyhandException("Not supported primitive object resolver. type:" + t.Name);
@@ -334,24 +288,13 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
         }
 
         Type t = value.GetType();
-
-        int code;
-        if (TypeToJumpCode.TryGetValue(t, out code))
-        {
-            if (code == 14 && value is byte[] byteArray)
-            {
-                var array = new byte[byteArray.Length];
-                Array.Copy(byteArray, array, byteArray.Length);
-                return array;
-            }
-            else
-            {
-                return value;
-            }
-        }
-        else if (t.IsEnum)
-        {
+        if (Type.GetTypeCode(t) is not (TypeCode.Object or TypeCode.Decimal or TypeCode.DBNull))
+        {// Primitive types, enums, DateTime and string are immutable.
             return value;
+        }
+        else if (t == typeof(byte[]))
+        {
+            return Builtin.CloneUInt8Array((byte[])value);
         }
         else if (value is System.Collections.IDictionary d)
         {
@@ -371,10 +314,20 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
             var len = c.Count;
             var count = 0;
             var objectFormatter = options.Resolver.GetFormatter<object>();
-            var array = new object[len];
+            var array = len == 0 ? Array.Empty<object>() : new object[len];
             foreach (var item in c)
             {
+                if (count == len)
+                {
+                    CollectionHelper.ThrowModified();
+                }
+
                 array[count++] = objectFormatter.Clone(item, options)!;
+            }
+
+            if (count != len)
+            {
+                CollectionHelper.ThrowModified();
             }
 
             return array;
@@ -391,8 +344,16 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
         for (int i = 0; i < length; i++)
         {
             var key = objectFormatter.Deserialize(ref reader, options);
+            if (key is null)
+            {
+                throw new TinyhandException("A map key must not be nil.");
+            }
+
             var value = objectFormatter.Deserialize(ref reader, options);
-            dictionary.Add(key!, value!);
+            if (!dictionary.TryAdd(key, value!) && options.Security.RejectDuplicateKeys)
+            {
+                throw new TinyhandException("Duplicate map key.");
+            }
         }
 
         return dictionary;

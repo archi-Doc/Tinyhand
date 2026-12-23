@@ -16,13 +16,9 @@ public class JournalTester : IStructuralRoot, IStructuralObject
     private const int MaxJournalLength = 1024 * 1024 * 1; // 1 MB
     private const int MaxRecordLength = 1024 * 16; // 16 KB
 
-    [ThreadStatic]
-    private static byte[]? initialBuffer;
-
     public JournalTester(int journalLength = MaxJournalLength)
     {
-        this.JournalLength = journalLength;
-        this.buffer = new byte[this.JournalLength];
+        this.buffer = new byte[journalLength];
     }
 
     public byte[] GetJournal()
@@ -35,12 +31,7 @@ public class JournalTester : IStructuralRoot, IStructuralObject
 
     public bool TryGetJournalWriter(JournalType journalType, out TinyhandWriter writer)
     {
-        if (initialBuffer == null)
-        {
-            initialBuffer = new byte[MaxRecordLength];
-        }
-
-        writer = new(initialBuffer);
+        writer = TinyhandWriter.CreateFromBytePool(); // Another record can be started before this one is added, so the buffer is not shared.
         writer.Advance(3); // Size(0-16MB): byte[3]
         writer.WriteRawUInt8(Unsafe.As<JournalType, byte>(ref journalType)); // JournalRecordType: byte
 
@@ -49,33 +40,36 @@ public class JournalTester : IStructuralRoot, IStructuralObject
 
     public ulong AddJournalAndDispose(ref TinyhandWriter writer)
     {
-        writer.FlushAndGetMemory(out var memory, out _);
-        writer.Dispose();
-
-        if (memory.Length > MaxRecordLength)
+        try
         {
-            throw new InvalidDataException($"The maximum length per record is {MaxRecordLength} bytes.");
-        }
-
-        // Size (0-16MB)
-        var span = memory.Span;
-        var length = memory.Length - 4;
-        span[2] = (byte)length;
-        span[1] = (byte)(length >> 8);
-        span[0] = (byte)(length >> 16);
-
-        using (this.lockObject.EnterScope())
-        {
-            if ((this.buffer.Length - this.position) >= span.Length)
+            writer.FlushAndGetMemory(out var memory, out _);
+            if (memory.Length > MaxRecordLength)
             {
+                throw new InvalidDataException($"The maximum length per record is {MaxRecordLength} bytes.");
+            }
+
+            // Size (0-16MB)
+            var span = memory.Span;
+            var length = memory.Length - 4;
+            span[2] = (byte)length;
+            span[1] = (byte)(length >> 8);
+            span[0] = (byte)(length >> 16);
+
+            using (this.lockObject.EnterScope())
+            {
+                if ((this.buffer.Length - this.position) < span.Length)
+                {// A lost record would make the journal useless.
+                    throw new InvalidDataException($"The journal is full ({this.buffer.Length} bytes).");
+                }
+
                 span.CopyTo(this.buffer.AsSpan(this.position));
                 this.position += span.Length;
                 return (ulong)this.position;
             }
-            else
-            {
-                return 0;
-            }
+        }
+        finally
+        {// The memory belongs to the writer.
+            writer.Dispose();
         }
     }
 
@@ -83,7 +77,14 @@ public class JournalTester : IStructuralRoot, IStructuralObject
     {
     }
 
-    public int JournalLength { get; init; }
+    /// <summary>
+    /// Gets the size of the journal buffer in bytes.
+    /// </summary>
+    public int JournalLength
+    {
+        get => this.buffer.Length;
+        init => this.buffer = new byte[value];
+    }
 
     IStructuralRoot? IStructuralObject.StructuralRoot
     {

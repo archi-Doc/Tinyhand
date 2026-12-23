@@ -141,6 +141,11 @@ public ref struct TinyhandGroupWriter
 
         if ((opens | closes) != 0)
         {
+            if (this.indents - closes + opens > MaxIndent)
+            {// Checked here for all the groups, because the "+ " markers are not part of the indent.
+                TinyhandGroupStack.ThrowIndentationDepthException();
+            }
+
             span[position++] = TinyhandConstants.LineFeed;
             this.lfCount--;
 
@@ -164,11 +169,6 @@ public ref struct TinyhandGroupWriter
                 position = WriteIndent(span, position, this.indents);
                 if (opens > 0)
                 {
-                    if (this.indents + opens > MaxIndent)
-                    {
-                        TinyhandGroupStack.ThrowIndentationDepthException();
-                    }
-
                     for (var i = 0; i < opens; i++)
                     {
                         span[position++] = TinyhandConstants.Plus;

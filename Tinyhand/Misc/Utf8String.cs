@@ -1,8 +1,6 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Tinyhand;
@@ -51,35 +49,7 @@ public readonly struct Utf8String : IEquatable<Utf8String>
 
     public override int GetHashCode()
     {// (int)FarmHash.Hash64(this.Value);
-        var span = this.Span;
-        var length = span.Length;
-        if (length == 0)
-        {
-            return HashCode.Combine(length);
-        }
-        else if (length == 1)
-        {
-            int i = span[0];
-            return HashCode.Combine(length, i);
-        }
-        else if (length == 2)
-        {
-            int i = (span[1] << 8) | span[0];
-            return HashCode.Combine(length, i);
-        }
-        else if (length == 3)
-        {
-            int i = (span[2] << 16) | (span[1] << 8) | span[0];
-            return HashCode.Combine(length, i);
-        }
-        else
-        {
-            ref var b = ref MemoryMarshal.GetReference(span);
-            var first = Unsafe.ReadUnaligned<int>(ref b);
-            var last = Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref b, length - 4));
-
-            return HashCode.Combine(length, first, last);
-        }
+        return unchecked((int)Arc.Crypto.XxHash3.Hash64(this.Span)); // Every byte counts: strings often differ only in the middle.
     }
 
     public override string ToString()

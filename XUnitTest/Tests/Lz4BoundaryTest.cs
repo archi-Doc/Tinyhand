@@ -2,9 +2,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
+using Arc.IO;
 using MessagePack.LZ4;
 using Tinyhand;
+using Tinyhand.IO;
 using Xunit;
 
 namespace XUnitTest.Tests;
@@ -12,6 +15,10 @@ namespace XUnitTest.Tests;
 public class Lz4BoundaryTest
 {
     private unsafe delegate int Decoder(byte* input, int inputLength, byte* output, int outputLength);
+
+    private unsafe delegate int Encoder(uint* hashTable, byte* input, byte* output, int inputLength, int outputLimit);
+
+    private unsafe delegate int Encoder64k(ushort* hashTable, byte* input, byte* output, int inputLength, int outputLimit);
 
     [Theory]
     [InlineData(32)]
@@ -85,6 +92,85 @@ public class Lz4BoundaryTest
     }
 
     [Theory]
+    [InlineData(32)]
+    [InlineData(64)]
+    public unsafe void BothEncoderImplementationsFollowTheFormat(int bits)
+    {
+        var encode = typeof(LZ4Codec).GetMethod($"LZ4_compressCtx_{bits}", BindingFlags.Static | BindingFlags.NonPublic)!.CreateDelegate<Encoder>();
+        var encode64k = typeof(LZ4Codec).GetMethod($"LZ4_compress64kCtx_{bits}", BindingFlags.Static | BindingFlags.NonPublic)!.CreateDelegate<Encoder64k>();
+        var decode = typeof(LZ4Codec).GetMethod($"LZ4_uncompress_{bits}", BindingFlags.Static | BindingFlags.NonPublic)!.CreateDelegate<Decoder>();
+        foreach (var input in Runs())
+        {
+            Check(input, false);
+            if (input.Length <= 65_536)
+            {
+                Check(input, true);
+            }
+        }
+
+        // Nothing is returned if the limit of the output is too small (a margin of some bytes is required), and the limit is respected otherwise.
+        var limited = Runs().First().AsSpan(0, 3_000).ToArray();
+        foreach (var small in new[] { false, true })
+        {
+            var size = Encode(limited, small, LZ4Codec.MaximumOutputLength(limited.Length)).Length;
+            for (var limit = 0; limit < size + 20; limit++)
+            {
+                var encoded = Encode(limited, small, limit);
+                Assert.True(encoded.Length == 0 ? limit < size + 8 : (encoded.Length == size && size <= limit));
+            }
+        }
+
+        void Check(byte[] input, bool small)
+        {
+            var encoded = Encode(input, small, LZ4Codec.MaximumOutputLength(input.Length));
+            Assert.NotEmpty(encoded);
+            var output = new byte[input.Length];
+            Assert.True(TryDecodeReference(encoded, output));
+            Assert.True(input.AsSpan().SequenceEqual(output));
+            if (input.Length > 0)
+            {
+                output.AsSpan().Clear();
+                fixed (byte* source = encoded, target = output)
+                {
+                    Assert.Equal(encoded.Length, decode(source, encoded.Length, target, output.Length));
+                }
+
+                Assert.True(input.AsSpan().SequenceEqual(output));
+            }
+        }
+
+        byte[] Encode(byte[] input, bool small, int limit)
+        {
+            const int Guard = 32;
+            var source = new byte[input.Length + 1]; // A pointer to an empty array would be null.
+            input.CopyTo(source, 0);
+            var output = new byte[LZ4Codec.MaximumOutputLength(input.Length) + Guard];
+            output.AsSpan().Fill(0xcc);
+            int length;
+            fixed (byte* sourcePointer = source, outputPointer = output)
+            {
+                if (small)
+                {
+                    fixed (ushort* table = new ushort[1 << 16])
+                    {
+                        length = encode64k(table, sourcePointer, outputPointer, input.Length, limit);
+                    }
+                }
+                else
+                {
+                    fixed (uint* table = new uint[1 << 16])
+                    {
+                        length = encode(table, sourcePointer, outputPointer, input.Length, limit);
+                    }
+                }
+            }
+
+            Assert.True(output.AsSpan(output.Length - Guard).IndexOfAnyExcept((byte)0xcc) < 0);
+            return output.AsSpan(0, length).ToArray();
+        }
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(2)]
     [InlineData(3)]
@@ -95,6 +181,37 @@ public class Lz4BoundaryTest
         Assert.False(TinyhandSerializer.TryDeserialize<int>(message, out _, TinyhandSerializerOptions.Lz4));
         message[2] = 1;
         Assert.Equal(42, TinyhandSerializer.Deserialize<int>(message, TinyhandSerializerOptions.Lz4));
+    }
+
+    [Fact]
+    public void RawDataIsSplitIntoBlocksOfTheDefaultSize()
+    {
+        // The strings are written to another writer first and copied as raw data. A large block would be rejected by a receiver that limits the size of binary data.
+        var random = new Random(1);
+        var strings = Enumerable.Range(0, 8).Select(_ => string.Create(60_000, random, static (span, x) =>
+        {
+            foreach (ref var c in span)
+            {
+                c = (char)x.Next(33, 127);
+            }
+        })).ToArray();
+
+        var bytes = TinyhandSerializer.Serialize(strings.Where(static x => x.Length > 0), TinyhandSerializerOptions.Lz4);
+        var lengths = ReadBlockLengths(bytes);
+        Assert.Equal(TinyhandSerializer.Serialize(strings).Length, lengths.Sum());
+        Assert.All(lengths, static x => Assert.InRange(x, 1, ByteSequence.DefaultVaultSize));
+
+        var limits = TinyhandDeserializationLimits.UntrustedData with { MaximumBinaryBytes = 40_000 };
+        Assert.Equal(strings, TinyhandSerializer.Deserialize<string[]>(bytes, TinyhandSerializerOptions.Lz4 with { Security = TinyhandSecurity.UntrustedData.WithLimits(limits) }));
+    }
+
+    [Fact]
+    public void MaximumOutputLengthDoesNotOverflow()
+    {
+        Assert.Equal(16, LZ4Codec.MaximumOutputLength(0));
+        Assert.InRange(LZ4Codec.MaximumOutputLength(Array.MaxLength / 256 * 254), Array.MaxLength / 256 * 254, int.MaxValue);
+        Assert.Throws<OverflowException>(() => LZ4Codec.MaximumOutputLength(Array.MaxLength));
+        Assert.Throws<OverflowException>(() => LZ4Codec.MaximumOutputLength(int.MaxValue));
     }
 
     [Fact]
@@ -131,6 +248,21 @@ public class Lz4BoundaryTest
         {
             Assert.Throws<LZ4Exception>(() => LZ4Codec.Decode(compressed.AsSpan(0, prefix), output));
         }
+    }
+
+    private static List<int> ReadBlockLengths(byte[] bytes)
+    {
+        // [Ext(98: int, int, ...), bin, bin, ...]
+        var reader = new TinyhandReader(bytes);
+        var count = reader.ReadArrayHeader() - 1;
+        Assert.Equal(98, reader.ReadExtensionFormatHeader().TypeCode);
+        var lengths = new List<int>(count);
+        for (var i = 0; i < count; i++)
+        {
+            lengths.Add(reader.ReadInt32());
+        }
+
+        return lengths;
     }
 
     [Theory]
@@ -184,6 +316,60 @@ public class Lz4BoundaryTest
                 var expected = new byte[outputLength];
                 Assert.True(TryDecodeReference(input, expected));
                 Assert.Equal(expected, firstOutput.AsSpan(padding, outputLength).ToArray());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Literals and matches whose lengths are around every boundary of the length encoding (15, 15 + 255, 15 + 510, ...).
+    /// </summary>
+    private static IEnumerable<byte[]> Runs()
+    {
+        int[] literals = [0, 1, 14, 15, 16, 269, 270, 271, 524, 525, 526];
+        int[] matches = [4, 5, 18, 19, 20, 273, 274, 275, 528, 529, 783, 784];
+        var random = new Random(0x4c5a34);
+        foreach (var distance in new[] { 1, 2, 3, 4, 5, 7, 8, 9, 1_000, 65_535, 65_536, 70_000 })
+        {
+            var data = new List<byte>();
+            AddRandom(data, Math.Max(distance, 16));
+            foreach (var match in matches)
+            {
+                foreach (var literal in literals)
+                {
+                    AddRandom(data, literal);
+                    for (var i = 0; i < match; i++)
+                    {
+                        data.Add(data[^distance]);
+                    }
+                }
+            }
+
+            AddRandom(data, 20);
+            var array = data.ToArray();
+            yield return array;
+            if (array.Length > 65_536)
+            {
+                yield return array[^65_536..];
+            }
+        }
+
+        // The end of the data after a match and after literals.
+        var text = new byte[600];
+        for (var length = 0; length <= text.Length; length += length < 40 ? 1 : 37)
+        {
+            yield return text[..length];
+            var noise = new byte[length];
+            random.NextBytes(noise);
+            yield return noise;
+            yield return [.. noise, .. noise];
+            yield return [.. noise, .. text[..length]];
+        }
+
+        void AddRandom(List<byte> data, int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                data.Add((byte)random.Next(256));
             }
         }
     }

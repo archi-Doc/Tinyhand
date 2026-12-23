@@ -683,7 +683,7 @@ internal sealed class OrderedListFormatter<T> : ITinyhandFormatter<OrderedList<T
             var formatter = options.Resolver.GetFormatter<T>();
 
             var len = value.Count;
-            var list = new OrderedList<T>(len);
+            var list = new OrderedList<T>(len, value.Comparer);
             for (var i = 0; i < len; i++)
             {
                 list.Add(formatter.Clone(value[i], options)!);
@@ -850,7 +850,6 @@ internal sealed class UnorderedLinkedListFormatter<T> : ITinyhandFormatter<Unord
         {
             var formatter = options.Resolver.GetFormatter<T>();
 
-            var len = value.Count;
             var list = new UnorderedLinkedList<T>();
             foreach (var x in value)
             {
@@ -889,8 +888,11 @@ internal sealed class OrderedKeyValueListFormatter<TKey, TValue> : DictionaryFor
             return reuse;
         }
 
-        return new OrderedKeyValueList<TKey, TValue>();
+        return new OrderedKeyValueList<TKey, TValue>(count);
     }
+
+    protected override OrderedKeyValueList<TKey, TValue> CreateForClone(OrderedKeyValueList<TKey, TValue> source, int count, TinyhandSerializerOptions options)
+        => new OrderedKeyValueList<TKey, TValue>(count, source.Comparer);
 
     protected override OrderedKeyValueList<TKey, TValue>.Enumerator GetSourceEnumerator(OrderedKeyValueList<TKey, TValue> source)
     {

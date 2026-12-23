@@ -34,8 +34,6 @@ using System;
 
 namespace MessagePack.LZ4;
 
-internal delegate int LZ4Transform(ReadOnlySpan<byte> input, Span<byte> output);
-
 internal static partial class LZ4Codec
 {
     #region configuration
@@ -124,50 +122,7 @@ internal static partial class LZ4Codec
     /// <returns>Maximum number of bytes needed for compressed buffer.</returns>
     public static int MaximumOutputLength(int inputLength)
     {
-        return inputLength + (inputLength / 255) + 16;
-    }
-
-    #endregion
-
-    #region internal interface (common)
-
-    internal static void CheckArguments(byte[] input, int inputOffset, int inputLength, byte[] output, int outputOffset, int outputLength)
-    {
-        if (inputLength == 0)
-        {
-            outputLength = 0;
-            return;
-        }
-
-        if (input == null)
-        {
-            throw new ArgumentNullException("input");
-        }
-
-        if ((uint)inputOffset > (uint)input.Length)
-        {
-            throw new ArgumentOutOfRangeException("inputOffset");
-        }
-
-        if ((uint)inputLength > (uint)input.Length - (uint)inputOffset)
-        {
-            throw new ArgumentOutOfRangeException("inputLength");
-        }
-
-        if (output == null)
-        {
-            throw new ArgumentNullException("output");
-        }
-
-        if ((uint)outputOffset > (uint)output.Length)
-        {
-            throw new ArgumentOutOfRangeException("outputOffset");
-        }
-
-        if ((uint)outputLength > (uint)output.Length - (uint)outputOffset)
-        {
-            throw new ArgumentOutOfRangeException("outputLength");
-        }
+        return checked(inputLength + (inputLength / 255) + 16);
     }
 
     #endregion

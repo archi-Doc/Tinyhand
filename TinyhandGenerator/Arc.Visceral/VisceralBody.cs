@@ -463,19 +463,34 @@ public class VisceralBody<T>
         }
         else if (symbol is IArrayTypeSymbol ats)
         {// Array []
-            sb = new StringBuilder(this.SymbolToName(ats.ElementType, nameFormat, addNullableAnnotation));
+            // The rank specifiers are written from the outer array to the inner array: int[][,] is an array of int[,].
+            var elementType = ats.ElementType;
+            while (elementType is IArrayTypeSymbol elementArray &&
+                !(addNullableAnnotation && elementArray.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated))
+            {
+                elementType = elementArray.ElementType;
+            }
+
+            sb = new StringBuilder(this.SymbolToName(elementType, nameFormat, addNullableAnnotation));
             /*if (addNullableAnnotation && ats.ElementNullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated)
             {
                 sb.Append('?');
             }*/
 
-            sb.Append('[');
-            for (var n = 1; n < ats.Rank; n++)
+            for (var array = ats; ; array = (IArrayTypeSymbol)array.ElementType)
             {
-                sb.Append(',');
-            }
+                sb.Append('[');
+                for (var n = 1; n < array.Rank; n++)
+                {
+                    sb.Append(',');
+                }
 
-            sb.Append(']');
+                sb.Append(']');
+                if (ReferenceEquals(array.ElementType, elementType))
+                {
+                    break;
+                }
+            }
 
             if (addNullableAnnotation && ats.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated)
             {
@@ -506,10 +521,13 @@ public class VisceralBody<T>
                     name += "?";
                 }
 
-                var shortName = VisceralHelper.Primitives_ShortenSimpleName(name);
-                if (shortName != null)
-                {
-                    return shortName;
+                if (ts.SpecialType != SpecialType.None)
+                {// A user-defined type can have the same name in another namespace.
+                    var shortName = VisceralHelper.Primitives_ShortenSimpleName(name);
+                    if (shortName != null)
+                    {
+                        return shortName;
+                    }
                 }
 
                 return this.GetNamespaceClassPeriod(symbol, nameFormat) + name;

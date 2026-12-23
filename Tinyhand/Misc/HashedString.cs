@@ -27,7 +27,12 @@ public static class HashedString
     /// <returns>The matched string. If no string is found, the return value is the error message.</returns>
     public static string FromEnum<T>(T enumValue)
         where T : Enum
-        => GetOrAlternative($"{typeof(T).Name}.{enumValue.ToString()}", NotFoundMessage);
+    {
+        Span<char> identifier = stackalloc char[MaxKeyLength];
+        return identifier.TryWrite($"{typeof(T).Name}.{enumValue}", out var written)
+            ? GetInternal(Arc.Crypto.FarmHash.Hash64(identifier.Slice(0, written)), NotFoundMessage)
+            : GetOrAlternative($"{typeof(T).Name}.{enumValue.ToString()}", NotFoundMessage);
+    }
 
     public static ulong IdentifierToHash(string identifier) => Arc.Crypto.FarmHash.Hash64(identifier);
 
@@ -44,21 +49,25 @@ public static class HashedString
         currentCultureTable = table;
         defaultCultureTable = table;
         defaultCultureName = "en-US";
-        currentCultureInfo = new CultureInfo(defaultCultureName);
+        currentCultureName = defaultCultureName;
+        currentCultureInfo = GetCultureInfo(defaultCultureName) ?? CultureInfo.InvariantCulture;
 
         cultureTable = new();
-        cultureTable.TryAdd(currentCultureInfo.Name, table);
+        cultureTable.TryAdd(defaultCultureName, table);
     }
 
     public static string NotFoundMessage { get; set; } = "No KeyString"; // Error message.
 
+    /// <summary>
+    /// Gets the current culture. This is <see cref="CultureInfo.InvariantCulture"/> if the runtime does not know the culture, as in the globalization-invariant mode.
+    /// </summary>
     public static CultureInfo CurrentCulture => currentCultureInfo;
 
     /// <summary>
     /// Gets the name of the current culture.
     /// </summary>
     /// <returns>The name of the current culture.</returns>
-    public static string CurrentCultureName => CurrentCulture.Name;
+    public static string CurrentCultureName => currentCultureName;
 
     /// <summary>
     /// Tries to get the string value associated with the specified identifier.
@@ -77,17 +86,14 @@ public static class HashedString
     /// <returns>true if the hash is found in the current culture table or the default culture table; otherwise, false.</returns>
     public static bool TryGet(ulong hash, [MaybeNullWhen(false)] out string result)
     {
-        if (currentCultureTable.TryGetValue(hash, out result))
+        var currentTable = Volatile.Read(ref currentCultureTable); // The culture can be changed at any time, so each table is read once.
+        if (currentTable.TryGetValue(hash, out result))
         {// Found in the current culture table.
             return true;
         }
 
-        if (currentCultureTable != defaultCultureTable && defaultCultureTable.TryGetValue(hash, out result))
-        {// Found in the default culture table.
-            return true;
-        }
-
-        return false;
+        var defaultTable = Volatile.Read(ref defaultCultureTable);
+        return currentTable != defaultTable && defaultTable.TryGetValue(hash, out result); // Search the default culture table.
     }
 
     /// <summary>
@@ -181,7 +187,8 @@ public static class HashedString
     /// <param name="cultureName">The name of the default culture.</param>
     public static void SetDefaultCulture(string cultureName)
     {
-        cultureName = ShortNameToCultureName(cultureName);
+        ArgumentNullException.ThrowIfNull(cultureName);
+        cultureName = NormalizeCultureName(cultureName);
 
         using (lockObject.EnterScope())
         {
@@ -202,16 +209,18 @@ public static class HashedString
     /// Change the current culture.
     /// </summary>
     /// <param name="cultureName">The culture name.</param>
-    /// <returns><see langword="true" /> if the culture change was successfully done.</returns>
+    /// <returns><see langword="true" /> if the culture change was successfully done.<br/>
+    /// <see langword="false" /> if no strings have been loaded for the culture.</returns>
     public static bool TrySetCurrentCulture(string cultureName)
     {
-        cultureName = ShortNameToCultureName(cultureName);
-        if (cultureName == CurrentCulture.Name)
+        ArgumentNullException.ThrowIfNull(cultureName);
+        cultureName = NormalizeCultureName(cultureName);
+        if (cultureName == currentCultureName)
         {
             return true;
         }
 
-        var cultureInfo = new CultureInfo(cultureName);
+        var cultureInfo = GetCultureInfo(cultureName) ?? CultureInfo.InvariantCulture;
 
         using (lockObject.EnterScope())
         {
@@ -222,6 +231,7 @@ public static class HashedString
 
             Volatile.Write(ref currentCultureTable, table);
             Volatile.Write(ref currentCultureInfo, cultureInfo);
+            Volatile.Write(ref currentCultureName, cultureName);
         }
 
         return true;
@@ -279,11 +289,12 @@ public static class HashedString
     /// <param name="reset"><see langword="true"/> to reset key/string data before loading.</param>
     public static void LoadAssembly(string? culture, System.Reflection.Assembly assembly, string name, bool reset = false)
     {
-        using (var stream = assembly.GetManifestResourceStream(assembly.GetName().Name + "." + name))
+        var resourceName = assembly.GetName().Name + "." + name;
+        using (var stream = assembly.GetManifestResourceStream(resourceName))
         {
             if (stream == null)
             {
-                throw new FileNotFoundException();
+                throw new FileNotFoundException($"The embedded resource '{resourceName}' was not found.", resourceName);
             }
 
             using (lockObject.EnterScope())
@@ -296,34 +307,78 @@ public static class HashedString
 
     private static void Load(string? culture, Stream stream, bool reset)
     {
-        if (stream.Length > MaxTinyhandLength)
-        {
-            throw new OverflowException();
+        var element = ParseStream(stream);
+
+        culture = NormalizeCultureName(culture ?? defaultCultureName);
+        if (!reset && cultureTable.TryGetValue(culture, out var table))
+        {// Add to the existing strings.
+            LoadElement(table, string.Empty, element);
+            return;
         }
 
-        var element = (Group)TinyhandParser.Parse(stream);
-
-        UInt64Hashtable<string>? table = null;
-        culture ??= defaultCultureName;
-        culture = ShortNameToCultureName(culture);
-        if (!cultureTable.TryGetValue(culture, out table))
-        {
-            table = new();
-            cultureTable.TryAdd(culture, table);
-        }
-        else if (reset)
-        {// Clear
-            table.Clear();
-        }
-
+        // The table is published after it is filled: a reader sees either the previous strings or the new ones.
+        table = new();
         LoadElement(table, string.Empty, element);
+        cultureTable.AddOrUpdate(culture, table);
+
+        if (culture == currentCultureName)
+        {
+            Volatile.Write(ref currentCultureTable, table);
+        }
 
         if (culture == defaultCultureName)
         {
             Volatile.Write(ref defaultCultureTable, table);
         }
+    }
 
-        return;
+    private static Element ParseStream(Stream stream)
+    {
+        if (stream.CanSeek)
+        {
+            ThrowIfTooLong(stream.Length - stream.Position);
+            return TinyhandParser.Parse(stream);
+        }
+
+        using var sequence = new Arc.IO.ByteSequence();
+        long length = 0;
+        int read;
+        while ((read = stream.Read(sequence.GetSpan(4096))) != 0)
+        {
+            sequence.Advance(read);
+            length += read;
+            ThrowIfTooLong(length);
+        }
+
+        return TinyhandParser.Parse(sequence.ToReadOnlySpan());
+    }
+
+    private static void ThrowIfTooLong(long length)
+    {
+        if (length > MaxTinyhandLength)
+        {
+            throw new OverflowException($"The maximum length of the localized strings is {MaxTinyhandLength} bytes.");
+        }
+    }
+
+    // A culture has a single table regardless of how its name is written ("ja", "JA" and "ja-jp" are "ja-JP").
+    private static string NormalizeCultureName(string name)
+    {
+        name = ShortNameToCultureName(name);
+        return GetCultureInfo(name) is { } cultureInfo ? ShortNameToCultureName(cultureInfo.Name) : name;
+    }
+
+    // Returns null if the name is unknown. This includes every name in the globalization-invariant mode.
+    private static CultureInfo? GetCultureInfo(string name)
+    {
+        try
+        {
+            return new CultureInfo(name);
+        }
+        catch (CultureNotFoundException)
+        {
+            return null;
+        }
     }
 
     private static void LoadElement(UInt64Hashtable<string> table, string groupName, Element element)
@@ -366,25 +421,13 @@ public static class HashedString
     }
 
     private static string GetInternal(ulong hash, string alternative)
-    {
-        string? result;
-        if (currentCultureTable.TryGetValue(hash, out result))
-        {// Found in the current culture table.
-            return result;
-        }
-
-        if (currentCultureTable != defaultCultureTable && defaultCultureTable.TryGetValue(hash, out result))
-        {// Found in the default culture table.
-            return result;
-        }
-
-        return alternative;
-    }
+        => TryGet(hash, out var result) ? result : alternative;
 
     private static Lock lockObject = new();
     private static UInt64Hashtable<string> currentCultureTable; // Current culture data (name to string).
     private static UInt64Hashtable<string> defaultCultureTable; // Default culture data (name to string).
     private static Utf16Hashtable<UInt64Hashtable<string>> cultureTable; // Culture and data (culture to Utf16Hashtable<string>).
     private static string defaultCultureName; // Default culture
+    private static string currentCultureName; // Current culture
     private static CultureInfo currentCultureInfo;
 }

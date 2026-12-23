@@ -30,6 +30,11 @@ internal struct TinyhandGroupStack
 
     public byte Depth => this.depth;
 
+    /// <summary>
+    /// Gets a value indicating whether <see cref="GetGroup"/> returns a group.
+    /// </summary>
+    public bool HasGroup => this.bracketStore != 0;
+
     public bool IsCurrentIndented => (this.stack16 & this.CurrentStackMask) == 0;
 
     public bool IsPreviousIndented => (this.stack16 & this.PreviousStackMask) == 0;
@@ -81,11 +86,18 @@ internal struct TinyhandGroupStack
 
     public void AddCloseBracket()
     {
-        if (this.depth == 0)
+        if (!this.TryAddCloseBracket())
         {
-            throw new TinyhandException("The group stack is empty.");
+            throw new TinyhandException("Close brace without a matching open brace.");
         }
+    }
 
+    /// <summary>
+    /// Closes the innermost brace and the indented groups in it.
+    /// </summary>
+    /// <returns><see langword="false"/> if there is no open brace.</returns>
+    public bool TryAddCloseBracket()
+    {
         if (this.bracketStore != 0)
         {
             throw new InvalidOperationException("The bracket store is not empty.");
@@ -95,16 +107,15 @@ internal struct TinyhandGroupStack
         while (this.depth > 0)
         {
             this.depth--;
-            if (this.IsCurrentIndented)
-            {// Indent
-                this.bracketStore--;
-                continue;
-            }
-            else
+            if (!this.IsCurrentIndented)
             {// {}
-                break;
+                return true;
             }
+
+            this.bracketStore--; // Indent
         }
+
+        return false;
     }
 
     public void TerminateIndent()

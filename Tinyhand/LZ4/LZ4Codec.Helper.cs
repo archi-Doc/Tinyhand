@@ -45,9 +45,6 @@ internal partial class LZ4Codec
         [ThreadStatic]
         private static uint[] uintPool;
 
-        [ThreadStatic]
-        private static int[] intPool;
-
         public static ushort[] GetUShortHashTablePool()
         {
             if (ushortPool == null)
@@ -74,20 +71,6 @@ internal partial class LZ4Codec
             }
 
             return uintPool;
-        }
-
-        public static int[] GetIntHashTablePool()
-        {
-            if (intPool == null)
-            {
-                intPool = new int[HASH_TABLESIZE];
-            }
-            else
-            {
-                Array.Clear(intPool, 0, intPool.Length);
-            }
-
-            return intPool;
         }
     }
 }

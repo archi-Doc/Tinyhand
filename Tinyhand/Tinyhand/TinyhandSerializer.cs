@@ -28,7 +28,6 @@ public static partial class TinyhandSerializer
     #region Base
 
     public const int InitialBufferSize = 32 * 1024;
-    private const int MaxHintSize = 1024 * 1024;
 
     /// <summary>
     /// Gets or sets <see cref="IServiceProvider"/> that is used to create an instance with  <see cref="TinyhandObjectAttribute.UseServiceProvider"/> set to true.
@@ -239,10 +238,12 @@ public static partial class TinyhandSerializer
         where T : ITinyhandSerializable<T>
     {
         var options = DefaultOptions;
-        var reader = new TinyhandReader(data, options.Security);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(data);
 
         try
         {
+            reader.ApplySecurity(options.Security, ref budget);
             var value = default(T);
             if (options.Security.RequireCompleteInput)
             {
@@ -267,10 +268,12 @@ public static partial class TinyhandSerializer
         where T : ITinyhandSerializable<T>
     {
         var options = DefaultOptions;
-        var reader = new TinyhandReader(data, options.Security);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(data);
 
         try
         {
+            reader.ApplySecurity(options.Security, ref budget);
             if (options.Security.RequireCompleteInput)
             {
                 ValidateSingleValue(ref reader);
@@ -339,10 +342,11 @@ public static partial class TinyhandSerializer
         where T : ITinyhandSerializable<T>
     {
         var options = DefaultOptions;
-        var reader = new TinyhandReader(data);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(data);
         try
         {
-            reader.ApplySecurity(options.Security);
+            reader.ApplySecurity(options.Security, ref budget);
             if (options.Security.RequireCompleteInput)
             {
                 ValidateSingleValue(ref reader);
@@ -730,8 +734,7 @@ public static partial class TinyhandSerializer
             return DeserializeExact<T>(buffer, options);
         }
 
-        var reader = new TinyhandReader(buffer);
-        return Deserialize<T>(ref reader, options);
+        return Deserialize<T>(buffer, out _, options);
     }
 
     /// <summary>
@@ -772,11 +775,12 @@ public static partial class TinyhandSerializer
             return Deserialize<T>(buffer, options);
         }
 
-        var reader = new TinyhandReader(buffer);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(buffer);
 
         try
         {
-            reader.ApplySecurity(options.Security);
+            reader.ApplySecurity(options.Security, ref budget);
             return options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
         }
         catch (Exception ex)
@@ -796,10 +800,29 @@ public static partial class TinyhandSerializer
     /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
     public static T? Deserialize<T>(ReadOnlySpan<byte> buffer, out int bytesRead, TinyhandSerializerOptions? options)
     {
-        var reader = new TinyhandReader(buffer);
-        var result = Deserialize<T>(ref reader, options);
-        bytesRead = (int)reader.Consumed; // buffer.Slice(0, (int)reader.Consumed).Length;
-        return result;
+        options ??= DefaultOptions;
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(buffer);
+
+        try
+        {
+            reader.ApplySecurity(options.Security, ref budget);
+            var result = options.HasLz4CompressFlag
+                ? DeserializeLz4<T>(ref reader, options)
+                : options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
+            bytesRead = (int)reader.Consumed; // buffer.Slice(0, (int)reader.Consumed).Length;
+            return result;
+        }
+        catch (Exception ex)
+        {
+            throw new TinyhandException($"Failed to deserialize {typeof(T).FullName} value.", ex);
+        }
+#if DEBUG
+        finally
+        {
+            Debug.Assert(reader.Depth == 0, "reader.Depth should be 0.");
+        }
+#endif
     }
 
     /// <summary>
@@ -842,35 +865,9 @@ public static partial class TinyhandSerializer
         try
         {
             reader.ApplySecurity(options.Security);
-            if (options.HasLz4CompressFlag)
-            {
-                var byteSequence = new ByteSequence();
-                try
-                {
-                    if (TryDecompress(ref reader, byteSequence))
-                    {
-                        var r = reader.CreateSubReader(byteSequence.ToReadOnlySpan());
-                        if (options.Security.RequireCompleteInput)
-                        {
-                            return DeserializeSingleValue<T>(ref r, options);
-                        }
-
-                        return options.Resolver.GetFormatter<T>().Deserialize(ref r, options);
-                    }
-                    else
-                    {
-                        return options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
-                    }
-                }
-                finally
-                {
-                    byteSequence.Dispose();
-                }
-            }
-            else
-            {
-                return options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
-            }
+            return options.HasLz4CompressFlag
+                ? DeserializeLz4<T>(ref reader, options)
+                : options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
         }
         catch (Exception ex)
         {
@@ -907,46 +904,31 @@ public static partial class TinyhandSerializer
     /// <returns>The deserialized value.</returns>
     public static T? Deserialize<T>(Stream stream, TinyhandSerializerOptions? options, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(stream);
         options ??= DefaultOptions;
         cancellationToken.ThrowIfCancellationRequested();
         var limits = options.Security.Limits;
-        var limited = !limits.IsUnrestricted;
-        if (limited && stream.CanSeek)
-        {
-            limits.CheckInputLength(stream.Length - stream.Position);
-        }
+        var expectedLength = GetRemainingLength(stream, limits);
 
         if (TryDeserializeFromMemoryStream(stream, options, out T? result))
         {
             return result;
         }
 
-        var byteSequence = new ByteSequence();
+        var buffer = default(ContiguousBuffer);
         try
         {
             int bytesRead;
-            long inputLength = 0;
             do
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var hint = limited ? (int)Math.Min(MaxHintSize, (long)limits.MaximumInputBytes - inputLength + 1) : stream.CanSeek ? (int)Math.Min(MaxHintSize, stream.Length - stream.Position) : 0;
-                var span = byteSequence.GetSpan(hint);
-                if (limited)
-                {
-                    span = span.Slice(0, hint);
-                }
-
-                bytesRead = stream.Read(span);
-                byteSequence.Advance(bytesRead);
-                if (limited)
-                {
-                    inputLength += bytesRead;
-                    limits.CheckInputLength(inputLength);
-                }
+                bytesRead = stream.Read(GetReadMemory(ref buffer, expectedLength, limits).Span);
+                buffer.Advance(bytesRead);
+                limits.CheckInputLength(buffer.WrittenCount);
             }
             while (bytesRead > 0);
 
-            return DeserializeFromSequenceAndRewindStreamIfPossible<T>(stream, options, byteSequence);
+            return DeserializeAndRewindStreamIfPossible<T>(stream, options, buffer.WrittenSpan);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -958,7 +940,7 @@ public static partial class TinyhandSerializer
         }
         finally
         {
-            byteSequence.Dispose();
+            buffer.Dispose();
         }
     }
 
@@ -985,46 +967,31 @@ public static partial class TinyhandSerializer
     /// <returns>The deserialized value.</returns>
     public static async ValueTask<T?> DeserializeAsync<T>(Stream stream, TinyhandSerializerOptions? options, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(stream);
         options ??= DefaultOptions;
         cancellationToken.ThrowIfCancellationRequested();
         var limits = options.Security.Limits;
-        var limited = !limits.IsUnrestricted;
-        if (limited && stream.CanSeek)
-        {
-            limits.CheckInputLength(stream.Length - stream.Position);
-        }
+        var expectedLength = GetRemainingLength(stream, limits);
 
         if (TryDeserializeFromMemoryStream(stream, options, out T? result))
         {
             return result;
         }
 
-        var byteSequence = new ByteSequence();
+        var buffer = default(ContiguousBuffer);
         try
         {
             int bytesRead;
-            long inputLength = 0;
             do
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var hint = limited ? (int)Math.Min(MaxHintSize, (long)limits.MaximumInputBytes - inputLength + 1) : stream.CanSeek ? (int)Math.Min(MaxHintSize, stream.Length - stream.Position) : 0;
-                var memory = byteSequence.GetMemory(hint);
-                if (limited)
-                {
-                    memory = memory.Slice(0, hint);
-                }
-
-                bytesRead = await stream.ReadAsync(memory, cancellationToken).ConfigureAwait(false);
-                byteSequence.Advance(bytesRead);
-                if (limited)
-                {
-                    inputLength += bytesRead;
-                    limits.CheckInputLength(inputLength);
-                }
+                bytesRead = await stream.ReadAsync(GetReadMemory(ref buffer, expectedLength, limits), cancellationToken).ConfigureAwait(false);
+                buffer.Advance(bytesRead);
+                limits.CheckInputLength(buffer.WrittenCount);
             }
             while (bytesRead > 0);
 
-            return DeserializeFromSequenceAndRewindStreamIfPossible<T>(stream, options, byteSequence);
+            return DeserializeAndRewindStreamIfPossible<T>(stream, options, buffer.WrittenSpan);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1036,104 +1003,98 @@ public static partial class TinyhandSerializer
         }
         finally
         {
-            byteSequence.Dispose();
+            buffer.Dispose();
         }
     }
 
-    internal static bool TryDecompress(ref TinyhandReader reader, IBufferWriter<byte> writer)
+    /// <summary>
+    /// Decompresses an LZ4 block array ([Ext(98:int,int...), bin,bin,bin...]) into one contiguous span of a buffer writer.
+    /// </summary>
+    /// <typeparam name="TWriter">The type of the buffer writer; a structure is not boxed.</typeparam>
+    /// <param name="reader">The reader, which advances only if the next value is an LZ4 block array.</param>
+    /// <param name="writer">The buffer writer that receives the decompressed data.</param>
+    /// <returns><see langword="true"/> if the data was decompressed; <see langword="false"/> if the next value is not compressed.</returns>
+    internal static bool TryDecompress<TWriter>(ref TinyhandReader reader, ref TWriter writer)
+        where TWriter : IBufferWriter<byte>
     {
-        if (reader.End)
+        if (reader.End || reader.NextMessagePackType != MessagePackType.Array)
         {
             return false;
         }
 
-        if (reader.NextMessagePackType != MessagePackType.Array)
-        {
-            return false;
-        }
-
-        var peekReader = reader.ForkForValidation();
+        TinyhandReader.DeserializationBudget validationBudget = default;
+        var peekReader = reader.ForkForValidation(ref validationBudget);
         var arrayLength = peekReader.ReadArrayHeader();
-        if (arrayLength != 0 && peekReader.NextMessagePackType == MessagePackType.Extension)
+        if (arrayLength == 0 || peekReader.NextMessagePackType != MessagePackType.Extension)
         {
-            ExtensionHeader header = peekReader.ReadExtensionFormatHeader();
-            if (header.TypeCode == Tinyhand.MessagePackExtensionCodes.Lz4BlockArray)
-            {
-                // Commit successful lookahead once, preserving the budget shared by reader copies.
-                reader = peekReader.CompleteValidation();
-
-                // Read from [Ext(98:int,int...), bin,bin,bin...]
-                var sequenceCount = arrayLength - 1;
-                if (sequenceCount > header.Length)
-                {
-                    throw new TinyhandException("Invalid LZ4 block length metadata.");
-                }
-
-                var lengthReader = reader.CreateSubReader(reader.ReadRaw(checked((int)header.Length)));
-                var uncompressedLengths = ArrayPool<int>.Shared.Rent(sequenceCount);
-                try
-                {
-                    for (int i = 0; i < sequenceCount; i++)
-                    {
-                        uncompressedLengths[i] = lengthReader.ReadInt32();
-                    }
-
-                    if (!lengthReader.End)
-                    {
-                        throw new TinyhandException("Invalid LZ4 block length metadata.");
-                    }
-
-                    // The blocks are validated and their lengths are summed first, so that the data is decoded into one contiguous span
-                    // (a buffer made of several segments would be copied once more to be read as a span).
-                    var blockReader = reader.ForkForValidation();
-                    long totalLength = 0;
-                    for (int i = 0; i < sequenceCount; i++)
-                    {
-                        var uncompressedLength = uncompressedLengths[i];
-                        if (!blockReader.TryReadBytes(out var span))
-                        {
-                            throw new TinyhandException("Invalid LZ4 block.");
-                        }
-
-                        // The length comes from the data, so it is validated before it is used to size a buffer;
-                        // an LZ4 block expands by at most 255x, and an empty block produces no output.
-                        if (uncompressedLength <= 0 || (long)uncompressedLength > (long)span.Length * 255)
-                        {
-                            throw new TinyhandException("Invalid LZ4 block length.");
-                        }
-
-                        totalLength += uncompressedLength;
-                    }
-
-                    if (totalLength > Array.MaxLength)
-                    {
-                        throw new TinyhandException("Invalid LZ4 block length.");
-                    }
-
-                    reader.ReserveDecompressedBytes(totalLength);
-                    if (totalLength > 0)
-                    {
-                        var destination = writer.GetSpan((int)totalLength);
-                        var written = 0;
-                        for (int i = 0; i < sequenceCount; i++)
-                        {
-                            reader.TryReadBytes(out var span); // Validated above.
-                            written += LZ4Codec.Decode(span, destination.Slice(written, uncompressedLengths[i])); // Decodes exactly the given length, or throws.
-                        }
-
-                        writer.Advance(written);
-                    }
-
-                    return true;
-                }
-                finally
-                {
-                    ArrayPool<int>.Shared.Return(uncompressedLengths);
-                }
-            }
+            return false;
         }
 
-        return false;
+        var header = peekReader.ReadExtensionFormatHeader();
+        if (header.TypeCode != MessagePackExtensionCodes.Lz4BlockArray)
+        {
+            return false;
+        }
+
+        // Commit successful lookahead once, preserving the budget shared by reader copies.
+        reader.CompleteValidation(peekReader.Consumed, in validationBudget);
+
+        var blockCount = arrayLength - 1;
+        if (blockCount > header.Length)
+        {
+            throw new TinyhandException("Invalid LZ4 block length metadata.");
+        }
+
+        // The blocks are validated and their lengths are summed first, so that the data is decoded into one contiguous span
+        // (a buffer made of several segments would be copied once more to be read as a span).
+        var lengths = reader.ReadRaw(checked((int)header.Length));
+        var lengthReader = reader.CreateSubReader(lengths);
+        var blockReader = reader.ForkForValidation(ref validationBudget);
+        long totalLength = 0;
+        for (var i = 0; i < blockCount; i++)
+        {
+            var uncompressedLength = lengthReader.ReadInt32();
+            if (!blockReader.TryReadBytes(out var block))
+            {
+                throw new TinyhandException("Invalid LZ4 block.");
+            }
+
+            // The length comes from the data, so it is validated before it is used to size a buffer;
+            // an LZ4 block expands by at most 255x, and an empty block produces no output.
+            if (uncompressedLength <= 0 || uncompressedLength > (long)block.Length * 255)
+            {
+                throw new TinyhandException("Invalid LZ4 block length.");
+            }
+
+            totalLength += uncompressedLength;
+        }
+
+        if (!lengthReader.End)
+        {
+            throw new TinyhandException("Invalid LZ4 block length metadata.");
+        }
+
+        if (totalLength > Array.MaxLength)
+        {
+            throw new TinyhandException("Invalid LZ4 block length.");
+        }
+
+        reader.ReserveDecompressedBytes(totalLength);
+        if (totalLength > 0)
+        {
+            var destination = writer.GetSpan((int)totalLength);
+            var written = 0;
+            lengthReader = reader.CreateSubReader(lengths);
+            for (var i = 0; i < blockCount; i++)
+            {
+                reader.TryReadBytes(out var block); // Validated above.
+                written += LZ4Codec.Decode(block, destination.Slice(written, lengthReader.ReadInt32())); // Decodes exactly the given length, or throws.
+            }
+
+            writer.Advance(written);
+        }
+
+        return true;
     }
 
     internal static void ToLZ4BinaryCore(scoped in ReadOnlySequence<byte> msgpackUncompressedData, ref TinyhandWriter writer)
@@ -1179,24 +1140,68 @@ public static partial class TinyhandSerializer
         return false;
     }
 
-    private static T? DeserializeFromSequenceAndRewindStreamIfPossible<T>(Stream streamToRewind, TinyhandSerializerOptions? options, ByteSequence sequence)
+    private static T? DeserializeAndRewindStreamIfPossible<T>(Stream streamToRewind, TinyhandSerializerOptions options, ReadOnlySpan<byte> data)
     {
-        if (streamToRewind is null)
-        {
-            throw new ArgumentNullException(nameof(streamToRewind));
-        }
-
-        var reader = new TinyhandReader(sequence.ToReadOnlySpan());
-        var result = Deserialize<T>(ref reader, options);
-
-        if (streamToRewind.CanSeek && !reader.End)
+        var result = Deserialize<T>(data, out int bytesRead, options);
+        if (bytesRead < data.Length && streamToRewind.CanSeek)
         {
             // Reverse the stream as many bytes as we left unread.
-            int bytesNotRead = reader.Remaining;
-            streamToRewind.Seek(-bytesNotRead, SeekOrigin.Current);
+            streamToRewind.Seek(bytesRead - data.Length, SeekOrigin.Current);
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Deserializes a value that may be compressed. Data which is not an LZ4 block array is read as it is.
+    /// </summary>
+    private static T? DeserializeLz4<T>(ref TinyhandReader reader, TinyhandSerializerOptions options)
+    {
+        var decompressed = default(ContiguousBuffer);
+        try
+        {
+            if (!TryDecompress(ref reader, ref decompressed))
+            {
+                return options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
+            }
+
+            var r = reader.CreateSubReader(decompressed.WrittenSpan);
+            return options.Security.RequireCompleteInput
+                ? DeserializeSingleValue<T>(ref r, options)
+                : options.Resolver.GetFormatter<T>().Deserialize(ref r, options);
+        }
+        finally
+        {
+            decompressed.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Gets the length of the rest of a seekable stream after checking its limit, or zero if the length is unknown.
+    /// </summary>
+    private static int GetRemainingLength(Stream stream, TinyhandDeserializationLimits limits)
+    {
+        if (!stream.CanSeek)
+        {
+            return 0;
+        }
+
+        var length = stream.Length - stream.Position;
+        limits.CheckInputLength(length);
+        return (int)length;
+    }
+
+    /// <summary>
+    /// Gets the destination of the next stream read.<br/>
+    /// A stream of known length is read at once with one additional byte, so that its end is detected without another buffer.<br/>
+    /// Nothing is requested beyond the first byte that exceeds the input limit.
+    /// </summary>
+    private static Memory<byte> GetReadMemory(ref ContiguousBuffer buffer, int expectedLength, TinyhandDeserializationLimits limits)
+    {
+        var remaining = (long)expectedLength - buffer.WrittenCount;
+        var memory = buffer.GetMemory(remaining > 0 ? (int)Math.Min(remaining + 1, Array.MaxLength) : 0);
+        var maximum = (long)limits.MaximumInputBytes - buffer.WrittenCount + 1;
+        return memory.Length > maximum ? memory.Slice(0, (int)maximum) : memory;
     }
 
     private static int GetUInt32WriteSize(uint value)
