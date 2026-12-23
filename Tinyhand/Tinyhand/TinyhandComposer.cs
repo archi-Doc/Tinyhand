@@ -2,8 +2,6 @@
 
 using System;
 using System.Buffers;
-using Arc;
-using Arc.Collections;
 using Arc.IO;
 using Tinyhand.Tree;
 
@@ -32,7 +30,19 @@ public static class TinyhandComposer
 
     public static string ComposeToString(Element element, TinyhandComposeOption option = TinyhandComposeOption.Standard)
     {
-        return TinyhandHelper.GetTextFromUtf8(Compose(element, option));
+        initialBuffer ??= new byte[InitialBufferLength];
+
+        var writer = new TinyhandRawWriter(initialBuffer);
+        try
+        {
+            Compose(ref writer, element, option);
+            writer.FlushAndGetReadOnlySpan(out var utf8, out _);
+            return TinyhandHelper.GetTextFromUtf8(utf8);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
     }
 
     public static byte[] Compose(Element element, TinyhandComposeOption option = TinyhandComposeOption.Standard)
@@ -163,12 +173,7 @@ public static class TinyhandComposer
                         {
                             writer.WriteUInt8(TinyhandConstants.Space);
                         }
-                        this.ComposeIndent(ref writer);
-                        writer.WriteRaw(((Comment)element).Utf8);
-                        if (element.contextualChain?.Type != ElementType.LineFeed)
-                        {
-                            writer.WriteUInt8(TinyhandConstants.Space);
-                        }
+                        this.ComposeComment(ref writer, (Comment)element);
                     }
                     break;
             }
@@ -221,8 +226,38 @@ public static class TinyhandComposer
             }
         }
 
+        private void ComposeComment(ref TinyhandRawWriter writer, Comment element)
+        {// A separate method, because it would enlarge the stack frame of the recursive Compose method.
+            var inLine = !this.atLineStart;
+            this.ComposeIndent(ref writer);
+            ReadOnlySpan<byte> comment = element.Utf8;
+            writer.WriteRaw(comment);
+            var isBlock = comment.StartsWith("/*"u8);
+            if (isBlock && !comment.Slice(2).EndsWith("*/"u8))
+            {// Closed by the end of the text.
+                writer.WriteRaw("*/"u8);
+            }
+
+            if (element.contextualChain?.Type == ElementType.LineFeed)
+            {
+                return;
+            }
+
+            if (inLine && isBlock && TinyhandTextScanner.IndexOfLineBreak(comment, out _) < 0)
+            {
+                writer.WriteUInt8(TinyhandConstants.Space);
+            }
+            else
+            {// A single line comment would swallow whatever is written after it, and a block comment would count as the indentation of the line.
+                writer.WriteLineFeed();
+                this.atLineStart = true;
+                this.requireIndentation = true;
+            }
+        }
+
         private void ComposeModifier(ref TinyhandRawWriter writer, Modifier element)
         {
+            this.ComposeIndent(ref writer);
             writer.WriteUInt8(TinyhandConstants.ModifierPrefix);
             writer.WriteRaw(element.Utf8);
         }
@@ -243,22 +278,13 @@ public static class TinyhandComposer
 
                 case ValueElementType.Binary:
                     var binary = (BinaryValue)element;
-                    writer.WriteUInt8((byte)'b');
-                    writer.WriteUInt8(TinyhandConstants.Quote);
-
                     var encodedLength = Arc.Crypto.FastBase64Url.GetEncodedLength(binary.ValueBinary.Length);
-                    var spanowner = new SpanOwner<byte>(stackalloc byte[BaseHelper.StackallocThreshold], encodedLength);
-                    try
-                    {
-                        Arc.Crypto.FastBase64Url.Encode(binary.ValueBinary, spanowner.Span);
-                        writer.WriteRaw(spanowner.Span);
-                    }
-                    finally
-                    {
-                        spanowner.Dispose();
-                    }
-
-                    writer.WriteUInt8(TinyhandConstants.Quote);
+                    var span = writer.GetSpan(encodedLength + 3);
+                    span[0] = (byte)'b';
+                    span[1] = TinyhandConstants.Quote;
+                    Arc.Crypto.FastBase64Url.Encode(binary.ValueBinary, span.Slice(2, encodedLength));
+                    span[encodedLength + 2] = TinyhandConstants.Quote;
+                    writer.Advance(encodedLength + 3);
                     break;
 
                 case ValueElementType.String:
@@ -317,8 +343,14 @@ public static class TinyhandComposer
             {
                 this.Compose(ref writer, element.LeftElement);
             }
+            else
+            {
+                this.ComposeIndent(ref writer);
+                writer.WriteRaw(TinyhandConstants.NullSpan);
+            }
 
             // writer.WriteRaw(TinyhandConstants.AssignmentSpan);
+            this.ComposeIndent(ref writer);
             writer.WriteUInt8(TinyhandConstants.EqualsSign);
 
             // this.requireDelimiter = true;
@@ -328,6 +360,11 @@ public static class TinyhandComposer
             {
                 // this.requireDelimiter = true;
                 this.Compose(ref writer, element.RightElement);
+            }
+            else
+            {
+                this.ComposeIndent(ref writer);
+                writer.WriteRaw(TinyhandConstants.NullSpan);
             }
         }
 
@@ -352,6 +389,14 @@ public static class TinyhandComposer
                 newLine = false;
                 brace = element.ElementList.Count > 0;
             }
+            else if (element.ElementList.Count == 0)
+            {// {}
+                newLine = false;
+            }
+            else if (element.Parent is not Assignment assignment || assignment.LeftElement == element)
+            {// Indentation alone cannot separate a group from the next element of an array, or from the equals sign.
+                brace = true;
+            }
 
             if (element.ElementList.Count == 0)
             {
@@ -364,6 +409,7 @@ public static class TinyhandComposer
 
             if (brace)
             {
+                this.ComposeIndent(ref writer);
                 writer.WriteUInt8(TinyhandConstants.OpenBrace);
             }
 
@@ -391,7 +437,10 @@ public static class TinyhandComposer
                     this.option == TinyhandComposeOption.Simple ||
                     this.option == TinyhandComposeOption.Strict)
                 {
-                    writer.WriteUInt16(0x2C20); // ", "
+                    if (!this.requireIndentation)
+                    {// A separator at the beginning of a line would count as indentation.
+                        writer.WriteUInt16(0x2C20); // ", "
+                    }
                 }
                 else
                 {
@@ -406,6 +455,7 @@ public static class TinyhandComposer
 
             if (brace)
             {
+                this.ComposeIndent(ref writer);
                 writer.WriteUInt8(TinyhandConstants.CloseBrace);
             }
         }
@@ -413,7 +463,7 @@ public static class TinyhandComposer
         private void ComposeContextualGroup(ref TinyhandRawWriter writer, Group element)
         {
             // Original line feeds are optional; explicit braces preserve nesting in either case.
-            var brace = element.Parent != null || element.ElementList.Count == 0;
+            var brace = element.Parent != null;
             if (brace)
             {
                 this.ComposeIndent(ref writer);
@@ -421,7 +471,7 @@ public static class TinyhandComposer
                 this.indent++;
             }
 
-            this.ComposeContextualInformation(ref writer, element.forwardContextual.contextualChain);
+            this.ComposeContextualInformation(ref writer, element.forwardContextual?.contextualChain);
             for (var i = 0; i < element.ElementList.Count; i++)
             {
                 this.Compose(ref writer, element.ElementList[i]);

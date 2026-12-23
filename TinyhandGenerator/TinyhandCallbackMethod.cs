@@ -124,7 +124,7 @@ public class TinyhandCallbackMethod
     {
         if (this.Kind != CallbackKind.None)
         {
-            ssb.AppendLine($"{ssb.FullObject}.{this.Method.SimpleName}();");
+            ssb.AppendLine($"{ssb.FullObject}.{this.Method.MemberIdentifier}();");
         }
 
         /*if (this.Kind == CallbackKind.OnSerializing)

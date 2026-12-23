@@ -97,8 +97,9 @@ public class IoBoundaryTest
                     }
                 }
                 else if (code is >= MessagePackCode.UInt8 and <= MessagePackCode.Int64 ||
-                    (code == MessagePackCode.FixExt16 && target >= 8))
-                {
+                    (code == MessagePackCode.FixExt16 && target >= 8) ||
+                    (code is (> MessagePackCode.MinFixStr and <= MessagePackCode.MaxFixStr) or (>= MessagePackCode.Str8 and <= MessagePackCode.Str32) && target >= 8))
+                {// The 128-bit readers also accept a decimal string.
                     Assert.Throws<EndOfStreamException>(() => Decode(bytes, target));
                 }
                 else

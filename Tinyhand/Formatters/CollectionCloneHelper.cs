@@ -9,6 +9,17 @@ namespace Tinyhand.Formatters;
 
 internal static class CollectionCloneHelper
 {
+    /// <summary>
+    /// Gets a value indicating whether a copy of the value is the same as the result of <see cref="ITinyhandFormatter{T}.Clone"/>, so that the elements of a collection can be copied at once.
+    /// </summary>
+    /// <typeparam name="T">The type of the elements.</typeparam>
+    /// <param name="formatter">The formatter of the elements.</param>
+    /// <returns><see langword="true"/> if the elements can be copied without calling the formatter.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanCopy<T>(ITinyhandFormatter<T> formatter)
+        => (!RuntimeHelpers.IsReferenceOrContainsReferences<T>() || typeof(T) == typeof(string)) &&
+            ReferenceEquals(formatter, BuiltinResolver.Instance.TryGetFormatter<T>());
+
     internal static T[] Clone<T>(ReadOnlySpan<T> source, TinyhandSerializerOptions options)
     {
         if (source.IsEmpty)
@@ -42,8 +53,7 @@ internal static class CollectionCloneHelper
 
     private static void CloneTo<T>(ReadOnlySpan<T> source, Span<T> destination, ITinyhandFormatter<T> formatter, TinyhandSerializerOptions options)
     {
-        if ((!RuntimeHelpers.IsReferenceOrContainsReferences<T>() || typeof(T) == typeof(string)) &&
-            ReferenceEquals(formatter, BuiltinResolver.Instance.TryGetFormatter<T>()))
+        if (CanCopy(formatter))
         {
             source.CopyTo(destination);
             return;

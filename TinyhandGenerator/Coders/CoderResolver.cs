@@ -35,6 +35,11 @@ public sealed class CoderResolver : ICoderResolver
             return false;
         }
 
+        if (withNullable.Object.Kind == VisceralObjectKind.TypeParameter)
+        {// The formatter of the type argument is resolved at runtime.
+            return true;
+        }
+
         this.objectToCoder.TryGetValue(withNullable, out var coder);
         if (coder != null)
         {

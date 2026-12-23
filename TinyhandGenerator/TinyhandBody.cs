@@ -417,9 +417,15 @@ public class TinyhandBody : VisceralBody<TinyhandObject>
         ssb.AppendLine("#pragma warning disable CS0108", false); // Hides inherited member
         ssb.AppendLine("#pragma warning disable CS0162", false); // Unreachable code detected
         ssb.AppendLine("#pragma warning disable CS0168", false);
+        ssb.AppendLine("#pragma warning disable CS0693", false); // Type parameter with the same name as that of the outer type
         ssb.AppendLine("#pragma warning disable CS1591", false);
+        ssb.AppendLine("#pragma warning disable CS8600", false); // Nullability of values
+        ssb.AppendLine("#pragma warning disable CS8601", false);
+        ssb.AppendLine("#pragma warning disable CS8604", false);
         ssb.AppendLine("#pragma warning disable CS8618", false);
         ssb.AppendLine("#pragma warning disable CS8619", false);
+        ssb.AppendLine("#pragma warning disable CS8620", false);
+        ssb.AppendLine("#pragma warning disable CS8625", false);
         ssb.AppendLine("#pragma warning disable CS8714", false); // Ignore Generic type constraints
         ssb.AppendLine();
     }

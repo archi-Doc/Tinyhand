@@ -362,8 +362,9 @@ public class WithNullable<T>
         }
 
         var target = (WithNullable<T>)obj;
-        if (this.FullNameWithNullable != target.FullNameWithNullable)
-        {
+        if (this.FullNameWithNullable != target.FullNameWithNullable ||
+            this.FullName != target.FullName)
+        {// T? is either T or Nullable<T>, which depends on the constraint of the type parameter.
             return false;
         }
 

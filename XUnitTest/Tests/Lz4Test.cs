@@ -139,7 +139,7 @@ public class Lz4Test
         var sequence = new Arc.IO.ByteSequence();
         try
         {
-            TinyhandSerializer.TryDecompress(ref reader, sequence).IsTrue();
+            TinyhandSerializer.TryDecompress(ref reader, ref sequence).IsTrue();
             return sequence.ToReadOnlySpan().Length;
         }
         finally

@@ -40,7 +40,7 @@ Tinyhand is a data format and C# serializer based on [MessagePack for C#](https:
 
 ## Requirements and installation
 
-Use .NET 10 or later and C# 14 or later. Visual Studio users need Visual Studio 2026 or later for the incremental source generator. The repository also builds with the .NET CLI.
+Use .NET 11 or later and C# 14 or later. The incremental source generator needs the compiler of the .NET 11 SDK; Visual Studio users need Visual Studio 2026 version 18.12 or later. The repository also builds with the .NET CLI.
 
 ```sh
 dotnet add package Tinyhand
@@ -137,7 +137,7 @@ Generated types and their containing types must be `partial` where the generator
 
 `Key.PropertyName` generates a property over a field. `Key.PropertyAccessibility` selects a public setter, protected setter, or getter-only wrapper. Tinyhand also implements keyed partial properties.
 
-`[MaxLength]` truncates strings, arrays, and lists during deserialization and in generated setters. Its second argument limits supported child strings or arrays; a negative limit leaves that dimension unrestricted. Direct writes to backing fields or ordinary setters do not apply this check.
+`[MaxLength]` truncates strings, arrays, and lists during deserialization and in generated setters. Its second argument limits supported child strings or arrays; a negative limit leaves that dimension unrestricted. A generated setter copies an array or a list before shortening its elements, so the assigned collection is not modified. Direct writes to backing fields or ordinary setters do not apply this check.
 
 ```csharp
 [TinyhandObject]
@@ -392,13 +392,13 @@ The standard resolver supports these families when the required closed generic t
 | Collections | Lists, linked lists, queues, stacks, sets, sorted collections, dictionaries, read-only wrappers, observable collections, concurrent collections, and supported generic interfaces |
 | Collection interfaces | `IEnumerable<T>`, `ICollection<T>`, `IList<T>`, `IReadOnlyCollection<T>`, `IReadOnlyList<T>`, `ISet<T>`, `IDictionary<TKey, TValue>`, `IReadOnlyDictionary<TKey, TValue>`, `ILookup<TKey, TElement>`, `IGrouping<TKey, TElement>` |
 | Immutable collections | Immutable arrays, lists, dictionaries, sets, queues, stacks, and their supported interfaces |
-| Additional types | `Lazy<T>`, `Utf8String`, `KeyValueList<TKey, TValue>`, `Arc.Crypto.Struct128` / `Struct256`, pooled byte memory, and supported Arc.Collections types |
+| Additional types | `Lazy<T>`, `Utf8String`, `KeyValueList<TKey, TValue>`, `Arc.Struct128` / `Arc.Struct256`, and supported Arc.Collections types |
 
 Arc.Collections support includes ordered and unordered maps, sets, and lists, ordered multimaps and multisets, unordered linked lists, and `Utf16Hashtable<T>`.
 
 Custom `ICollection<T>` and `IDictionary<TKey, TValue>` implementations can use generated factories. A dictionary's public `(int capacity, IEqualityComparer<TKey> comparer)` constructor is preferred; otherwise, a public parameterless constructor is used. Collection factories require a public parameterless constructor.
 
-With standard options, `object` uses primitive encoding for supported scalar values, enums, and `System.Collections.ICollection` / `System.Collections.IDictionary` instances containing supported values. It does not automatically dispatch to an arbitrary runtime model's formatter. Use the concrete model type or a declared union. When reading primitive objects, integer types are determined by the encoded bytes.
+With standard options, `object` uses primitive encoding for supported scalar values, enums, and `System.Collections.ICollection` / `System.Collections.IDictionary` instances containing supported values. It does not automatically dispatch to an arbitrary runtime model's formatter. Use the concrete model type or a declared union. Members of generated types can be declared as `object[]` or `List<object>`, but not as `object` itself. When reading primitive objects, integer types are determined by the encoded bytes.
 
 Non-generic collection types such as `IEnumerable`, `IList`, `IDictionary`, `ArrayList`, and `Hashtable` are not supported as declared serialization types. Use generic collections. `System.Type` and `ExpandoObject` do not have built-in formatters.
 
@@ -519,7 +519,7 @@ The `SerializeObject`, `DeserializeObject`, `ReconstructObject`, and `CloneObjec
 
 ## NativeAOT and type registration
 
-Enable `<PublishAot>true</PublishAot>` in a .NET 10 application and publish for its runtime identifier. Generated module initializers register models, enums, and supported closed collection types automatically.
+Enable `<PublishAot>true</PublishAot>` in a .NET 11 application and publish for its runtime identifier. Generated module initializers register models, enums, and supported closed collection types automatically.
 
 Use assembly-level registration for closed types that cannot be discovered from the caller's source, such as types used only inside another assembly's generic helpers:
 
@@ -545,7 +545,9 @@ See [NativeAOT setup and migration notes](doc/NativeAOT.md) for diagnostics, pub
 
 ## Structural objects and journaling
 
-`[TinyhandObject(Structural = true)]` generates `IStructuralObject` support for parent-child links and journal operations. Generated setters can record changes through an attached `IStructuralRoot`; direct backing-field writes bypass those setters.
+`[TinyhandObject(Structural = true)]` generates `IStructuralObject` support for parent-child links and journal operations. Generated setters can record changes through an attached `IStructuralRoot`; direct backing-field writes bypass those setters. A structural child must be a member with an integer key: a child under a string key is serialized, but it is not linked to its parent, so its changes are not recorded.
+
+When a generated setter replaces a structural child, the previous child is unlinked from the parent. Replaying a record sets the backing storage without recording it again, and creates a new child instead of modifying the existing one.
 
 The host supplies journal storage and save scheduling through `IStructuralRoot`. `ITinyhandCustomJournal` handles custom records, `JournalHelper.ReplayJournal` replays records, and `JournalTester` provides an in-memory root for tests. See [journal examples](XUnitTest/Tests/JournalTest.cs).
 

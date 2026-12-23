@@ -220,6 +220,10 @@ public class Utf8ToBinaryTest
             if (withReader)
             {
                 TinyhandTreeConverter.FromUtf8ToBinaryWithReader(utf8, omit, ref buffer, null);
+                if (buffer.IsIrregular)
+                {// Both implementations leave these texts to the syntax tree.
+                    TinyhandTreeConverter.FromUtf8ToBinaryWithTree(utf8, omit, ref buffer);
+                }
             }
             else
             {

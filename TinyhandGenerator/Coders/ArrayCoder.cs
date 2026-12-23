@@ -21,13 +21,13 @@ public sealed class ArrayResolver : ICoderResolver
             {
                 return null;
             }
-            else if (element.Object.Kind == VisceralObjectKind.TypeParameter)
-            {
-                return new GenericArrayCoder(element, withNullable.Nullable);
+            else if (element.Object.DependsOnTypeParameter)
+            {// The methods for arrays are not generic.
+                return new GenericArrayCoder(withNullable.Object.FullName, withNullable.Nullable);
             }
 
             var elementCoder = withNullable.Object.Body.CoderResolver.TryGetCoder(element);
-            return new ArrayCoder(element, elementCoder, withNullable.Nullable);
+            return new ArrayCoder(withNullable.FullNameWithNullable.TrimEnd('?'), element, elementCoder, withNullable.Nullable);
         }
 
         return null;
@@ -36,8 +36,9 @@ public sealed class ArrayResolver : ICoderResolver
 
 public class ArrayCoder : ITinyhandCoder
 {
-    public ArrayCoder(WithNullable<TinyhandObject> element, ITinyhandCoder? elementCoder, NullableAnnotation nullableAnnotation)
+    public ArrayCoder(string arrayName, WithNullable<TinyhandObject> element, ITinyhandCoder? elementCoder, NullableAnnotation nullableAnnotation)
     {
+        this.arrayName = arrayName;
         this.element = element;
         this.elementCoder = elementCoder;
         this.nullableAnnotation = nullableAnnotation;
@@ -119,7 +120,20 @@ public class ArrayCoder : ITinyhandCoder
 
     public void CodeClone(ScopingStringBuilder ssb, GenerationContext info, string sourceObject)
     {
-        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.element.FullNameWithNullable}[]>().Clone({sourceObject}, options)!;");
+        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.arrayName}>().Clone({sourceObject}, options)!;");
+    }
+
+    // int -> new int[len], int[]?[] -> new int[len][][], int[,] -> new int[len][,], List<int[]> -> new List<int[]>[len]
+    private static string ArrayCreation(WithNullable<TinyhandObject> element)
+    {
+        var ranks = string.Empty;
+        while (element.Object.Array_Rank > 0 && element.Array_ElementWithNullable is { } next)
+        {
+            ranks += $"[{new string(',', element.Object.Array_Rank - 1)}]";
+            element = next;
+        }
+
+        return $"new {element.FullNameWithNullable}[len]{ranks}";
     }
 
     private void GenerateMethod(GenerationContext info)
@@ -143,7 +157,7 @@ public class ArrayCoder : ITinyhandCoder
 
     private void GenerateSerializer(ScopingStringBuilder ssb, GenerationContext info)
     {
-        using (var m = ssb.ScopeBrace($"internal static void SerializeArray_{this.block!.SerialNumber:0000}(ref TinyhandWriter writer, {this.element.FullNameWithNullable}[]? value, TinyhandSerializerOptions options)"))
+        using (var m = ssb.ScopeBrace($"internal static void SerializeArray_{this.block!.SerialNumber:0000}(ref TinyhandWriter writer, {this.arrayName}? value, TinyhandSerializerOptions options)"))
         using (var v = ssb.ScopeObject("value"))
         {
             ssb.AppendLine($"if ({ssb.FullObject} == null) writer.WriteNil();");
@@ -183,7 +197,7 @@ public class ArrayCoder : ITinyhandCoder
 
     private void GenerateDeserializer(ScopingStringBuilder ssb, GenerationContext info)
     {
-        using (var m = ssb.ScopeBrace($"internal static {this.element.FullNameWithNullable}[]? DeserializeArray_{this.block!.SerialNumber:0000}(ref TinyhandReader reader, TinyhandSerializerOptions options)"))
+        using (var m = ssb.ScopeBrace($"internal static {this.arrayName}? DeserializeArray_{this.block!.SerialNumber:0000}(ref TinyhandReader reader, TinyhandSerializerOptions options)"))
         {
             ssb.AppendLine("reader.ApplySecurity(options.Security);");
             if (this.elementCoder == null)
@@ -196,15 +210,7 @@ public class ArrayCoder : ITinyhandCoder
             using (var scopeSecurityTry = ssb.ScopeBrace("try"))
             {
                 ssb.AppendLine($"reader.ReserveCollectionStorage<{this.element.FullNameWithNullable}>(len);");
-                var idx = this.element.FullName.IndexOf('[');
-                if (idx < 0)
-                { // int
-                    ssb.AppendLine($"var array = len == 0 ? global::System.Array.Empty<{this.element.FullNameWithNullable}>() : new {this.element.FullNameWithNullable}[len];");
-                }
-                else
-                { // int[][]
-                    ssb.AppendLine($"var array = len == 0 ? global::System.Array.Empty<{this.element.FullNameWithNullable}>() : new {this.element.FullNameWithNullable.Substring(0, idx)}[len]{this.element.FullNameWithNullable.Substring(idx)};");
-                }
+                ssb.AppendLine($"var array = len == 0 ? global::System.Array.Empty<{this.element.FullNameWithNullable}>() : {ArrayCreation(this.element)};");
 
                 using (var c2 = ssb.ScopeBrace("for (int i = 0; i < array.Length; i++)"))
                 {
@@ -256,6 +262,7 @@ public class ArrayCoder : ITinyhandCoder
     }
 
     private GeneratorBlock? block;
+    private string arrayName;
     private WithNullable<TinyhandObject> element;
     private ITinyhandCoder? elementCoder;
     private NullableAnnotation nullableAnnotation;
@@ -263,9 +270,9 @@ public class ArrayCoder : ITinyhandCoder
 
 public class GenericArrayCoder : ITinyhandCoder
 {
-    public GenericArrayCoder(WithNullable<TinyhandObject> element, NullableAnnotation nullableAnnotation)
+    public GenericArrayCoder(string arrayName, NullableAnnotation nullableAnnotation)
     {
-        this.element = element;
+        this.arrayName = arrayName;
         this.nullableAnnotation = nullableAnnotation;
     }
 
@@ -275,11 +282,11 @@ public class GenericArrayCoder : ITinyhandCoder
     {
         if (this.nullableAnnotation != NullableAnnotation.NotAnnotated)
         {// Nullable
-            ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.element.FullName}[]>().Deserialize(ref reader, options);");
+            ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.arrayName}>().Deserialize(ref reader, options);");
         }
         else
         {// Non-nullable
-            ssb.AppendLine($"{ssb.FullObject} = options.DeserializeAndReconstruct<{this.element.FullName}[]>(ref reader);");
+            ssb.AppendLine($"{ssb.FullObject} = options.DeserializeAndReconstruct<{this.arrayName}>(ref reader);");
         }
     }
 
@@ -290,14 +297,14 @@ public class GenericArrayCoder : ITinyhandCoder
 
     public void CodeSerialize(ScopingStringBuilder ssb, GenerationContext info)
     {
-        ssb.AppendLine($"options.Resolver.GetFormatter<{this.element.FullName}[]>().Serialize(ref writer, {ssb.FullObject}, options);");
+        ssb.AppendLine($"options.Resolver.GetFormatter<{this.arrayName}>().Serialize(ref writer, {ssb.FullObject}, options);");
     }
 
     public void CodeClone(ScopingStringBuilder ssb, GenerationContext info, string sourceObject)
     {
-        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.element.FullName}[]>().Clone({sourceObject}, options)!;");
+        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.arrayName}>().Clone({sourceObject}, options)!;");
     }
 
-    private WithNullable<TinyhandObject> element;
+    private string arrayName;
     private NullableAnnotation nullableAnnotation;
 }

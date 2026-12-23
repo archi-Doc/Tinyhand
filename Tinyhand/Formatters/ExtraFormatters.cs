@@ -9,7 +9,7 @@ using Tinyhand.IO;
 namespace Tinyhand.Formatters;
 
 /// <summary>
-/// Serializes and clones 128-bit values from Arc.Crypto.
+/// Serializes and clones 128-bit values (<see cref="Struct128"/>).
 /// </summary>
 public sealed class Struct128Formatter : ITinyhandFormatter<Struct128>
 {
@@ -47,7 +47,7 @@ public sealed class Struct128Formatter : ITinyhandFormatter<Struct128>
 }
 
 /// <summary>
-/// Serializes and clones 256-bit values from Arc.Crypto.
+/// Serializes and clones 256-bit values (<see cref="Struct256"/>).
 /// </summary>
 public sealed class Struct256Formatter : ITinyhandFormatter<Struct256>
 {
@@ -84,7 +84,8 @@ public sealed class Struct256Formatter : ITinyhandFormatter<Struct256>
         => value;
 }
 
-/// <summary>
+// The following formatters are only used by commented-out code.
+/*/// <summary>
 /// BytePool.RentedMemory formatter.
 /// </summary>
 internal sealed class RentMemoryFormatter : ITinyhandFormatter<BytePool.RentedMemory>
@@ -152,6 +153,33 @@ internal sealed class RentReadOnlyMemoryFormatter : ITinyhandFormatter<BytePool.
         value.Span.CopyTo(rentMemory.Span);
         return rentMemory.ReadOnly;
     }
+}*/
+
+/// <summary>
+/// Serializes <see cref="Utf8String"/> in the same representation as the generated code.
+/// </summary>
+internal sealed class Utf8StringFormatter : ITinyhandFormatter<Utf8String>
+{
+    public static readonly Utf8StringFormatter Instance = new();
+
+    private Utf8StringFormatter()
+    {
+    }
+
+    public void Serialize(ref TinyhandWriter writer, Utf8String value, TinyhandSerializerOptions options)
+        => writer.WriteString(value.Span);
+
+    public void Deserialize(ref TinyhandReader reader, ref Utf8String value, TinyhandSerializerOptions options)
+    {
+        reader.ApplySecurity(options.Security);
+        value = new(reader.ReadBytesToArray());
+    }
+
+    public Utf8String Reconstruct(TinyhandSerializerOptions options)
+        => new();
+
+    public Utf8String Clone(Utf8String value, TinyhandSerializerOptions options)
+        => new(value.Span);
 }
 
 /// <summary>
@@ -199,7 +227,14 @@ internal sealed class IPAddressFormatter : ITinyhandFormatter<IPAddress>
         return IPAddress.None;
     }
 
-    public IPAddress? Clone(IPAddress? value, TinyhandSerializerOptions options) => value == null ? null : new IPAddress(value.GetAddressBytes());
+    public IPAddress? Clone(IPAddress? value, TinyhandSerializerOptions options) => value == null ? null : CloneAddress(value);
+
+    internal static IPAddress CloneAddress(IPAddress value)
+    {
+        Span<byte> address = stackalloc byte[16];
+        value.TryWriteBytes(address, out var written);
+        return written == 16 ? new IPAddress(address, value.ScopeId) : new IPAddress(address.Slice(0, written));
+    }
 }
 
 /// <summary>
@@ -254,7 +289,7 @@ internal sealed class IPEndPointFormatter : ITinyhandFormatter<IPEndPoint>
         return new IPEndPoint(IPAddress.None, 0);
     }
 
-    public IPEndPoint? Clone(IPEndPoint? value, TinyhandSerializerOptions options) => value == null ? null : new IPEndPoint(new IPAddress(value.Address.GetAddressBytes()), value.Port);
+    public IPEndPoint? Clone(IPEndPoint? value, TinyhandSerializerOptions options) => value == null ? null : new IPEndPoint(IPAddressFormatter.CloneAddress(value.Address), value.Port);
 }
 
 /*public sealed class NativeDateTimeArrayFormatter : ITinyhandFormatter<DateTime[]>

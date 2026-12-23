@@ -67,6 +67,8 @@ IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #pragma warning disable SA1312 // Variable names should begin with lower-case letter
 
+using System.Runtime.CompilerServices;
+
 namespace MessagePack.LZ4;
 
 internal partial class LZ4Codec
@@ -828,6 +830,12 @@ _output_error:
     /// <param name="len">The length (in bytes).</param>
     private static unsafe void BlockCopy64(byte* src, byte* dst, int len)
     {
+        if (len >= 64)
+        {// A long run of literals
+            Unsafe.CopyBlockUnaligned(dst, src, (uint)len);
+            return;
+        }
+
         while (len >= 8)
         {
             *(ulong*)dst = *(ulong*)src;

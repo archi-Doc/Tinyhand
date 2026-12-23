@@ -5,23 +5,23 @@
 <#@ import namespace="System.Collections.Generic" #>
 <#@ output extension=".cs" #>
 <#
-var allTypes = new (string Simple, string Name)[]
+var allTypes = new (string Simple, string Name, int Size)[] // Size: The maximum number of bytes for a value.
 {
-    ("byte", "UInt8"),
-    ("sbyte", "Int8"),
-    ("ushort", "UInt16"),
-    ("short", "Int16"),
-    ("uint", "UInt32"),
-    ("int", "Int32"),
-    ("ulong", "UInt64"),
-    ("long", "Int64"),
-    ("float", "Single"),
-    ("double", "Double"),
-    ("bool", "Boolean"),
-    ("char", "Char"),
-    ("DateTime", "DateTime"),
-    ("Int128", "Int128"),
-    ("UInt128", "UInt128"),
+    ("byte", "UInt8", 2),
+    ("sbyte", "Int8", 2),
+    ("ushort", "UInt16", 3),
+    ("short", "Int16", 3),
+    ("uint", "UInt32", 5),
+    ("int", "Int32", 5),
+    ("ulong", "UInt64", 9),
+    ("long", "Int64", 9),
+    ("float", "Single", 5),
+    ("double", "Double", 9),
+    ("bool", "Boolean", 1),
+    ("char", "Char", 3),
+    ("DateTime", "DateTime", 10),
+    ("Int128", "Int128", 18),
+    ("UInt128", "UInt128", 18),
 };
 #>
 // Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
@@ -54,12 +54,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = value.AsSpan();
-            writer.WriteArrayHeader(span.Length);
-            for (var i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            Write<#= t.Name #>Span(ref writer, value);
         }
     }
 
@@ -94,12 +89,7 @@ public static partial class Builtin
         }
         else
         {
-            var span = CollectionsMarshal.AsSpan(value);
-            writer.WriteArrayHeader(span.Length);
-            for (int i = 0; i < span.Length; i++)
-            {
-                writer.Write(span[i]);
-            }
+            Write<#= t.Name #>Span(ref writer, CollectionsMarshal.AsSpan(value));
         }
     }
 
@@ -143,5 +133,42 @@ public static partial class Builtin
             return array;
         }
     }
+<# } #>
+<# foreach(var t in allTypes) {  #>
+
+    private static void Write<#= t.Name #>Span(ref TinyhandWriter writer, ReadOnlySpan<<#= t.Simple #>> value)
+    {
+        writer.WriteArrayHeader(value.Length);
+        while (value.Length > 0)
+        {
+            var span = writer.GetSpan(1); // The rest of the current buffer.
+<# if (t.Size == 1) { #>
+            var count = Math.Min(value.Length, span.Length);
+<# } else { #>
+            var count = Math.Min(value.Length, span.Length / <#= t.Size #>);
+            if (count == 0)
+            {// The end of the buffer. The writer requests exactly the size of the element.
+                WriteElement(ref writer, value[0]);
+                value = value.Slice(1);
+                continue;
+            }
+
+<# } #>
+            ref var start = ref MemoryMarshal.GetReference(span);
+            ref var destination = ref start;
+            for (var i = 0; i < count; i++)
+            {
+                destination = ref BuiltinEncoder.Write(ref destination, value[i]);
+            }
+
+            writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
+            value = value.Slice(count);
+        }
+    }
+<# if (t.Size > 1) { #>
+
+    [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
+    private static void WriteElement(ref TinyhandWriter writer, <#= t.Simple #> value) => writer.Write(value);
+<# } #>
 <# } #>
 }

@@ -6,7 +6,7 @@ This does not measure serialization speed or total project build time.
 ```powershell
 dotnet build Benchmark.Generator/Benchmark.Generator.csproj -c Release
 $env:DOTNET_TieredCompilation = '0'
-dotnet Benchmark.Generator/bin/Release/net10.0/Benchmark.Generator.dll --iterations 25 --output artifacts/generator-after.json
+dotnet Benchmark.Generator/bin/Release/net11.0/Benchmark.Generator.dll --iterations 25 --output artifacts/generator-after.json
 ```
 
 For a before/after comparison, save the original `TinyhandGenerator.dll` before rebuilding,
@@ -21,8 +21,8 @@ New-Item -ItemType Directory -Force artifacts/generator-baseline
 Copy-Item TinyhandGenerator/bin/Release/netstandard2.0/TinyhandGenerator.dll artifacts/generator-baseline/
 
 # After rebuilding the benchmark and generator:
-dotnet Benchmark.Generator/bin/Release/net10.0/Benchmark.Generator.dll --iterations 25 --generator artifacts/generator-baseline/TinyhandGenerator.dll --output artifacts/generator-before.json
-dotnet Benchmark.Generator/bin/Release/net10.0/Benchmark.Generator.dll --iterations 25 --output artifacts/generator-after.json
+dotnet Benchmark.Generator/bin/Release/net11.0/Benchmark.Generator.dll --iterations 25 --generator artifacts/generator-baseline/TinyhandGenerator.dll --output artifacts/generator-before.json
+dotnet Benchmark.Generator/bin/Release/net11.0/Benchmark.Generator.dll --iterations 25 --output artifacts/generator-after.json
 ```
 
 Each case uses ten source trees. `Models` contains 100 classes with six scalar properties;

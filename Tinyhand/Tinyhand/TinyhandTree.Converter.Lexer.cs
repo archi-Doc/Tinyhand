@@ -1,14 +1,12 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
-using Tinyhand.IO;
 
 #pragma warning disable SA1202
 
@@ -24,26 +22,24 @@ public static partial class TinyhandTreeConverter
     /// </summary>
     private static class CharClass
     {
-        public const byte Other = 0; // Part of an identifier or a number.
-        public const byte Space = 1;
-        public const byte LineFeed = 2;
-        public const byte WhiteSpace = 3; // U+0009, U+000B, U+000C, U+000D
-        public const byte Separator = 4; // , ;
+        public const byte Blank = 0; // White space and separators: U+0009, U+000B, U+000C, U+000D, U+0020, ',', ';'
+        public const byte LineFeed = 1;
+        public const byte Slash = 2;
+        public const byte Sharp = 3;
+        public const byte MultiByte = 4; // 0xC2, 0xE2, 0xE3: may be a multi-byte white space.
+        public const byte FirstToken = OpenBrace; // The following classes start a token, so that the indentation of the line matters.
         public const byte OpenBrace = 5;
         public const byte CloseBrace = 6;
-        public const byte Quote = 7;
-        public const byte Quote2 = 8;
-        public const byte Equals2 = 9;
-        public const byte Slash = 10;
-        public const byte Sharp = 11;
-        public const byte Digit = 12;
-        public const byte Plus = 13;
-        public const byte Hyphen = 14;
-        public const byte BinaryPrefix = 15; // b
-        public const byte Modifier = 16; // &
-        public const byte At = 17; // @
-        public const byte MultiByte = 18; // 0xC2, 0xE2, 0xE3: may be a multi-byte white space.
-        public const byte Delimiter = 19; // ( )
+        public const byte EqualsSign = 7;
+        public const byte Quote = 8; // " '
+        public const byte Digit = 9;
+        public const byte Other = 10; // An identifier.
+        public const byte Plus = 11;
+        public const byte Hyphen = 12;
+        public const byte BinaryPrefix = 13; // b
+        public const byte Modifier = 14; // &
+        public const byte At = 15; // @
+        public const byte Invalid = 16; // ( )
     }
 
     private static readonly byte[] CharClassTable = CreateCharClassTable();
@@ -51,19 +47,20 @@ public static partial class TinyhandTreeConverter
     private static byte[] CreateCharClassTable()
     {
         var table = new byte[256];
-        table[TinyhandConstants.Space] = CharClass.Space;
+        table.AsSpan().Fill(CharClass.Other);
+        table[TinyhandConstants.Space] = CharClass.Blank;
+        table[0x09] = CharClass.Blank;
+        table[0x0B] = CharClass.Blank;
+        table[0x0C] = CharClass.Blank;
+        table[0x0D] = CharClass.Blank;
+        table[TinyhandConstants.Separator] = CharClass.Blank;
+        table[TinyhandConstants.Semicolon] = CharClass.Blank;
         table[TinyhandConstants.LineFeed] = CharClass.LineFeed;
-        table[0x09] = CharClass.WhiteSpace;
-        table[0x0B] = CharClass.WhiteSpace;
-        table[0x0C] = CharClass.WhiteSpace;
-        table[0x0D] = CharClass.WhiteSpace;
-        table[TinyhandConstants.Separator] = CharClass.Separator;
-        table[TinyhandConstants.Semicolon] = CharClass.Separator;
         table[TinyhandConstants.OpenBrace] = CharClass.OpenBrace;
         table[TinyhandConstants.CloseBrace] = CharClass.CloseBrace;
         table[TinyhandConstants.Quote] = CharClass.Quote;
-        table[TinyhandConstants.SingleQuote] = CharClass.Quote2;
-        table[TinyhandConstants.EqualsSign] = CharClass.Equals2;
+        table[TinyhandConstants.SingleQuote] = CharClass.Quote;
+        table[TinyhandConstants.EqualsSign] = CharClass.EqualsSign;
         table[TinyhandConstants.Slash] = CharClass.Slash;
         table[TinyhandConstants.NumberSign] = CharClass.Sharp;
         for (var i = '0'; i <= '9'; i++)
@@ -79,18 +76,27 @@ public static partial class TinyhandTreeConverter
         table[0xC2] = CharClass.MultiByte;
         table[0xE2] = CharClass.MultiByte;
         table[0xE3] = CharClass.MultiByte;
-        table[TinyhandConstants.LeftParenthesis] = CharClass.Delimiter;
-        table[TinyhandConstants.RightParenthesis] = CharClass.Delimiter;
+        table[TinyhandConstants.LeftParenthesis] = CharClass.Invalid;
+        table[TinyhandConstants.RightParenthesis] = CharClass.Invalid;
         return table;
     }
 
     /// <summary>
+    /// The entries of the open groups. The first entry is the top level group, whose brackets are omitted or do not exist.<br/>
+    /// An entry consists of (header position &lt;&lt; 32) | (item count &lt;&lt; 1) | (assignment found ? 1 : 0). The group stack of the text limits the depth.
+    /// </summary>
+    [InlineArray(TinyhandGroupStack.MaxDepth + 1)]
+    private struct GroupEntries
+    {
+        private long entry;
+    }
+
+    /// <summary>
     /// Converts UTF-8 text to a sequence of byte with a lexer specialized for this conversion.<br/>
-    /// It recognizes exactly the same syntax as <see cref="TinyhandUtf8Reader"/> (and throws the same exceptions),
-    /// but keeps all of its state in local variables, does not materialize atoms it does not need
+    /// It recognizes exactly the same syntax as <see cref="TinyhandUtf8Reader"/>, but does not materialize atoms it does not need
     /// (separators, comments, modifiers) and writes the values straight into the output buffer.<br/>
-    /// The line and byte position are only needed for error messages, so they are tracked with a single store per line feed
-    /// (line breaks in """literals""" are not counted; <see cref="FromUtf8ToBinary(ReadOnlySpan{byte}, bool, ref BinaryBuffer)"/> takes the exact position of an error from the reader).
+    /// It keeps the few variables that change with every token in registers. For this reason, scans and rare tokens are separate methods,
+    /// and an error has no position (<see cref="FromUtf8ToBinary(ReadOnlySpan{byte}, bool, ref BinaryBuffer)"/> takes the message from the reader).
     /// </summary>
     private static void FromUtf8ToBinaryFast(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
     {
@@ -100,815 +106,596 @@ public static partial class TinyhandTreeConverter
         }
 
         ref byte src = ref MemoryMarshal.GetReference(utf8);
-        var length = utf8.Length;
-        var p = 0;
-        var lineNumber = 1;
-        var lineStart = 0;
-        var atLineStart = true;
-        var groupStack = default(TinyhandGroupStack);
-        ReadOnlySpan<byte> scanTable = TinyhandConstants.FirstByteTable;
         ref byte classTable = ref MemoryMarshal.GetArrayDataReference(CharClassTable);
+        var length = utf8.Length;
+        var p = 0; // The position in the text.
+        var lineStart = 0; // The start of the line until its first token has been read, then -1.
+        var groupStack = default(TinyhandGroupStack);
 
         var array = buffer.Array;
-        var position = 0;
-
-        // Stack entry: (header position << 32) | (item count << 1) | (assignment found ? 1 : 0).
-        Span<long> stack = stackalloc long[InitialStackDepth];
-        long[]? rentedStack = null;
+        var position = 0; // The position in the binary.
+        Unsafe.SkipInit(out GroupEntries groups);
+        groups[0] = 0;
         var depth = 0;
-        var stopDepth = 0;
-        TinyhandAtomType group;
+
         byte b;
         byte cls;
+        int start; // The string to write.
+        int count;
 
-        try
-        {
-            if (omitTopLevelBracket)
-            {// A virtual top level group.
-                array = EnsureCapacity(ref buffer, array, position, 1);
-                position = 1;
-                stack[depth++] = 0;
-                stopDepth = 1;
-            }
+        if (omitTopLevelBracket)
+        {// The header of the top level group.
+            array = EnsureCapacity(ref buffer, array, position, 1);
+            position = 1;
+        }
 
 Loop:
-// 1. Brackets stored in the group stack.
-            group = groupStack.GetGroup();
-            if (group != TinyhandAtomType.None)
+        if (p >= length)
+        { // No data left.
+            groupStack.TerminateIndent();
+            if (groupStack.HasGroup)
             {
-                goto HandleGroup;
+                goto Group;
             }
 
-            if (p >= length)
-            { // No data left.
-                groupStack.TerminateIndent();
-                group = groupStack.GetGroup();
-                if (group == TinyhandAtomType.None)
-                {
-                    goto Done;
-                }
+            goto Done;
+        }
 
-                goto HandleGroup;
-            }
+        b = Unsafe.Add(ref src, p);
+        cls = Unsafe.Add(ref classTable, b);
+        if (cls == CharClass.Blank)
+        {
+            p++;
+            goto Loop;
+        }
 
-            b = Unsafe.Add(ref src, p);
-            cls = Unsafe.Add(ref classTable, b);
+        if (lineStart >= 0 && cls >= CharClass.FirstToken)
+        {
+            goto Indent;
+        }
 
 Dispatch:
-            switch (cls)
-            {
-                case CharClass.Space:
-                    { // A run of spaces (indentation) is skipped in a tight loop.
-                        do
-                        {
-                            p++;
-                        }
-                        while (p < length && Unsafe.Add(ref src, p) == TinyhandConstants.Space);
+        switch (cls)
+        {
+            case CharClass.LineFeed:
+                p++;
+                lineStart = p;
+                goto Loop;
 
-                        goto Loop;
+            case CharClass.Slash: // // or /*
+            case CharClass.Sharp: // #
+                {
+                    p = SkipComment(utf8, p, out var newLineStart);
+                    if (newLineStart >= 0)
+                    {
+                        lineStart = newLineStart;
                     }
 
-                case CharClass.LineFeed:
-                    p++;
-                    lineNumber++;
-                    lineStart = p;
-                    atLineStart = true;
                     goto Loop;
+                }
 
-                case CharClass.WhiteSpace:
-                case CharClass.Separator:
-                    p++;
-                    goto Loop;
-
-                case CharClass.MultiByte:
+            case CharClass.MultiByte:
+                {
+                    var n = GetWhiteSpaceLength(ref src, p, length, out var isLineBreak);
+                    if (n > 0)
                     {
-                        var remaining = length - p;
-                        if (b == 0xC2)
+                        p += n;
+                        if (isLineBreak)
                         {
-                            if (remaining >= 2 && Unsafe.Add(ref src, p + 1) == 0xA0)
-                            { // U+00A0 (C2 A0)
-                                p += 2;
-                                goto Loop;
-                            }
-                        }
-                        else if (b == 0xE2)
-                        {
-                            if (remaining >= 3 && Unsafe.Add(ref src, p + 1) == 0x80)
-                            {
-                                var third = Unsafe.Add(ref src, p + 2);
-                                if (third >= 0x80 && third <= 0x8A)
-                                {// U+2000 to U+200A, E2 80 80 to E2 80 8A
-                                    p += 3;
-                                    goto Loop;
-                                }
-                                else if (third == 0xA8 || third == 0xA9)
-                                {// U+2028- U+2029, E2 80 A8 to E2 80 A9
-                                    p += 3;
-                                    lineNumber++;
-                                    lineStart = p;
-                                    atLineStart = true;
-                                    goto Loop;
-                                }
-                            }
-                        }
-                        else
-                        {// 0xE3
-                            if (remaining >= 3 && Unsafe.Add(ref src, p + 1) == 0x80 && Unsafe.Add(ref src, p + 2) == 0x80)
-                            { // U+3000, E3 80 80
-                                p += 3;
-                                goto Loop;
-                            }
-                        }
-
-                        // Otherwise the byte starts an identifier.
-                        if (atLineStart)
-                        {
-                            goto IndentCheck;
-                        }
-
-                        goto RawToken;
-                    }
-
-                case CharClass.OpenBrace: // {
-                    if (atLineStart)
-                    {
-                        goto IndentCheck;
-                    }
-
-                    groupStack.AddOpenBracket();
-                    p++;
-                    goto Loop;
-
-                case CharClass.CloseBrace: // }
-                    if (atLineStart)
-                    {
-                        goto IndentCheck;
-                    }
-
-                    groupStack.AddCloseBracket();
-                    p++;
-                    goto Loop;
-
-                case CharClass.Quote: // "string"
-                case CharClass.Quote2: // 'string'
-                    {
-                        if (atLineStart)
-                        {
-                            goto IndentCheck;
-                        }
-
-                        var quote = b;
-                        p++; // Skip quote.
-                        if (length - p >= 2 && Unsafe.Add(ref src, p) == quote && Unsafe.Add(ref src, p + 1) == quote)
-                        { // """Triple quoted string""". Multi-line literal.
-                            p += 2; // Skip 2 quotes.
-                            var start = p;
-                            var i = start;
-                            for (; i < length; i++)
-                            {
-                                var v = Unsafe.Add(ref src, i);
-                                if (v < 0x20)
-                                {
-                                    if (v < 0x09 || v > 0x0D)
-                                    {
-                                        ThrowAt("A literal can not contain control characters except CR/LF.", lineNumber, start - lineStart);
-                                    }
-                                }
-                                else if (v == quote && (i + 2 < length) && Unsafe.Add(ref src, i + 1) == quote && Unsafe.Add(ref src, i + 2) == quote)
-                                { // """
-                                    break;
-                                }
-                            }
-
-                            if (i >= length)
-                            {
-                                ThrowUnexpectedEnd(lineNumber, start - lineStart);
-                            }
-
-                            var n = i - start;
-                            array = EnsureCapacity(ref buffer, array, position, n + 5);
-                            position = WriteStringHeader(array, position, n);
-                            utf8.Slice(start, n).CopyTo(array.AsSpan(position));
-                            position += n;
-                            p = i + 3; // String + 3 quotes.
-                        }
-                        else
-                        { // "single line string" or 'string'
-                            var start = p;
-                            var i = start;
-                            var hasEscape = false;
-                            for (; i < length; i++)
-                            {
-                                var v = Unsafe.Add(ref src, i);
-                                if (v < 0x20)
-                                {
-                                    ThrowAt("\"Single-line literal\" cannot contain control characters. Use \"\"\"Multi-line literal\"\"\" instead.", lineNumber, start - lineStart);
-                                }
-                                else if (v == quote)
-                                {
-                                    break;
-                                }
-                                else if (v == TinyhandConstants.BackSlash)
-                                {
-                                    hasEscape = true;
-                                    if (i + 1 < length)
-                                    { // Skip \?
-                                        i++;
-                                    }
-                                }
-                            }
-
-                            if (i >= length)
-                            {
-                                ThrowUnexpectedEnd(lineNumber, start - lineStart);
-                            }
-
-                            var n = i - start;
-                            array = EnsureCapacity(ref buffer, array, position, n + 5);
-                            if (!hasEscape)
-                            {// Verbatim.
-                                position = WriteStringHeader(array, position, n);
-                                CopySmall(ref Unsafe.Add(ref src, start), n, array, position);
-                                position += n;
-                            }
-                            else
-                            {// Unescape straight into the buffer; the unescaped string is never longer than the escaped one.
-                                var headerLength = GetStringHeaderLength(n);
-                                TinyhandHelper.Unescape(utf8.Slice(start, n), array.AsSpan(position + headerLength, n), out var written);
-                                var actualHeaderLength = GetStringHeaderLength(written);
-                                if (actualHeaderLength != headerLength)
-                                {
-                                    Array.Copy(array, position + headerLength, array, position + actualHeaderLength, written);
-                                }
-
-                                position = WriteStringHeader(array, position, written) + written;
-                            }
-
-                            p = i + 1; // String + quote.
-                        }
-
-                        if (depth > 0)
-                        {
-                            Top(stack, depth) += 2;
+                            lineStart = p;
                         }
 
                         goto Loop;
                     }
 
-                case CharClass.Equals2: // =
-                    if (atLineStart)
+                    // Otherwise the byte starts an identifier.
+                    if (lineStart >= 0)
                     {
-                        goto IndentCheck;
-                    }
-
-                    if (depth > 0)
-                    {
-                        Top(stack, depth) |= 1;
-                    }
-
-                    p++;
-                    goto Loop;
-
-                case CharClass.Slash: // // or /*
-                    {
-                        p++; // Skip slash.
-                        if (p == length)
-                        { // No data left.
-                            goto Loop;
-                        }
-
-                        var c = Unsafe.Add(ref src, p);
-                        if (c == TinyhandConstants.Slash)
-                        { // Single line comment.
-                            goto SingleLineComment;
-                        }
-                        else if (c == TinyhandConstants.Asterisk)
-                        { // Multi line comment.
-                            var i = p + 1; // Skip asterisk, so that "/*/" does not close the comment.
-                            while (i < length)
-                            {
-                                var v = Unsafe.Add(ref src, i);
-                                if (v == TinyhandConstants.LineFeed)
-                                { // \n
-                                    i++;
-                                    lineNumber++;
-                                    lineStart = i;
-                                    atLineStart = true;
-                                    continue;
-                                }
-                                else if (v == 0xE2 && length - i >= 3 && Unsafe.Add(ref src, i + 1) == 0x80 && (Unsafe.Add(ref src, i + 2) == 0xA8 || Unsafe.Add(ref src, i + 2) == 0xA9))
-                                {// U+2028- U+2029, E2 80 A8 to E2 80 A9
-                                    i += 3;
-                                    lineNumber++;
-                                    lineStart = i;
-                                    atLineStart = true;
-                                    continue;
-                                }
-                                else if (v == TinyhandConstants.Asterisk && length - i >= 2 && Unsafe.Add(ref src, i + 1) == TinyhandConstants.Slash)
-                                { // "*/" to exit.
-                                    p = i + 2;
-                                    goto Loop;
-                                }
-
-                                i++;
-                            }
-
-                            // The comment is terminated by the end of the data.
-                            p = length;
-                            goto Loop;
-                        }
-                        else
-                        { // Unexpected character.
-                            ThrowUnexpectedCharacter(c, lineNumber, p - lineStart);
-                        }
-
-                        goto Loop;
-                    }
-
-                case CharClass.Sharp: // #
-                    p++; // Skip sharp.
-                    if (p == length)
-                    { // No data left.
-                        goto Loop;
-                    }
-
-                    goto SingleLineComment;
-
-                case CharClass.Digit:
-                    {
-                        if (atLineStart)
-                        {
-                            goto IndentCheck;
-                        }
-
-                        // A token made of digits only (at most 18) is scanned and parsed in one pass.
-                        ulong value = (uint)(b - '0');
-                        var q = p + 1;
-                        while (q < length)
-                        {
-                            var d = (uint)(Unsafe.Add(ref src, q) - '0');
-                            if (d > 9)
-                            {
-                                break;
-                            }
-
-                            value = (value * 10) + d;
-                            q++;
-                        }
-
-                        if ((q - p) <= 18 && (q == length || IsDelimiter(scanTable, ref src, q, length - q)))
-                        {
-                            array = EnsureCapacity(ref buffer, array, position, 9);
-                            position = WriteUInt64(array, position, value);
-                            if (depth > 0)
-                            {
-                                Top(stack, depth) += 2;
-                            }
-
-                            p = q;
-                            goto Loop;
-                        }
-
-                        goto Number;
-                    }
-
-                case CharClass.Plus:
-                    if (atLineStart)
-                    {
-                        goto IndentCheck;
-                    }
-
-                    if (length - p >= 2 && Unsafe.Add(ref src, p + 1) == TinyhandConstants.Space)
-                    {// "+ ": an indented group.
-                        groupStack.AddIndent();
-                        p += 2;
-                        goto Loop;
-                    }
-
-                    goto Number;
-
-                case CharClass.Hyphen:
-                    if (atLineStart)
-                    {
-                        goto IndentCheck;
-                    }
-
-                    goto Number;
-
-                case CharClass.BinaryPrefix: // b"Base64" or b'Base64'
-                    {
-                        if (atLineStart)
-                        {
-                            goto IndentCheck;
-                        }
-
-                        if (length - p < 2)
-                        {
-                            goto RawToken;
-                        }
-
-                        var quote = Unsafe.Add(ref src, p + 1);
-                        if (quote != TinyhandConstants.Quote && quote != TinyhandConstants.SingleQuote)
-                        {
-                            goto RawToken;
-                        }
-
-                        p += 2; // Skip b"
-                        var start = p;
-                        var i = start;
-                        for (; i < length; i++)
-                        {
-                            var v = Unsafe.Add(ref src, i);
-                            if (v < 0x20)
-                            {
-                                ThrowAt("\"Single-line literal\" cannot contain control characters. Use \"\"\"Multi-line literal\"\"\" instead.", lineNumber, start - lineStart);
-                            }
-                            else if (v == quote)
-                            {
-                                break;
-                            }
-                            else if (v == TinyhandConstants.BackSlash)
-                            {
-                                if (i + 1 < length)
-                                { // Skip \?
-                                    i++;
-                                }
-                            }
-                        }
-
-                        if (i >= length)
-                        {
-                            ThrowUnexpectedEnd(lineNumber, start - lineStart);
-                        }
-
-                        var base64 = utf8.Slice(start, i - start);
-                        var decodedLength = Arc.Crypto.FastBase64Url.GetDecodedLength(base64);
-                        array = EnsureCapacity(ref buffer, array, position, decodedLength + 5);
-                        var contentPosition = WriteBinHeader(array, position, decodedLength);
-                        if (!Arc.Crypto.FastBase64Url.TryDecode(base64, array.AsSpan(contentPosition, decodedLength), out var written) ||
-                            written != decodedLength)
-                        {
-                            ThrowAt("Cannot decode Base64 string.", lineNumber, start - lineStart);
-                        }
-
-                        position = contentPosition + decodedLength;
-                        if (depth > 0)
-                        {
-                            Top(stack, depth) += 2;
-                        }
-
-                        p = i + 1; // String + quote.
-                        goto Loop;
-                    }
-
-                case CharClass.Modifier: // &i32, &key, &required
-                    {
-                        if (atLineStart)
-                        {
-                            goto IndentCheck;
-                        }
-
-                        var q = ScanToken(scanTable, ref src, p, length);
-                        if (TinyhandHelper.ModifierTable.TryGetValue(utf8.Slice(p + 1, q - p - 1), out _))
-                        {
-                            p = q;
-                            goto Loop;
-                        }
-
-                        ThrowUnexpectedCharacter(b, lineNumber, p + 1 - lineStart);
-                        goto Loop;
-                    }
-
-                case CharClass.At: // @ Special Identifier
-                    {
-                        if (atLineStart)
-                        {
-                            goto IndentCheck;
-                        }
-
-                        var q = ScanToken(scanTable, ref src, p, length);
-                        var identifier = utf8.Slice(p + 1, q - p - 1);
-                        if (identifier.Length == 0)
-                        {
-                            ThrowUnexpectedCharacter(b, lineNumber, p + 1 - lineStart);
-                        }
-
-                        var first = identifier[0];
-                        if (TinyhandHelper.IsDigit(first) || first == TinyhandConstants.Plus || first == TinyhandConstants.Hyphen)
-                        { // Number
-                            ThrowAt("An identifier can not begin with a digit.", lineNumber, p + 1 - lineStart);
-                        }
-
-                        array = EnsureCapacity(ref buffer, array, position, identifier.Length + 6);
-                        position = WriteStringHeader(array, position, identifier.Length + 1);
-                        array[position++] = TinyhandConstants.IdentifierPrefix;
-                        identifier.CopyTo(array.AsSpan(position));
-                        position += identifier.Length;
-                        if (depth > 0)
-                        {
-                            Top(stack, depth) += 2;
-                        }
-
-                        p = q;
-                        goto Loop;
-                    }
-
-                case CharClass.Delimiter: // ( )
-                    if (atLineStart)
-                    {
-                        goto IndentCheck;
-                    }
-
-                    ThrowUnexpectedCharacter(b, lineNumber, p - lineStart);
-                    goto Loop;
-
-                default: // CharClass.Other: identifier, null, true, false, double.NaN...
-                    if (atLineStart)
-                    {
-                        goto IndentCheck;
+                        goto Indent;
                     }
 
                     goto RawToken;
-            }
-
-IndentCheck:
-            {// The first token of a line: the indentation opens or closes indented groups.
-                atLineStart = false;
-                var indent = p - lineStart;
-                if (indent != groupStack.Depth * 2)
-                {
-                    if (groupStack.TrySetIndent(indent) is { } indentError && b != TinyhandConstants.CloseBrace)
-                    {
-                        ThrowAt(indentError, lineNumber, indent);
-                    }
-
-                    group = groupStack.GetGroup();
-                    if (group != TinyhandAtomType.None)
-                    {
-                        goto HandleGroup;
-                    }
                 }
 
-                goto Dispatch;
+            case CharClass.OpenBrace: // {
+                groupStack.AddOpenBracket();
+                p++;
+                goto Group;
+
+            case CharClass.CloseBrace: // }
+                groupStack.AddCloseBracket();
+                p++;
+                goto Group;
+
+            case CharClass.EqualsSign: // =
+                Top(ref groups, depth) = AddAssignment(Top(ref groups, depth));
+                p++;
+                goto Loop;
+
+            case CharClass.Quote: // "string" or 'string'
+                start = p + 1;
+                if (length - start >= 2 && Unsafe.Add(ref src, start) == b && Unsafe.Add(ref src, start + 1) == b)
+                { // """Triple quoted string""". Multi-line literal.
+                    start += 2;
+                    count = FindEndOfLiteral(utf8, start, b) - start;
+                    p = start + count + 3;
+                    goto WriteString;
+                }
+
+                count = TinyhandTextScanner.FindEndOfShortString(utf8, start, b);
+                if (count < 0)
+                {
+                    count = FindEndOfString(utf8, start, b);
+                }
+
+                if (count >= 0)
+                {// Verbatim.
+                    p = count + 1;
+                    count -= start;
+                    goto WriteString;
+                }
+
+                p = ~count + 1;
+                position = WriteEscapedString(utf8.Slice(start, ~count - start), ref buffer, position);
+                array = buffer.Array;
+                goto ItemWritten;
+
+            case CharClass.Digit:
+                {
+                    // A token made of digits only (at most 18) is scanned and parsed in one pass.
+                    ulong value = (uint)(b - '0');
+                    var q = p + 1;
+                    for (; q < length; q++)
+                    {
+                        var d = (uint)(Unsafe.Add(ref src, q) - '0');
+                        if (d > 9)
+                        {
+                            break;
+                        }
+
+                        value = (value * 10) + d;
+                    }
+
+                    if ((q - p) <= 18 && (q == length || IsDelimiter(ref src, q, length)))
+                    {
+                        p = q;
+                        array = EnsureCapacity(ref buffer, array, position, 9);
+                        position = WriteUInt64(array, position, value);
+                        goto ItemWritten;
+                    }
+
+                    goto Number;
+                }
+
+            case CharClass.Plus:
+                if (length - p >= 2 && Unsafe.Add(ref src, p + 1) == TinyhandConstants.Space)
+                {// "+ ": an indented group.
+                    groupStack.AddIndent();
+                    p += 2;
+                    goto Group;
+                }
+
+                goto Number;
+
+            case CharClass.Hyphen:
+                goto Number;
+
+            case CharClass.BinaryPrefix: // b"Base64" or b'Base64'
+                if (length - p >= 2 && Unsafe.Add(ref src, p + 1) is TinyhandConstants.Quote or TinyhandConstants.SingleQuote)
+                {
+                    p = WriteBinary(utf8, p + 2, ref buffer, position, out var newPosition);
+                    position = newPosition;
+                    array = buffer.Array;
+                    goto ItemWritten;
+                }
+
+                goto RawToken;
+
+            case CharClass.Modifier: // &i32, &key, &required
+                p = SkipModifier(utf8, p);
+                goto Loop;
+
+            case CharClass.At: // @ Special Identifier
+                {
+                    p = WriteSpecialIdentifier(utf8, p, ref buffer, position, out var newPosition);
+                    position = newPosition;
+                    array = buffer.Array;
+                    goto ItemWritten;
+                }
+
+            case CharClass.Invalid: // ( )
+                ThrowInvalidText();
+                goto Loop;
+
+            default: // CharClass.Other: identifier, null, true, false, double.NaN...
+                goto RawToken;
+        }
+
+Indent:
+        {// The first token of a line: the indentation opens or closes indented groups.
+            var indent = p - lineStart;
+            lineStart = -1;
+            if (indent != groupStack.Depth * 2)
+            {
+                if (groupStack.TrySetIndent(indent) is not null && b != TinyhandConstants.CloseBrace)
+                {
+                    ThrowInvalidText();
+                }
+
+                if (groupStack.HasGroup)
+                {
+                    goto Group;
+                }
             }
+
+            goto Dispatch;
+        }
 
 Number:
-            {// General number: sign, fraction, exponent, long digit runs.
-                var q = p;
-                var isDouble = false;
-                for (; q < length; q++)
-                {
-                    var v = Unsafe.Add(ref src, q);
-                    if (TinyhandHelper.IsDigit(v))
-                    {// Most of the bytes are digits.
-                        continue;
-                    }
-
-                    if (IsDelimiter(scanTable, ref src, q, length - q))
-                    {
-                        break;
-                    }
-
-                    if (v == '.' || v == 'e' || v == 'E')
-                    {
-                        isDouble = true;
-                    }
-                    else if (v == '+' || v == '-')
-                    {
-                    }
-                    else
-                    {// Not a number: an identifier such as "123abc".
-                        goto RawToken;
-                    }
-                }
-
-                var number = utf8.Slice(p, q - p);
-                array = EnsureCapacity(ref buffer, array, position, 9);
-
-                // The whole token must be consumed; otherwise a value like "1.2.3" would silently become 1.2.
-                if (isDouble)
-                {
-                    if (Utf8Parser.TryParse(number, out double doubleResult, out var bytesConsumed) && bytesConsumed == number.Length)
-                    {
-                        array[position] = MessagePackCode.Float64;
-                        BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), doubleResult);
-                        position += 9;
-                        goto NumberWritten;
-                    }
-                }
-                else
-                {
-                    if (TryParseInt64Fast(number, out var longResult) ||
-                        (Utf8Parser.TryParse(number, out longResult, out var bytesConsumed) && bytesConsumed == number.Length))
-                    {// long
-                        position = WriteInt64(array, position, longResult);
-                        goto NumberWritten;
-                    }
-
-                    if (Utf8Parser.TryParse(number, out ulong ulongResult, out bytesConsumed) && bytesConsumed == number.Length)
-                    {// Maybe ulong...
-                        position = WriteUInt64(array, position, ulongResult);
-                        goto NumberWritten;
-                    }
-                }
-
-                ThrowAt($"\"{Encoding.UTF8.GetString(number)}\" is not a valid number.", lineNumber, p - lineStart);
-
-NumberWritten:
-                if (depth > 0)
-                {
-                    Top(stack, depth) += 2;
-                }
-
-                p = q;
-                goto Loop;
+        {// General number: sign, fraction, exponent, long digit runs.
+            var q = ScanToken(ref src, p, length);
+            array = EnsureCapacity(ref buffer, array, position, 9);
+            var newPosition = WriteNumber(utf8.Slice(p, q - p), array, position);
+            if (newPosition < 0)
+            {// Not a number: an identifier such as "123abc".
+                goto RawToken;
             }
 
+            position = newPosition;
+            p = q;
+            goto ItemWritten;
+        }
+
 RawToken:
-            {// identifier, null, true, false, double.NaN, double.PositiveInfinity, double.NegativeInfinity
-                var q = ScanToken(scanTable, ref src, p, length);
-                var n = q - p;
-                if (n == 0)
+        {// identifier, null, true, false, double.NaN, double.PositiveInfinity, double.NegativeInfinity
+            start = p;
+            p = ScanToken(ref src, p, length);
+            count = p - start;
+            Debug.Assert(count > 0, "The first byte is neither a white space nor a delimiter.");
+            if (count is 4 or 5)
+            {
+                var v = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, start));
+                if (!BitConverter.IsLittleEndian)
                 {
-                    ThrowUnexpectedCharacter(b, lineNumber, p - lineStart);
+                    v = BinaryPrimitives.ReverseEndianness(v);
                 }
 
-                if (n == 4)
-                {
-                    var v = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, p));
-                    if (!BitConverter.IsLittleEndian)
-                    {
-                        v = BinaryPrimitives.ReverseEndianness(v);
-                    }
-
-                    if (v == 0x6C6C756E)
-                    { // "null"
-                        array = EnsureCapacity(ref buffer, array, position, 1);
-                        array[position++] = MessagePackCode.Nil;
-                        goto RawTokenWritten;
-                    }
-                    else if (v == 0x65757274)
-                    { // "true"
-                        array = EnsureCapacity(ref buffer, array, position, 1);
-                        array[position++] = MessagePackCode.True;
-                        goto RawTokenWritten;
-                    }
+                byte code;
+                if (count == 4)
+                {// "null" or "true"
+                    code = v == 0x6C6C756E ? MessagePackCode.Nil : v == 0x65757274 ? MessagePackCode.True : (byte)0;
                 }
-                else if (n == 5)
-                {
-                    var v = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, p));
-                    if (!BitConverter.IsLittleEndian)
-                    {
-                        v = BinaryPrimitives.ReverseEndianness(v);
-                    }
-
-                    if (v == 0x736C6166 && Unsafe.Add(ref src, p + 4) == (byte)'e')
-                    { // "false"
-                        array = EnsureCapacity(ref buffer, array, position, 1);
-                        array[position++] = MessagePackCode.False;
-                        goto RawTokenWritten;
-                    }
+                else
+                {// "false"
+                    code = v == 0x736C6166 && Unsafe.Add(ref src, start + 4) == (byte)'e' ? MessagePackCode.False : (byte)0;
                 }
-                else if (n >= TinyhandConstants.DoubleNaNSpan.Length && b == (byte)'d')
-                {
-                    var raw = utf8.Slice(p, n);
-                    double doubleValue;
-                    if (raw.SequenceEqual(TinyhandConstants.DoubleNaNSpan))
-                    {
-                        doubleValue = double.NaN;
-                    }
-                    else if (raw.SequenceEqual(TinyhandConstants.DoublePositiveInfinitySpan))
-                    {
-                        doubleValue = double.PositiveInfinity;
-                    }
-                    else if (raw.SequenceEqual(TinyhandConstants.DoubleNegativeInfinitySpan))
-                    {
-                        doubleValue = double.NegativeInfinity;
-                    }
-                    else
-                    {
-                        goto Identifier;
-                    }
 
+                if (code != 0)
+                {
+                    array = EnsureCapacity(ref buffer, array, position, 1);
+                    array[position++] = code;
+                    goto ItemWritten;
+                }
+            }
+            else if (b == (byte)'d' && count >= TinyhandConstants.DoubleNaNSpan.Length)
+            {
+                if (TryGetNonFinite(utf8.Slice(start, count), out var doubleValue))
+                {
                     array = EnsureCapacity(ref buffer, array, position, 9);
                     array[position] = MessagePackCode.Float64;
                     BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), doubleValue);
                     position += 9;
-                    goto RawTokenWritten;
+                    goto ItemWritten;
                 }
-
-Identifier:
-                array = EnsureCapacity(ref buffer, array, position, n + 5);
-                position = WriteStringHeader(array, position, n);
-                CopySmall(ref Unsafe.Add(ref src, p), n, array, position);
-                position += n;
-
-RawTokenWritten:
-                if (depth > 0)
-                {
-                    Top(stack, depth) += 2;
-                }
-
-                p = q;
-                goto Loop;
             }
+        }
 
-SingleLineComment:
-            {// p points to the second character of the comment marker.
-                var i = p;
-                for (; i < length; i++)
-                {
-                    var v = Unsafe.Add(ref src, i);
-                    if (v == TinyhandConstants.LineFeed)
-                    { // \n
-                        p = i + 1;
-                        lineNumber++;
-                        lineStart = p;
-                        atLineStart = true;
-                        goto Loop;
-                    }
-                    else if (v == 0xE2 && length - i >= 3 && Unsafe.Add(ref src, i + 1) == 0x80 && (Unsafe.Add(ref src, i + 2) == 0xA8 || Unsafe.Add(ref src, i + 2) == 0xA9))
-                    {// U+2028- U+2029, E2 80 A8 to E2 80 A9
-                        p = i + 3;
-                        lineNumber++;
-                        lineStart = p;
-                        atLineStart = true;
-                        goto Loop;
-                    }
-                }
+WriteString:
+        array = EnsureCapacity(ref buffer, array, position, count + 5);
+        position = WriteStringHeader(array, position, count);
+        CopySmall(ref Unsafe.Add(ref src, start), count, array, position);
+        position += count;
 
-                // The comment is terminated by the end of the data.
-                p = length;
-                goto Loop;
-            }
+ItemWritten:
+        Top(ref groups, depth) += 2;
+        goto Loop;
 
-HandleGroup:
-            if (group == TinyhandAtomType.StartGroup)
+Group:
+// Braces and changes of the indentation are stored in the group stack.
+        do
+        {
+            if (groupStack.GetGroup() == TinyhandAtomType.StartGroup)
             {
                 array = EnsureCapacity(ref buffer, array, position, 1);
-                if (depth == stack.Length)
-                {
-                    GrowStack(ref stack, ref rentedStack);
-                }
-
-                stack[depth++] = (long)position << 32;
+                groups[++depth] = (long)position << 32;
                 position++;
             }
             else
             {// EndGroup
-                if (depth == stopDepth)
-                {// The end of the top level group: the rest is ignored.
-                    goto Done;
-                }
-
-                depth--;
-                array = FinalizeGroup(stack[depth], ref buffer, array, ref position, null);
-                if (depth > 0)
-                {
-                    Top(stack, depth) += 2;
-                }
+                array = FinalizeGroup(groups[depth--], ref buffer, array, ref position, null);
+                Top(ref groups, depth) += 2;
             }
-
-            goto Loop;
+        }
+        while (groupStack.HasGroup);
+        goto Loop;
 
 Done:
-// Unclosed groups (including the virtual top level group) are closed at the end of the data.
-            while (depth > 0)
-            {
-                depth--;
-                array = FinalizeGroup(stack[depth], ref buffer, array, ref position, null);
-                if (depth > 0)
+// Unclosed groups are closed at the end of the data.
+        while (depth > 0)
+        {
+            array = FinalizeGroup(groups[depth--], ref buffer, array, ref position, null);
+            Top(ref groups, depth) += 2;
+        }
+
+        if (omitTopLevelBracket)
+        {
+            array = FinalizeGroup(groups[0], ref buffer, array, ref position, null);
+        }
+
+        buffer.Length = position;
+    }
+
+    /// <summary>
+    /// Skips a comment.
+    /// </summary>
+    /// <param name="utf8">The text.</param>
+    /// <param name="position">The position of the comment.</param>
+    /// <param name="lineStart">The start of the last line in or directly after the comment, or -1 if the line does not end.</param>
+    /// <returns>The position after the comment.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int SkipComment(ReadOnlySpan<byte> utf8, int position, out int lineStart)
+    {
+        lineStart = -1;
+        var first = utf8[position++];
+        if (position == utf8.Length)
+        { // No data left.
+            return position;
+        }
+
+        if (first == TinyhandConstants.Slash)
+        {
+            if (utf8[position] == TinyhandConstants.Asterisk)
+            { // Multi line comment.
+                position++; // Skip asterisk, so that "/*/" does not close the comment.
+                var end = utf8.Slice(position).IndexOf("*/"u8);
+                var comment = end < 0 ? utf8.Slice(position) : utf8.Slice(position, end);
+                while (true)
                 {
-                    Top(stack, depth) += 2;
+                    var next = TinyhandTextScanner.IndexOfLineBreak(comment, out var lineBreakLength);
+                    if (next < 0)
+                    {
+                        break;
+                    }
+
+                    position += next + lineBreakLength;
+                    comment = comment.Slice(next + lineBreakLength);
+                    lineStart = position;
                 }
+
+                // The comment may be terminated by the end of the data.
+                return end < 0 ? utf8.Length : position + comment.Length + 2;
+            }
+            else if (utf8[position] != TinyhandConstants.Slash)
+            { // Unexpected character.
+                ThrowInvalidText();
+            }
+        }
+
+        // Single line comment.
+        var index = TinyhandTextScanner.IndexOfLineBreak(utf8.Slice(position), out var length);
+        if (index < 0)
+        {// The comment is terminated by the end of the data.
+            return utf8.Length;
+        }
+
+        lineStart = position + index + length;
+        return lineStart;
+    }
+
+    /// <summary>
+    /// Finds the closing quotes of a multi-line literal.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int FindEndOfLiteral(ReadOnlySpan<byte> utf8, int position, byte quote)
+    {
+        position = TinyhandTextScanner.FindEndOfLiteral(utf8, position, quote);
+        if (position >= utf8.Length || utf8[position] != quote)
+        {
+            ThrowInvalidText();
+        }
+
+        return position;
+    }
+
+    /// <summary>
+    /// Finds the closing quote of a single-line string.
+    /// </summary>
+    /// <returns>The position, or its bitwise complement if the string has escape sequences.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int FindEndOfString(ReadOnlySpan<byte> utf8, int position, byte quote)
+    {
+        position = TinyhandTextScanner.FindEndOfString(utf8, position, quote, out var hasEscape);
+        if (position >= utf8.Length || utf8[position] != quote)
+        {
+            ThrowInvalidText();
+        }
+
+        return hasEscape ? ~position : position;
+    }
+
+    /// <summary>
+    /// Unescapes a string straight into the buffer. The unescaped string is never longer than the escaped one.
+    /// </summary>
+    /// <returns>The position after the string.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WriteEscapedString(ReadOnlySpan<byte> utf8, ref BinaryBuffer buffer, int position)
+    {
+        var array = EnsureCapacity(ref buffer, buffer.Array, position, utf8.Length + 5);
+        var headerLength = GetStringHeaderLength(utf8.Length);
+        TinyhandHelper.Unescape(utf8, array.AsSpan(position + headerLength, utf8.Length), out var written);
+        var actualHeaderLength = GetStringHeaderLength(written);
+        if (actualHeaderLength != headerLength)
+        {
+            Array.Copy(array, position + headerLength, array, position + actualHeaderLength, written);
+        }
+
+        return WriteStringHeader(array, position, written) + written;
+    }
+
+    /// <summary>
+    /// Writes b"Base64".
+    /// </summary>
+    /// <param name="utf8">The text.</param>
+    /// <param name="start">The position after the opening quote.</param>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="position">The position in the buffer.</param>
+    /// <param name="newPosition">The position after the binary.</param>
+    /// <returns>The position after the closing quote.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WriteBinary(ReadOnlySpan<byte> utf8, int start, ref BinaryBuffer buffer, int position, out int newPosition)
+    {
+        var end = FindEndOfString(utf8, start, utf8[start - 1]);
+        if (end < 0)
+        {// An escape sequence.
+            ThrowInvalidText();
+        }
+
+        var base64 = utf8.Slice(start, end - start);
+        var decodedLength = Arc.Crypto.FastBase64Url.GetDecodedLength(base64);
+        var array = EnsureCapacity(ref buffer, buffer.Array, position, decodedLength + 5);
+        position = WriteBinHeader(array, position, decodedLength);
+        if (!Arc.Crypto.FastBase64Url.TryDecode(base64, array.AsSpan(position, decodedLength), out var written) ||
+            written != decodedLength)
+        {
+            ThrowInvalidText();
+        }
+
+        newPosition = position + decodedLength;
+        return end + 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int SkipModifier(ReadOnlySpan<byte> utf8, int position)
+    {
+        var end = ScanToken(ref MemoryMarshal.GetReference(utf8), position, utf8.Length);
+        if (!TinyhandHelper.ModifierTable.TryGetValue(utf8.Slice(position + 1, end - position - 1), out _))
+        {
+            ThrowInvalidText();
+        }
+
+        return end;
+    }
+
+    /// <summary>
+    /// Writes @identifier.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WriteSpecialIdentifier(ReadOnlySpan<byte> utf8, int start, ref BinaryBuffer buffer, int position, out int newPosition)
+    {
+        var end = ScanToken(ref MemoryMarshal.GetReference(utf8), start, utf8.Length);
+        var identifier = utf8.Slice(start, end - start);
+        if (identifier.Length < 2 || TinyhandHelper.IsDigit(identifier[1]) || identifier[1] == TinyhandConstants.Plus || identifier[1] == TinyhandConstants.Hyphen)
+        { // Empty, or a number.
+            ThrowInvalidText();
+        }
+
+        var array = EnsureCapacity(ref buffer, buffer.Array, position, identifier.Length + 5);
+        position = WriteStringHeader(array, position, identifier.Length);
+        identifier.CopyTo(array.AsSpan(position));
+        newPosition = position + identifier.Length;
+        return end;
+    }
+
+    /// <summary>
+    /// Writes a number that is not a short run of digits.
+    /// </summary>
+    /// <returns>The position after the number, or -1 if the token is an identifier.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WriteNumber(ReadOnlySpan<byte> token, byte[] array, int position)
+    {
+        var isDouble = false;
+        foreach (var x in token)
+        {
+            if (TinyhandHelper.IsDigit(x))
+            {// Most of the bytes are digits.
+                continue;
+            }
+            else if (x == '.' || x == 'e' || x == 'E')
+            {
+                isDouble = true;
+            }
+            else if (x != '+' && x != '-')
+            {
+                return -1;
+            }
+        }
+
+        // The whole token must be consumed; otherwise a value like "1.2.3" would silently become 1.2.
+        if (isDouble)
+        {
+            if (Utf8Parser.TryParse(token, out double doubleResult, out var bytesConsumed) && bytesConsumed == token.Length)
+            {
+                array[position] = MessagePackCode.Float64;
+                BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), doubleResult);
+                return position + 9;
+            }
+        }
+        else
+        {
+            if (TryParseInt64Fast(token, out var longResult) ||
+                (Utf8Parser.TryParse(token, out longResult, out var bytesConsumed) && bytesConsumed == token.Length))
+            {// long
+                return WriteInt64(array, position, longResult);
             }
 
-            buffer.Length = position;
-        }
-        finally
-        {
-            if (rentedStack is not null)
-            {
-                ArrayPool<long>.Shared.Return(rentedStack);
+            if (Utf8Parser.TryParse(token, out ulong ulongResult, out bytesConsumed) && bytesConsumed == token.Length)
+            {// Maybe ulong...
+                return WriteUInt64(array, position, ulongResult);
             }
         }
+
+        ThrowInvalidText(); // Not a valid number.
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryGetNonFinite(ReadOnlySpan<byte> token, out double value)
+    {
+        if (token.SequenceEqual(TinyhandConstants.DoubleNaNSpan))
+        {
+            value = double.NaN;
+            return true;
+        }
+        else if (token.SequenceEqual(TinyhandConstants.DoublePositiveInfinitySpan))
+        {
+            value = double.PositiveInfinity;
+            return true;
+        }
+        else if (token.SequenceEqual(TinyhandConstants.DoubleNegativeInfinitySpan))
+        {
+            value = double.NegativeInfinity;
+            return true;
+        }
+
+        value = 0;
+        return false;
     }
 
     /// <summary>
     /// Returns the position of the first white space or delimiter at or after <paramref name="position"/>.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int ScanToken(ReadOnlySpan<byte> scanTable, ref byte src, int position, int length)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ScanToken(ref byte src, int position, int length)
     {
         for (; position < length; position++)
         {
             // UTF-8 first byte table. 0:other, 1:may be white space, 2:white space, 3:delimiters
-            var tv = scanTable[Unsafe.Add(ref src, position)];
+            var tv = TinyhandConstants.FirstByteTable[Unsafe.Add(ref src, position)];
             if (tv == 0)
             {
                 continue;
             }
-            else if (tv >= 2 || IsMultiByteWhiteSpace(ref src, position, length - position))
+            else if (tv >= 2 || GetWhiteSpaceLength(ref src, position, length, out _) > 0)
             {
                 break;
             }
@@ -921,50 +708,51 @@ Done:
     /// Determines whether the byte at <paramref name="position"/> terminates a token (white space or delimiter).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsDelimiter(ReadOnlySpan<byte> scanTable, ref byte src, int position, int remaining)
+    private static bool IsDelimiter(ref byte src, int position, int length)
     {
         // UTF-8 first byte table. 0:other, 1:may be white space, 2:white space, 3:delimiters
-        var tv = scanTable[Unsafe.Add(ref src, position)];
-        if (tv >= 2)
-        { // White space or delimiters
-            return true;
-        }
-        else if (tv == 0)
-        { // Other characters.
-            return false;
-        }
-
-        return IsMultiByteWhiteSpace(ref src, position, remaining);
+        var tv = TinyhandConstants.FirstByteTable[Unsafe.Add(ref src, position)];
+        return tv >= 2 || (tv != 0 && GetWhiteSpaceLength(ref src, position, length, out _) > 0);
     }
 
+    /// <summary>
+    /// Gets the length of the multi-byte white space at <paramref name="position"/>, or 0 if there is none.
+    /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool IsMultiByteWhiteSpace(ref byte src, int position, int remaining)
+    private static int GetWhiteSpaceLength(ref byte src, int position, int length, out bool isLineBreak)
     {
-        var val = Unsafe.Add(ref src, position);
-        if (val == 0xC2 && remaining >= 2 && Unsafe.Add(ref src, position + 1) == 0xA0)
-        { // U+00A0 (C2 A0)
-            return true;
+        isLineBreak = false;
+        var remaining = length - position;
+        var first = Unsafe.Add(ref src, position);
+        if (first == 0xC2)
+        {
+            if (remaining >= 2 && Unsafe.Add(ref src, position + 1) == 0xA0)
+            { // U+00A0 (C2 A0)
+                return 2;
+            }
         }
-
-        if (val == 0xE2 && remaining >= 3 && Unsafe.Add(ref src, position + 1) == 0x80)
-        { // U+2000 to U+200A, E2 80 80 to E2 80 8A  U+2028- U+2029, E2 80 A8 to E2 80 A9
+        else if (remaining >= 3 && Unsafe.Add(ref src, position + 1) == 0x80)
+        {
             var third = Unsafe.Add(ref src, position + 2);
-            if (third >= 0x80 && third <= 0x8A)
+            if (first == 0xE2)
             {
-                return true;
+                if (third == 0xA8 || third == 0xA9)
+                {// U+2028- U+2029, E2 80 A8 to E2 80 A9
+                    isLineBreak = true;
+                    return 3;
+                }
+                else if (third >= 0x80 && third <= 0x8A)
+                {// U+2000 to U+200A, E2 80 80 to E2 80 8A
+                    return 3;
+                }
             }
-            else if (third == 0xA8 || third == 0xA9)
-            {
-                return true;
+            else if (first == 0xE3 && third == 0x80)
+            { // U+3000, E3 80 80
+                return 3;
             }
         }
 
-        if (val == 0xE3 && remaining >= 3 && Unsafe.Add(ref src, position + 1) == 0x80 && Unsafe.Add(ref src, position + 2) == 0x80)
-        { // U+3000, E3 80 80
-            return true;
-        }
-
-        return false;
+        return 0;
     }
 
     /// <summary>
@@ -1016,8 +804,8 @@ Done:
     /// Gets the entry of the innermost group.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ref long Top(Span<long> stack, int depth)
-        => ref Unsafe.Add(ref MemoryMarshal.GetReference(stack), depth - 1);
+    private static ref long Top(ref GroupEntries groups, int depth)
+        => ref Unsafe.Add(ref Unsafe.As<GroupEntries, long>(ref groups), depth);
 
     /// <summary>
     /// Copies bytes that are usually few (an identifier or a key) without the overhead of a memmove call.
@@ -1026,16 +814,29 @@ Done:
     private static void CopySmall(ref byte source, int length, byte[] array, int position)
     {
         ref byte destination = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
-        if (length <= 16)
-        {
-            for (var i = 0; i < length; i++)
-            {
-                Unsafe.Add(ref destination, i) = Unsafe.Add(ref source, i);
-            }
-        }
-        else
+        if (length > 16)
         {
             Unsafe.CopyBlockUnaligned(ref destination, ref source, (uint)length);
+        }
+        else if (length >= 8)
+        {// The two copies may overlap.
+            var first = Unsafe.ReadUnaligned<ulong>(ref source);
+            var last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, length - 8));
+            Unsafe.WriteUnaligned(ref destination, first);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 8), last);
+        }
+        else if (length >= 4)
+        {
+            var first = Unsafe.ReadUnaligned<uint>(ref source);
+            var last = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, length - 4));
+            Unsafe.WriteUnaligned(ref destination, first);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 4), last);
+        }
+        else if (length > 0)
+        {
+            destination = source;
+            Unsafe.Add(ref destination, length >> 1) = Unsafe.Add(ref source, length >> 1);
+            Unsafe.Add(ref destination, length - 1) = Unsafe.Add(ref source, length - 1);
         }
     }
 
@@ -1044,25 +845,10 @@ Done:
         => byteCount <= MessagePackRange.MaxFixStringLength ? 1 : byteCount <= byte.MaxValue ? 2 : byteCount <= ushort.MaxValue ? 3 : 5;
 
     /// <summary>
-    /// Throws a <see cref="TinyhandException"/> with the same message format as <see cref="TinyhandUtf8Reader"/>.
+    /// Stops the conversion. The caller takes the message and the position from the reader.
     /// </summary>
-    /// <param name="message">The message.</param>
-    /// <param name="lineNumber">The line number (1-based).</param>
-    /// <param name="bytePositionInLine">The byte position in the line (0-based).</param>
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowAt(string message, int lineNumber, int bytePositionInLine)
-    {
-        throw new TinyhandException($"Line: {lineNumber}, Byte Position: {bytePositionInLine + 1}, {message}");
-    }
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowUnexpectedCharacter(byte b, int lineNumber, int bytePositionInLine)
-        => ThrowAt($"Unexpected character \"{(char)b}\".", lineNumber, bytePositionInLine);
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowUnexpectedEnd(int lineNumber, int bytePositionInLine)
-        => ThrowAt("Tinyhand Reader reached the end of the data before the data is complete.", lineNumber, bytePositionInLine);
+    private static void ThrowInvalidText()
+        => throw new TinyhandException("Invalid Tinyhand syntax.");
 }

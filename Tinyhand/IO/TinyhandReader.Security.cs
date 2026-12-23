@@ -1,6 +1,7 @@
 // Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Tinyhand.IO;
@@ -21,18 +22,19 @@ public ref partial struct TinyhandReader
     public void ApplySecurity(TinyhandSecurity security)
     {
         this.validateStringValues |= security.ValidateStringValues;
-        if (security.Limits.IsUnrestricted)
+        var limits = security.Limits;
+        if (limits.IsUnrestricted)
         {
             return;
         }
 
-        if (this.budget is null)
+        if (Unsafe.IsNullRef(ref this.budget))
         {
-            this.ApplySecuritySlow(security);
+            this.AttachLimits(limits);
         }
-        else if (!ReferenceEquals(this.budget.Limits, security.Limits))
+        else if (!ReferenceEquals(this.budget.Limits, limits))
         {
-            this.budget.CheckCompatibleLimits(security.Limits);
+            this.budget.CheckCompatibleLimits(limits);
         }
     }
 
@@ -44,48 +46,97 @@ public ref partial struct TinyhandReader
     public void ReserveCollectionStorage<T>(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        this.budget?.ReserveCollectionStorage((long)count * Unsafe.SizeOf<T>());
+        if (!Unsafe.IsNullRef(ref this.budget))
+        {
+            this.budget.ReserveCollectionStorage((long)count * Unsafe.SizeOf<T>());
+        }
+    }
+
+    /// <summary>
+    /// Attaches size limits as <see cref="ApplySecurity(TinyhandSecurity)"/> does, but keeps the budget in the caller's storage.<br/>
+    /// An operation that creates its own reader passes a local variable, because neither the reader nor its copies outlive the call.
+    /// </summary>
+    /// <param name="security">The security policy for this deserialization.</param>
+    /// <param name="storage">The storage of the budget, which is initialized if the reader has no limits yet.</param>
+    internal void ApplySecurity(TinyhandSecurity security, [UnscopedRef] ref DeserializationBudget storage)
+    {
+        if (Unsafe.IsNullRef(ref this.budget) && !security.Limits.IsUnrestricted)
+        {
+            security.Limits.CheckInputLength(this.remaining);
+            storage = new DeserializationBudget(security.Limits);
+            this.budget = ref storage;
+        }
+
+        this.ApplySecurity(security);
     }
 
     // Only internal, non-allocating lookahead may avoid cumulative charges. Public Fork and reader copies cannot.
-    internal TinyhandReader ForkForValidation()
+    internal readonly TinyhandReader ForkForValidation([UnscopedRef] ref DeserializationBudget storage)
     {
         var reader = this;
-        reader.budget = this.budget?.ForkForValidation();
+        if (!Unsafe.IsNullRef(ref this.budget))
+        {
+            storage = this.budget;
+            reader.budget = ref storage;
+        }
+
         return reader;
     }
 
     // Commit successful lookahead without re-reading headers and without replacing the budget shared by public reader copies.
-    internal TinyhandReader CompleteValidation()
+    internal void CompleteValidation(int consumed, scoped in DeserializationBudget validated)
     {
-        if (this.budget?.Parent is { } parent)
+        this.Advance(consumed - this.Consumed);
+        if (!Unsafe.IsNullRef(ref this.budget))
         {
-            parent.Commit(this.budget);
-            this.budget = parent;
+            this.budget.Commit(in validated);
         }
-
-        return this;
     }
 
-    internal void ReserveDecompressedBytes(long length) => this.budget?.ReserveDecompressedBytes(length);
+    internal void ReserveDecompressedBytes(long length)
+    {
+        if (!Unsafe.IsNullRef(ref this.budget))
+        {
+            this.budget.ReserveDecompressedBytes(length);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ApplySecuritySlow(TinyhandSecurity security)
+    private void AttachLimits(TinyhandDeserializationLimits limits)
+    {// The reader belongs to the caller and may be used by later operations, so its budget is on the heap.
+        limits.CheckInputLength(this.remaining);
+        this.budget = ref new BudgetHolder(limits).Budget;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ReserveCollection(int count, bool map)
     {
-        if (!security.Limits.IsUnrestricted)
+        if (!Unsafe.IsNullRef(ref this.budget))
         {
-            security.Limits.CheckInputLength(this.remaining);
-            this.budget = new DeserializationBudget(security.Limits);
+            this.budget.ReserveCollection(count, map);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ReserveCollection(int count, bool map) => this.budget?.ReserveCollection(count, map);
+    private void ReservePayload(long length, bool text)
+    {
+        if (!Unsafe.IsNullRef(ref this.budget))
+        {
+            this.budget.ReservePayload(length, text);
+        }
+    }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ReservePayload(long length, bool text) => this.budget?.ReservePayload(length, text);
+    private sealed class BudgetHolder(TinyhandDeserializationLimits limits)
+    {
+        private DeserializationBudget budget = new(limits);
 
-    private sealed class DeserializationBudget
+        internal ref DeserializationBudget Budget => ref this.budget;
+    }
+
+    /// <summary>
+    /// The limits of a restricted reader and the amounts that remain for the reader and its copies.
+    /// </summary>
+    internal struct DeserializationBudget
     {
         private readonly TinyhandDeserializationLimits limits;
         private long remainingElements;
@@ -102,12 +153,10 @@ public ref partial struct TinyhandReader
             this.remainingCollectionBytes = limits.MaximumTotalCollectionBytes;
         }
 
-        internal DeserializationBudget? Parent { get; private init; }
-
-        internal TinyhandDeserializationLimits Limits => this.limits;
+        internal readonly TinyhandDeserializationLimits Limits => this.limits;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal void CheckCompatibleLimits(TinyhandDeserializationLimits limits)
+        internal readonly void CheckCompatibleLimits(TinyhandDeserializationLimits limits)
         {
             if (limits != TinyhandDeserializationLimits.Unrestricted && limits != this.limits)
             {
@@ -115,16 +164,7 @@ public ref partial struct TinyhandReader
             }
         }
 
-        internal DeserializationBudget ForkForValidation() => new(this.limits)
-        {
-            Parent = this,
-            remainingElements = this.remainingElements,
-            remainingPayloadBytes = this.remainingPayloadBytes,
-            remainingDecompressedBytes = this.remainingDecompressedBytes,
-            remainingCollectionBytes = this.remainingCollectionBytes,
-        };
-
-        internal void Commit(DeserializationBudget validated)
+        internal void Commit(scoped in DeserializationBudget validated)
         {
             this.remainingElements = Math.Min(this.remainingElements, validated.remainingElements);
             this.remainingPayloadBytes = Math.Min(this.remainingPayloadBytes, validated.remainingPayloadBytes);
@@ -143,24 +183,24 @@ public ref partial struct TinyhandReader
             this.remainingCollectionBytes -= length;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void ReserveCollection(int count, bool map)
         {
             var elements = map ? 2L * count : count;
-            if (count < 0 || count > this.limits.MaximumCollectionLength || elements > this.remainingElements)
+            if ((uint)count > (uint)this.limits.MaximumCollectionLength || elements > this.remainingElements)
             {
-                throw new TinyhandException("The collection exceeds the deserialization element limit.");
+                ThrowCollectionLimit();
             }
 
             this.remainingElements -= elements;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void ReservePayload(long length, bool text)
         {
-            if (length < 0 || length > (text ? this.limits.MaximumStringBytes : this.limits.MaximumBinaryBytes) || length > this.remainingPayloadBytes)
+            if ((ulong)length > (ulong)(text ? this.limits.MaximumStringBytes : this.limits.MaximumBinaryBytes) || length > this.remainingPayloadBytes)
             {
-                throw new TinyhandException("The value exceeds the deserialization payload limit.");
+                ThrowPayloadLimit();
             }
 
             this.remainingPayloadBytes -= length;
@@ -175,5 +215,11 @@ public ref partial struct TinyhandReader
 
             this.remainingDecompressedBytes -= length;
         }
+
+        [DoesNotReturn]
+        private static void ThrowCollectionLimit() => throw new TinyhandException("The collection exceeds the deserialization element limit.");
+
+        [DoesNotReturn]
+        private static void ThrowPayloadLimit() => throw new TinyhandException("The value exceeds the deserialization payload limit.");
     }
 }

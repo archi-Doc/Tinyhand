@@ -150,14 +150,22 @@ public class Element
     {
         var instance = (Element)this.MemberwiseClone();
         instance.parent = null;
-        instance.contextualChain = (Element?)this.contextualChain?.DeepCopy();
+        instance.contextualChain = null;
+
+        // The chain has one element per comment or line feed, so it can be long: copy it without recursion.
+        var last = instance;
+        for (var source = this.contextualChain; source is not null; source = source.contextualChain)
+        {
+            last.contextualChain = source.CopyWithoutChain();
+            last = last.contextualChain;
+        }
 
         return instance;
     }
 
     public void MoveContextualChainTo(Element destination, bool prepend = false)
     {
-        if (this.contextualChain == null)
+        if (this.contextualChain == null || destination == this)
         {
             return;
         }
@@ -203,6 +211,18 @@ public class Element
     public int LineNumber { get; set; }
 
     public int BytePositionInLine { get; set; }
+
+    /// <summary>
+    /// Copies an element of a contextual chain (a comment or a line feed) without the elements that follow it.
+    /// </summary>
+    /// <returns>The copy.</returns>
+    private protected virtual Element CopyWithoutChain()
+    {
+        var instance = (Element)this.MemberwiseClone();
+        instance.parent = null;
+        instance.contextualChain = null;
+        return instance;
+    }
 }
 
 /// <summary>
@@ -293,6 +313,13 @@ public class Comment : Element
             this.commentUtf8 = null;
             this.commentUtf16 = value;
         }
+    }
+
+    private protected override Element CopyWithoutChain()
+    {
+        var instance = (Comment)base.CopyWithoutChain();
+        instance.commentUtf8 = (byte[]?)this.commentUtf8?.Clone();
+        return instance;
     }
 }
 
@@ -527,36 +554,7 @@ public class StringValue : Value
         }
     }
 
-    public bool HasTripleQuote()
-    {
-        ReadOnlySpan<byte> s = this.Utf8;
-
-        if (s.Length < 3)
-        {
-            return false;
-        }
-        else if (s[0] == (byte)'\"' && s[1] == (byte)'\"' && s[2] == (byte)'\"')
-        {
-            return true;
-        }
-
-        for (var i = 2; i < s.Length; i += 2)
-        {
-            if (s[i] == (byte)'\"')
-            {
-                if (s[i - 1] == (byte)'\"' && (i + 1) < s.Length && s[i + 1] == (byte)'\"')
-                {
-                    return true;
-                }
-                else if ((i + 2) < s.Length && s[i + 1] == (byte)'\"' && s[i + 2] == (byte)'\"')
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+    public bool HasTripleQuote() => this.Utf8.AsSpan().IndexOf("\"\"\""u8) >= 0;
 }
 
 /// <summary>
@@ -675,11 +673,11 @@ public class Assignment : Element
                 this.leftElement.parent = null;
             }
 
+            value?.parent?.RemoveChild(value);
             this.leftElement = value;
-            if (this.leftElement != null)
+            if (value != null)
             {
-                this.leftElement.parent?.RemoveChild(this.leftElement);
-                this.leftElement.parent = this;
+                value.parent = this;
             }
         }
     }
@@ -700,11 +698,11 @@ public class Assignment : Element
                 this.rightElement.parent = null;
             }
 
+            value?.parent?.RemoveChild(value);
             this.rightElement = value;
-            if (this.rightElement != null)
+            if (value != null)
             {
-                this.rightElement.parent?.RemoveChild(this.rightElement);
-                this.rightElement.parent = this;
+                value.parent = this;
             }
         }
     }
@@ -718,7 +716,7 @@ public class Group : Element, IEnumerable<Element>
     public static Group Empty = new Group();
 
     // { <-forwardContextual  } <-contextualChain
-    internal Element forwardContextual = new Element(ElementType.None);
+    internal Element? forwardContextual; // Created on demand, because it is only needed for comments and line feeds.
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Group"/> class.
@@ -753,8 +751,8 @@ public class Group : Element, IEnumerable<Element>
     public override object DeepCopy()
     {
         var instance = (Group)base.DeepCopy();
-        instance.forwardContextual = (Element)this.forwardContextual.DeepCopy();
-        instance.ElementList = new List<Element>();
+        instance.forwardContextual = (Element?)this.forwardContextual?.DeepCopy();
+        instance.ElementList = new List<Element>(this.ElementList.Count);
         foreach (var x in this.ElementList)
         {
             var item = (Element)x.DeepCopy();
@@ -777,4 +775,6 @@ public class Group : Element, IEnumerable<Element>
     public IEnumerator<Element> GetEnumerator() => ((IEnumerable<Element>)this.ElementList).GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable)this.ElementList).GetEnumerator();
+
+    internal Element GetOrCreateForwardContextual() => this.forwardContextual ??= new Element(ElementType.None);
 }

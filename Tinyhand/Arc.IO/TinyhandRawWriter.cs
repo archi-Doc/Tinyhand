@@ -14,6 +14,11 @@ namespace Arc.IO;
 /// </summary>
 public ref struct TinyhandRawWriter
 {
+    /// <summary>
+    /// The bytes that are escaped in a quoted string.
+    /// </summary>
+    private static readonly SearchValues<byte> EscapedBytes = SearchValues.Create("\"\\\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"u8);
+
     public static TinyhandRawWriter CreateFromBytePool(int initialBufferSize = TinyhandSerializer.InitialBufferSize)
         => new(BytePool.Default.Rent(initialBufferSize));
 
@@ -69,6 +74,13 @@ public ref struct TinyhandRawWriter
         // for JIT Optimization, for-loop i < str.Length
         for (int i = 0; i < utf8.Length; i++)
         {
+            var next = utf8.Slice(i).IndexOfAny(EscapedBytes);
+            if (next < 0)
+            {
+                break;
+            }
+
+            i += next;
             byte escapeChar;
             switch (utf8[i])
             {

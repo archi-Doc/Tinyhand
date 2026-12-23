@@ -130,12 +130,12 @@ public static partial class TinyhandSerializerExtensions
             reader.ApplySecurity(options.Security);
             if (options.HasLz4CompressFlag)
             {
-                var byteSequence = new ByteSequence();
+                var decompressed = default(ContiguousBuffer);
                 try
                 {
-                    if (TinyhandSerializer.TryDecompress(ref reader, byteSequence))
+                    if (TinyhandSerializer.TryDecompress(ref reader, ref decompressed))
                     {
-                        var r = reader.CreateSubReader(byteSequence.ToReadOnlySpan());
+                        var r = reader.CreateSubReader(decompressed.WrittenSpan);
                         if (options.Security.RequireCompleteInput)
                         {
                             TinyhandSerializer.ValidateSingleValue(ref r);
@@ -154,7 +154,7 @@ public static partial class TinyhandSerializerExtensions
                 }
                 finally
                 {
-                    byteSequence.Dispose();
+                    decompressed.Dispose();
                 }
             }
             else
@@ -173,10 +173,11 @@ public static partial class TinyhandSerializerExtensions
     public static bool TryDeserialize(this ITinyhandSerializable value, ReadOnlySpan<byte> data, TinyhandSerializerOptions? options = null)
     {
         options ??= TinyhandSerializer.DefaultOptions;
-        var reader = new TinyhandReader(data);
+        TinyhandReader.DeserializationBudget budget = default;
+        scoped TinyhandReader reader = new(data);
         try
         {
-            reader.ApplySecurity(options.Security);
+            reader.ApplySecurity(options.Security, ref budget);
             if (options.Security.RequireCompleteInput)
             {
                 TinyhandSerializer.ValidateSingleValue(ref reader);

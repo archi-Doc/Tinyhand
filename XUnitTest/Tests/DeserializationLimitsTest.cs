@@ -4,6 +4,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Tinyhand;
@@ -93,6 +94,19 @@ public class DeserializationLimitsTest
         var limits = TinyhandDeserializationLimits.UntrustedData with { MaximumStringBytes = 8, MaximumTotalPayloadBytes = 24 };
         Assert.Equal(3, TinyhandSerializer.Deserialize<string[]>(data, Options(limits))!.Length);
         Assert.Throws<TinyhandException>(() => TinyhandSerializer.Deserialize<string[]>(data, Options(limits with { MaximumTotalPayloadBytes = 23 })));
+    }
+
+    [Fact]
+    public void DatesShareCumulativeByteLimit()
+    {
+        var dates = Enumerable.Repeat(new DateTime(2026, 12, 24, 1, 2, 3, DateTimeKind.Utc), 10).ToArray();
+        var data = TinyhandSerializer.Serialize(dates);
+        Assert.Equal(1 + (10 * 10), data.Length); // An extension of 8 bytes.
+
+        var limits = TinyhandDeserializationLimits.UntrustedData with { MaximumBinaryBytes = 8, MaximumTotalPayloadBytes = 80 };
+        Assert.Equal(dates, TinyhandSerializer.Deserialize<DateTime[]>(data, Options(limits)));
+        Assert.Throws<TinyhandException>(() => TinyhandSerializer.Deserialize<DateTime[]>(data, Options(limits with { MaximumTotalPayloadBytes = 79 })));
+        Assert.Throws<TinyhandException>(() => TinyhandSerializer.Deserialize<DateTime[]>(data, Options(limits with { MaximumBinaryBytes = 7 })));
     }
 
     [Theory]
@@ -335,7 +349,7 @@ public class DeserializationLimitsTest
     private static void Decompress(byte[] data, TinyhandSerializerOptions options, IBufferWriter<byte> writer)
     {
         var reader = new TinyhandReader(data, options.Security);
-        TinyhandSerializer.TryDecompress(ref reader, writer);
+        TinyhandSerializer.TryDecompress(ref reader, ref writer);
     }
 
     private sealed class RecordingWriter : IBufferWriter<byte>

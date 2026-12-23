@@ -7,6 +7,7 @@ using Tinyhand.IO;
 // Bounded diagnostics: compressed inputs <= 4 KiB; memory-request probe aborts before allocation.
 var decompress = typeof(TinyhandSerializer)
     .GetMethod("TryDecompress", BindingFlags.Static | BindingFlags.NonPublic)!
+    .MakeGenericMethod(typeof(StopBeforeAllocationWriter))
     .CreateDelegate<Decompress>();
 var options = TinyhandSerializerOptions.Lz4 with { Security = TinyhandSecurity.UntrustedData };
 
@@ -21,7 +22,7 @@ foreach (var outputLength in new[] { 4096 * 255, (4096 * 255) + 1 })
     BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(10), 4096);
     var reader = new TinyhandReader(data);
     var writer = new StopBeforeAllocationWriter();
-    try { decompress(ref reader, writer); }
+    try { decompress(ref reader, ref writer); }
     catch (Exception ex)
     {
         Console.WriteLine($"invalid_lz4 claimed={outputLength} wire_bytes={data.Length} requested={writer.Requested} exception={ex.GetType().Name}");
@@ -58,7 +59,7 @@ using var stream = new CountedReadStream(streamBytes);
 var streamResult = TinyhandSerializer.Deserialize<int>(stream);
 Console.WriteLine($"stream_first_value={streamResult} total_read={stream.TotalRead} frame_first_value_bytes=1");
 
-delegate bool Decompress(ref TinyhandReader reader, IBufferWriter<byte> writer);
+delegate bool Decompress(ref TinyhandReader reader, ref StopBeforeAllocationWriter writer);
 
 sealed class StopBeforeAllocationWriter : IBufferWriter<byte>
 {
