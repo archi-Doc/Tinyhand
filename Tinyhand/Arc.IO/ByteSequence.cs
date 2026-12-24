@@ -9,10 +9,23 @@ using Arc.Collections;
 namespace Arc.IO;
 
 /// <summary>
-/// Stores bytes in pooled segments and exposes them as a buffer writer or read-only sequence. Dispose it after use.
+/// A buffer writer that stores data in segments of pooled memory. It grows without copying data. Dispose it after use.
 /// </summary>
+/// <example>
+/// <code>
+/// using var sequence = new ByteSequence();
+/// TinyhandSerializer.Serialize(sequence, person);
+/// foreach (ReadOnlyMemory&lt;byte&gt; segment in sequence.ToReadOnlySequence())
+/// {
+///     stream.Write(segment.Span);
+/// }
+/// </code>
+/// </example>
 public class ByteSequence : IBufferWriter<byte>, IDisposable
 {
+    /// <summary>
+    /// The minimum size of a segment, in bytes (32 KiB).
+    /// </summary>
     public const int DefaultVaultSize = 32 * 1024;
 
     #region FieldAndProperty
@@ -22,6 +35,10 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
 
     #endregion
 
+    /// <summary>
+    /// Copies the data to pooled memory.
+    /// </summary>
+    /// <returns>The data. It stays valid after this instance is disposed. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
     public BytePool.RentedMemory ToRentMemory()
     {
         if (this.firstVault == null)
@@ -51,6 +68,10 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the data without copying it.
+    /// </summary>
+    /// <returns>The data. It is valid until this instance is written to or disposed.</returns>
     public ReadOnlySequence<byte> ToReadOnlySequence()
     {
         return this.firstVault == null
@@ -58,6 +79,10 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
             : new ReadOnlySequence<byte>(this.firstVault, 0, this.lastVault!, this.lastVault!.Size);
     }
 
+    /// <summary>
+    /// Gets the data as contiguous memory. It is copied only if it has more than one segment.
+    /// </summary>
+    /// <returns>The data. It is valid until this instance is written to or disposed.</returns>
     public ReadOnlyMemory<byte> ToReadOnlyMemory()
     {
         if (this.firstVault == null)
@@ -74,8 +99,18 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the data as a contiguous span. It is copied only if it has more than one segment.
+    /// </summary>
+    /// <returns>The data. It is valid until this instance is written to or disposed.</returns>
     public ReadOnlySpan<byte> ToReadOnlySpan() => this.ToReadOnlySpan(0);
 
+    /// <summary>
+    /// Adds bytes that were written to the memory of <see cref="GetMemory(int)"/> or <see cref="GetSpan(int)"/>.
+    /// </summary>
+    /// <param name="count">The number of bytes.</param>
+    /// <exception cref="InvalidOperationException">No memory has been requested.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative, or larger than the memory.</exception>
     public void Advance(int count)
     {
         if (this.lastVault == null)
@@ -86,6 +121,9 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         this.lastVault.Advance(count);
     }
 
+    /// <summary>
+    /// Returns the memory to the pool and removes the data. The instance can be used again after that.
+    /// </summary>
     public void Dispose()
     {
         var current = this.firstVault;
@@ -102,8 +140,18 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         this.firstVault = this.lastVault = null;
     }
 
+    /// <summary>
+    /// Gets memory to write to. Call <see cref="Advance(int)"/> after writing.
+    /// </summary>
+    /// <param name="sizeHint">The minimum size, in bytes, or 0 for any size.</param>
+    /// <returns>The memory. It can be larger than requested.</returns>
     public Memory<byte> GetMemory(int sizeHint = 0) => this.GetVault(sizeHint).RemainingMemory;
 
+    /// <summary>
+    /// Gets memory to write to. Call <see cref="Advance(int)"/> after writing.
+    /// </summary>
+    /// <param name="sizeHint">The minimum size, in bytes, or 0 for any size.</param>
+    /// <returns>The memory. It can be larger than requested.</returns>
     public Span<byte> GetSpan(int sizeHint = 0) => this.GetVault(sizeHint).RemainingSpan;
 
     /// <summary>

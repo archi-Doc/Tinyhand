@@ -11,20 +11,43 @@ using Tinyhand.Tree;
 namespace Tinyhand;
 
 /// <summary>
-/// Stores and retrieves localized strings by their identifier hashes.
+/// Loads localized strings from Tinyhand text, and finds them by identifier or hash. A string is searched for in the current culture first, and then in the default culture (<c>en-US</c>).
 /// </summary>
+/// <remarks>
+/// The text contains assignments of strings: <c>Hello = "Hello"</c>. The strings in a group get the name of the group: <c>Dialog = { Ok = "OK" }</c> defines <c>Dialog.Ok</c>. The first definition of an identifier is used, and strings longer than <see cref="MaxStringLength"/> are ignored.<br/>
+/// <see cref="TinyhandGenerateHashAttribute"/> generates static properties with the hashes, such as <c>Strings.Dialog.Ok</c>. All methods can be called from several threads.
+/// </remarks>
+/// <example>
+/// <code>
+/// HashedString.LoadFile("en-US", "strings-en.tinyhand");
+/// HashedString.LoadFile("ja-JP", "strings-ja.tinyhand");
+/// HashedString.TrySetCurrentCulture("ja-JP");
+/// string ok = HashedString.Get("Dialog.Ok");
+/// </code>
+/// </example>
 public static class HashedString
 {
+    /// <summary>
+    /// The size of the buffer for identifiers in <see cref="FromEnum{T}(T)"/>, in characters. Longer identifiers are also supported.
+    /// </summary>
     public const int MaxKeyLength = 256; // The maximum length of a key.
+
+    /// <summary>
+    /// The maximum length of a string, in characters. Longer strings are ignored when they are loaded.
+    /// </summary>
     public const int MaxStringLength = 16 * 1024; // The maximum length of a string.
+
+    /// <summary>
+    /// The maximum length of the text that is loaded at once, in bytes.
+    /// </summary>
     public const int MaxTinyhandLength = 4 * 1024 * 1024; // The maximum length of tinyhand file.
 
     /// <summary>
-    /// Get a string that matches the value of enum.
+    /// Gets the string for a value of an enum. The identifier is <c>EnumName.ValueName</c>, such as <c>DayOfWeek.Friday</c>.
     /// </summary>
-    /// <typeparam name="T">The type of enum.</typeparam>
-    /// <param name="enumValue">The enum value.</param>
-    /// <returns>The matched string. If no string is found, the return value is the error message.</returns>
+    /// <typeparam name="T">The type of the enum.</typeparam>
+    /// <param name="enumValue">The value.</param>
+    /// <returns>The string, or <see cref="NotFoundMessage"/> if it is not found.</returns>
     public static string FromEnum<T>(T enumValue)
         where T : Enum
     {
@@ -34,8 +57,18 @@ public static class HashedString
             : GetOrAlternative($"{typeof(T).Name}.{enumValue.ToString()}", NotFoundMessage);
     }
 
+    /// <summary>
+    /// Gets the hash of an identifier. The properties that <see cref="TinyhandGenerateHashAttribute"/> generates have the same values.
+    /// </summary>
+    /// <param name="identifier">The identifier, such as <c>Dialog.Ok</c>.</param>
+    /// <returns>The hash.</returns>
     public static ulong IdentifierToHash(string identifier) => Arc.Crypto.FarmHash.Hash64(identifier);
 
+    /// <summary>
+    /// Converts a short name of a culture to the full name: <c>en</c> to <c>en-US</c>, and <c>ja</c> to <c>ja-JP</c>.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <returns>The full name. Other names are returned unchanged.</returns>
     public static string ShortNameToCultureName(string name) => name switch
     {
         "ja" => "ja-JP",
@@ -56,34 +89,36 @@ public static class HashedString
         cultureTable.TryAdd(defaultCultureName, table);
     }
 
+    /// <summary>
+    /// Gets or sets the text that is returned if a string is not found. The default is <c>No KeyString</c>.
+    /// </summary>
     public static string NotFoundMessage { get; set; } = "No KeyString"; // Error message.
 
     /// <summary>
-    /// Gets the current culture. This is <see cref="CultureInfo.InvariantCulture"/> if the runtime does not know the culture, as in the globalization-invariant mode.
+    /// Gets the current culture. It is <see cref="CultureInfo.InvariantCulture"/> if .NET does not know the name of the culture.
     /// </summary>
     public static CultureInfo CurrentCulture => currentCultureInfo;
 
     /// <summary>
-    /// Gets the name of the current culture.
+    /// Gets the name of the current culture. The default is <c>en-US</c>.
     /// </summary>
-    /// <returns>The name of the current culture.</returns>
     public static string CurrentCultureName => currentCultureName;
 
     /// <summary>
-    /// Tries to get the string value associated with the specified identifier.
+    /// Tries to get a string.
     /// </summary>
-    /// <param name="identifier">The identifier.</param>
-    /// <param name="result">When this method returns, contains the string value associated with the specified hash, if the hash is found; otherwise, null.</param>
-    /// <returns>true if the hash is found in the current culture table or the default culture table; otherwise, false.</returns>
+    /// <param name="identifier">The identifier, such as <c>Dialog.Ok</c>.</param>
+    /// <param name="result">The string, or null if it is not found.</param>
+    /// <returns><see langword="true"/> if the string is found; otherwise, <see langword="false"/>.</returns>
     public static bool TryGet(string identifier, [MaybeNullWhen(false)] out string result)
         => TryGet(IdentifierToHash(identifier), out result);
 
     /// <summary>
-    /// Tries to get the string value associated with the specified hash.
+    /// Tries to get a string.
     /// </summary>
-    /// <param name="hash">The hash value.</param>
-    /// <param name="result">When this method returns, contains the string value associated with the specified hash, if the hash is found; otherwise, null.</param>
-    /// <returns>true if the hash is found in the current culture table or the default culture table; otherwise, false.</returns>
+    /// <param name="hash">The hash of the identifier. See <see cref="IdentifierToHash(string)"/>.</param>
+    /// <param name="result">The string, or null if it is not found.</param>
+    /// <returns><see langword="true"/> if the string is found; otherwise, <see langword="false"/>.</returns>
     public static bool TryGet(ulong hash, [MaybeNullWhen(false)] out string result)
     {
         var currentTable = Volatile.Read(ref currentCultureTable); // The culture can be changed at any time, so each table is read once.
@@ -97,94 +132,90 @@ public static class HashedString
     }
 
     /// <summary>
-    /// Get a string that matches the hash.<br/>
-    /// Current culture -> Default culture -> Error message, if not found.
+    /// Gets a string.
     /// </summary>
-    /// <param name="hash"><see cref="ulong"/> hash.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the error message.</returns>
+    /// <param name="hash">The hash of the identifier. See <see cref="IdentifierToHash(string)"/>.</param>
+    /// <returns>The string, or <see cref="NotFoundMessage"/> if it is not found.</returns>
     public static string Get(ulong hash) => GetInternal(hash, NotFoundMessage);
 
     /// <summary>
-    /// Get(hash) + <see cref="string.Format(string, object)"/>.
+    /// Gets a string, and inserts values with <see cref="string.Format(string, object[])"/>. The string contains placeholders, such as <c>{0}</c>.
     /// </summary>
-    /// <param name="hash"><see cref="ulong"/> hash.</param>
-    /// <param name="arg0">The object to format.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the error message.</returns>
+    /// <param name="hash">The hash of the identifier. See <see cref="IdentifierToHash(string)"/>.</param>
+    /// <param name="arg0">The value for <c>{0}</c>.</param>
+    /// <returns>The string with the values, or <see cref="NotFoundMessage"/> if it is not found.</returns>
+    /// <exception cref="FormatException">The string is not a valid format, or contains a placeholder without a value.</exception>
     public static string Get(ulong hash, object arg0) => string.Format(GetInternal(hash, NotFoundMessage), arg0);
 
     /// <summary>
-    /// Get(hash) + <see cref="string.Format(string, object)"/>.
+    /// Gets a string, and inserts values with <see cref="string.Format(string, object[])"/>. The string contains placeholders, such as <c>{0}</c>.
     /// </summary>
-    /// <param name="hash"><see cref="ulong"/> hash.</param>
-    /// <param name="arg0">The object to format.</param>
-    /// <param name="arg1">The second object to format.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the error message.</returns>
+    /// <param name="hash">The hash of the identifier. See <see cref="IdentifierToHash(string)"/>.</param>
+    /// <param name="arg0">The value for <c>{0}</c>.</param>
+    /// <param name="arg1">The value for <c>{1}</c>.</param>
+    /// <returns>The string with the values, or <see cref="NotFoundMessage"/> if it is not found.</returns>
+    /// <exception cref="FormatException">The string is not a valid format, or contains a placeholder without a value.</exception>
     public static string Get(ulong hash, object arg0, object arg1) => string.Format(GetInternal(hash, NotFoundMessage), arg0, arg1);
 
     /// <summary>
-    /// Get(hash) + <see cref="string.Format(string, object)"/>.
+    /// Gets a string, and inserts values with <see cref="string.Format(string, object[])"/>. The string contains placeholders, such as <c>{0}</c>.
     /// </summary>
-    /// <param name="hash"><see cref="ulong"/> hash.</param>
-    /// <param name="arg0">The object to format.</param>
-    /// <param name="arg1">The second object to format.</param>
-    /// <param name="arg2">The third object to format.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the error message.</returns>
+    /// <param name="hash">The hash of the identifier. See <see cref="IdentifierToHash(string)"/>.</param>
+    /// <param name="arg0">The value for <c>{0}</c>.</param>
+    /// <param name="arg1">The value for <c>{1}</c>.</param>
+    /// <param name="arg2">The value for <c>{2}</c>.</param>
+    /// <returns>The string with the values, or <see cref="NotFoundMessage"/> if it is not found.</returns>
+    /// <exception cref="FormatException">The string is not a valid format, or contains a placeholder without a value.</exception>
     public static string Get(ulong hash, object arg0, object arg1, object arg2) => string.Format(GetInternal(hash, NotFoundMessage), arg0, arg1, arg2);
 
     /// <summary>
-    /// Get a string that matches the identifier.<br/>
-    /// Current culture -> Default culture -> <see cref="string.Empty"/>, if not found.
+    /// Gets a string, or an empty string if it is not found.
     /// </summary>
-    /// <param name="hash"><see cref="ulong"/> hash.</param>
-    /// <returns>Returns a string. If no string is found, the return value is <see cref="string.Empty"/>.</returns>
+    /// <param name="hash">The hash of the identifier. See <see cref="IdentifierToHash(string)"/>.</param>
+    /// <returns>The string.</returns>
     public static string GetOrEmpty(ulong hash) => GetInternal(hash, string.Empty);
 
     /// <summary>
-    /// Get a string that matches the identifier.<br/>
-    /// Current culture -> Default culture -> The alternative string, if not found.
+    /// Gets a string, or another string if it is not found.
     /// </summary>
-    /// <param name="hash"><see cref="ulong"/> hash.</param>
-    /// <param name="alternative">The alternative string.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the alternative string.</returns>
+    /// <param name="hash">The hash of the identifier. See <see cref="IdentifierToHash(string)"/>.</param>
+    /// <param name="alternative">The string to return if the hash is not found.</param>
+    /// <returns>The string.</returns>
     public static string GetOrAlternative(ulong hash, string alternative) => GetInternal(hash, alternative);
 
     /// <summary>
-    /// Get a string that matches the identifier.<br/>
-    /// Current culture -> Default culture -> Error message, if not found.
+    /// Gets a string.
     /// </summary>
-    /// <param name="identifier">The identifier.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the error message.</returns>
+    /// <param name="identifier">The identifier, such as <c>Dialog.Ok</c>.</param>
+    /// <returns>The string, or <see cref="NotFoundMessage"/> if it is not found.</returns>
     public static string Get(string identifier) => GetInternal(IdentifierToHash(identifier), NotFoundMessage);
 
     /// <summary>
-    /// Get a string that matches the identifier.<br/>
-    /// Current culture -> Default culture -> the identifier itself, if not found.
+    /// Gets a string, or the identifier itself if it is not found.
     /// </summary>
-    /// <param name="identifier">The identifier.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the identifier itself.</returns>
+    /// <param name="identifier">The identifier, such as <c>Dialog.Ok</c>.</param>
+    /// <returns>The string.</returns>
     public static string GetOrIdentifier(string identifier) => GetInternal(IdentifierToHash(identifier), identifier ?? string.Empty);
 
     /// <summary>
-    /// Get a string that matches the identifier.<br/>
-    /// Current culture -> Default culture -> <see cref="string.Empty"/>, if not found.
+    /// Gets a string, or an empty string if it is not found.
     /// </summary>
-    /// <param name="identifier">The identifier.</param>
-    /// <returns>Returns a string. If no string is found, the return value is <see cref="string.Empty"/>.</returns>
+    /// <param name="identifier">The identifier, such as <c>Dialog.Ok</c>.</param>
+    /// <returns>The string.</returns>
     public static string GetOrEmpty(string identifier) => GetInternal(IdentifierToHash(identifier), string.Empty);
 
     /// <summary>
-    /// Get a string that matches the identifier.<br/>
-    /// Current culture -> Default culture -> The alternative string, if not found.
+    /// Gets a string, or another string if it is not found.
     /// </summary>
-    /// <param name="identifier">The identifier.</param>
-    /// <param name="alternative">The alternative string.</param>
-    /// <returns>Returns a string. If no string is found, the return value is the alternative string.</returns>
+    /// <param name="identifier">The identifier, such as <c>Dialog.Ok</c>.</param>
+    /// <param name="alternative">The string to return if the identifier is not found.</param>
+    /// <returns>The string.</returns>
     public static string GetOrAlternative(string identifier, string alternative) => GetInternal(IdentifierToHash(identifier), alternative);
 
     /// <summary>
-    /// Set the default culture.
+    /// Sets the culture whose strings are used if the current culture does not have a string. The default is <c>en-US</c>.
     /// </summary>
-    /// <param name="cultureName">The name of the default culture.</param>
+    /// <param name="cultureName">The name of the culture, such as <c>en-US</c>.</param>
     public static void SetDefaultCulture(string cultureName)
     {
         ArgumentNullException.ThrowIfNull(cultureName);
@@ -206,11 +237,10 @@ public static class HashedString
     }
 
     /// <summary>
-    /// Change the current culture.
+    /// Sets the current culture. Load the strings of the culture first.
     /// </summary>
-    /// <param name="cultureName">The culture name.</param>
-    /// <returns><see langword="true" /> if the culture change was successfully done.<br/>
-    /// <see langword="false" /> if no strings have been loaded for the culture.</returns>
+    /// <param name="cultureName">The name of the culture, such as <c>ja-JP</c>.</param>
+    /// <returns><see langword="true"/> if the culture was set; <see langword="false"/> if no strings have been loaded for the culture.</returns>
     public static bool TrySetCurrentCulture(string cultureName)
     {
         ArgumentNullException.ThrowIfNull(cultureName);
@@ -237,6 +267,9 @@ public static class HashedString
         return true;
     }
 
+    /// <summary>
+    /// Removes the strings of all cultures. The current and the default culture do not change.
+    /// </summary>
     public static void Clear()
     {
         using (lockObject.EnterScope())
@@ -249,11 +282,14 @@ public static class HashedString
     }
 
     /// <summary>
-    /// Load key/string data from a tinyhand file.
+    /// Loads strings from a UTF-8 text file.
     /// </summary>
-    /// <param name="culture">The target culture (null for default culture).</param>
-    /// <param name="tinyhandPath">The path of the tinyhand file.</param>
-    /// <param name="reset"><see langword="true"/> to reset key/string data before loading.</param>
+    /// <param name="culture">The name of the culture, such as <c>en-US</c>, or null for the default culture. <c>en</c> and <c>ja</c> are the same as <c>en-US</c> and <c>ja-JP</c>.</param>
+    /// <param name="tinyhandPath">The path of the file.</param>
+    /// <param name="reset"><see langword="true"/> to remove the existing strings of the culture first; <see langword="false"/> to add new strings. Existing strings are not replaced.</param>
+    /// <exception cref="System.IO.FileNotFoundException">The file does not exist.</exception>
+    /// <exception cref="TinyhandException">The text is not valid.</exception>
+    /// <exception cref="OverflowException">The text is longer than <see cref="MaxTinyhandLength"/>.</exception>
     public static void LoadFile(string? culture, string tinyhandPath, bool reset = false)
     {
         using (var fs = File.OpenRead(tinyhandPath))
@@ -266,11 +302,13 @@ public static class HashedString
     }
 
     /// <summary>
-    /// Load key/string data from a stream.
+    /// Loads strings from UTF-8 text in a stream. The stream stays open.
     /// </summary>
-    /// <param name="culture">The target culture.</param>
-    /// <param name="stream">Stream.</param>
-    /// <param name="reset"><see langword="true"/> to reset key/string data before loading.</param>
+    /// <param name="culture">The name of the culture, such as <c>en-US</c>. <c>en</c> and <c>ja</c> are the same as <c>en-US</c> and <c>ja-JP</c>.</param>
+    /// <param name="stream">The stream. It is read from the current position to the end.</param>
+    /// <param name="reset"><see langword="true"/> to remove the existing strings of the culture first; <see langword="false"/> to add new strings. Existing strings are not replaced.</param>
+    /// <exception cref="TinyhandException">The text is not valid.</exception>
+    /// <exception cref="OverflowException">The text is longer than <see cref="MaxTinyhandLength"/>.</exception>
     public static void LoadStream(string culture, Stream stream, bool reset = false)
     {
         using (lockObject.EnterScope())
@@ -281,12 +319,15 @@ public static class HashedString
 
 #if !NETFX_CORE
     /// <summary>
-    /// Loads localized strings from an embedded Tinyhand resource.
+    /// Loads strings from an embedded resource (<c>EmbeddedResource</c>) of an assembly.
     /// </summary>
-    /// <param name="culture">The target culture (null for default culture).</param>
+    /// <param name="culture">The name of the culture, such as <c>en-US</c>, or null for the default culture. <c>en</c> and <c>ja</c> are the same as <c>en-US</c> and <c>ja-JP</c>.</param>
     /// <param name="assembly">The assembly.</param>
-    /// <param name="name">The resource name.</param>
-    /// <param name="reset"><see langword="true"/> to reset key/string data before loading.</param>
+    /// <param name="name">The name of the resource without the name of the assembly, such as <c>Resources.strings-en.tinyhand</c>.</param>
+    /// <param name="reset"><see langword="true"/> to remove the existing strings of the culture first; <see langword="false"/> to add new strings. Existing strings are not replaced.</param>
+    /// <exception cref="System.IO.FileNotFoundException">The resource does not exist.</exception>
+    /// <exception cref="TinyhandException">The text is not valid.</exception>
+    /// <exception cref="OverflowException">The text is longer than <see cref="MaxTinyhandLength"/>.</exception>
     public static void LoadAssembly(string? culture, System.Reflection.Assembly assembly, string name, bool reset = false)
     {
         var resourceName = assembly.GetName().Name + "." + name;

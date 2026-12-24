@@ -9,12 +9,22 @@ using Tinyhand.IO;
 namespace Tinyhand.Formatters;
 
 /// <summary>
-/// Serializes and clones 128-bit values (<see cref="Struct128"/>).
+/// The formatter for <see cref="Struct128"/>. The value is written as binary data (16 bytes).
 /// </summary>
 public sealed class Struct128Formatter : ITinyhandFormatter<Struct128>
 {
+    /// <summary>
+    /// The shared instance.
+    /// </summary>
     public static readonly Struct128Formatter Instance = new();
 
+    /// <summary>
+    /// Reads a value. This method is called by generated code.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <param name="options">The options.</param>
+    /// <returns>The value, or the default value if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The binary data does not have 16 bytes.</exception>
     public static Struct128 DeserializeValue(ref TinyhandReader reader, TinyhandSerializerOptions options)
     {
         reader.ApplySecurity(options.Security);
@@ -31,28 +41,42 @@ public sealed class Struct128Formatter : ITinyhandFormatter<Struct128>
         return new(span);
     }
 
+    /// <inheritdoc/>
     public void Serialize(ref TinyhandWriter writer, Struct128 value, TinyhandSerializerOptions options)
         => writer.Write(value.AsSpan());
 
+    /// <inheritdoc/>
     public void Deserialize(ref TinyhandReader reader, ref Struct128 value, TinyhandSerializerOptions options)
     {
         value = DeserializeValue(ref reader, options);
     }
 
+    /// <inheritdoc/>
     public Struct128 Reconstruct(TinyhandSerializerOptions options)
         => default;
 
+    /// <inheritdoc/>
     public Struct128 Clone(Struct128 value, TinyhandSerializerOptions options)
         => value;
 }
 
 /// <summary>
-/// Serializes and clones 256-bit values (<see cref="Struct256"/>).
+/// The formatter for <see cref="Struct256"/>. The value is written as binary data (32 bytes).
 /// </summary>
 public sealed class Struct256Formatter : ITinyhandFormatter<Struct256>
 {
+    /// <summary>
+    /// The shared instance.
+    /// </summary>
     public static readonly Struct256Formatter Instance = new();
 
+    /// <summary>
+    /// Reads a value. This method is called by generated code.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <param name="options">The options.</param>
+    /// <returns>The value, or the default value if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The binary data does not have 32 bytes.</exception>
     public static Struct256 DeserializeValue(ref TinyhandReader reader, TinyhandSerializerOptions options)
     {
         reader.ApplySecurity(options.Security);
@@ -69,17 +93,21 @@ public sealed class Struct256Formatter : ITinyhandFormatter<Struct256>
         return new(span);
     }
 
+    /// <inheritdoc/>
     public void Serialize(ref TinyhandWriter writer, Struct256 value, TinyhandSerializerOptions options)
         => writer.Write(value.AsSpan());
 
+    /// <inheritdoc/>
     public void Deserialize(ref TinyhandReader reader, ref Struct256 value, TinyhandSerializerOptions options)
     {
         value = DeserializeValue(ref reader, options);
     }
 
+    /// <inheritdoc/>
     public Struct256 Reconstruct(TinyhandSerializerOptions options)
         => default;
 
+    /// <inheritdoc/>
     public Struct256 Clone(Struct256 value, TinyhandSerializerOptions options)
         => value;
 }

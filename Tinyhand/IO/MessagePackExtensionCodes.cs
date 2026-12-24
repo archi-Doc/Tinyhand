@@ -3,32 +3,32 @@
 namespace Tinyhand;
 
 /// <summary>
-/// Defines the MessagePack extension codes used by Tinyhand.
+/// Defines the type codes of the MessagePack extension values that Tinyhand uses. Other MessagePack libraries do not know them. Do not use them for your own extension values.
 /// </summary>
 public static class MessagePackExtensionCodes
 {
     /// <summary>
-    /// The extension code for an eight-byte DateTime binary value.
+    /// A <see cref="System.DateTime"/>: 8 bytes, the big-endian value of <see cref="System.DateTime.ToBinary"/>.
     /// </summary>
     public const byte DateTime = 99;
 
     /// <summary>
-    /// The LZ4 array block compression extension.
+    /// The header of data that is compressed with LZ4.
     /// </summary>
     public const byte Lz4BlockArray = 98;
 
     /// <summary>
-    /// Identifier(UTF8/16) extension.
+    /// An identifier as UTF-8 text. It is converted to text without quotation marks.
     /// </summary>
     public const byte Identifier = 97;
 
     /// <summary>
-    /// Int128.
+    /// A <see cref="System.Int128"/> that does not fit in 64 bits: 16 bytes, big-endian.
     /// </summary>
     public const byte Int128 = 96;
 
     /// <summary>
-    /// UInt128.
+    /// A <see cref="System.UInt128"/> that does not fit in 64 bits: 16 bytes, big-endian.
     /// </summary>
     public const byte UInt128 = 95;
 }

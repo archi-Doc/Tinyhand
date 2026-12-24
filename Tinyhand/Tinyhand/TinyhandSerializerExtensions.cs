@@ -8,15 +8,22 @@ using Tinyhand.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Adds binary serialization, signature generation, and hashing to Tinyhand object instances.
+/// Provides methods that serialize an object without specifying its type, such as <c>person.Serialize()</c>.
 /// </summary>
+/// <remarks>
+/// They are available for types with a <see cref="TinyhandObjectAttribute"/>. The runtime type of the object is used, and no union key is written.
+/// To serialize a union, use <see cref="TinyhandSerializer.Serialize{T}(T, TinyhandSerializerOptions)"/> with the interface or abstract class.
+/// </remarks>
 public static partial class TinyhandSerializerExtensions
 {
     /// <summary>
-    /// Calculates the XXHash3 hash value for the specified value.
+    /// Calculates the 64-bit XXHash3 hash of the binary data of the object. The hash is not suitable for security.
     /// </summary>
-    /// <param name="value">The value to calculate the hash for.</param>
-    /// <returns>The XXHash3 hash of the serialized bytes, or zero if serialization fails.</returns>
+    /// <param name="value">The object.</param>
+    /// <returns>The hash of the data that is written with <see cref="TinyhandSerializer.DefaultOptions"/> without compression, or zero if serialization fails.</returns>
+    /// <remarks>
+    /// Members with <see cref="KeyAttribute.Exclude"/> are included.
+    /// </remarks>
     public static ulong GetXxHash3(this ITinyhandSerializable value)
     {
         var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
@@ -37,12 +44,12 @@ public static partial class TinyhandSerializerExtensions
     }
 
     /// <summary>
-    /// Serializes the Tinyhand object to a byte array.
+    /// Serializes the object to a byte array.
     /// </summary>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serialization options. If null, default options will be used.</param>
-    /// <returns>A byte array containing the serialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when serialization fails.</exception>
+    /// <param name="value">The object to serialize.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The serialized data.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static byte[] Serialize(this ITinyhandSerializable value, TinyhandSerializerOptions? options = null)
     {
         var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
@@ -58,12 +65,12 @@ public static partial class TinyhandSerializerExtensions
     }
 
     /// <summary>
-    /// Serializes the Tinyhand object to pooled memory.
+    /// Serializes the object to pooled memory.
     /// </summary>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serialization options. If null, default options will be used.</param>
-    /// <returns>The serialized bytes. Return the memory to its pool after use.</returns>
-    /// <exception cref="TinyhandException">Thrown when serialization fails.</exception>
+    /// <param name="value">The object to serialize.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The serialized data. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static BytePool.RentedMemory SerializeToRentMemory(this ITinyhandSerializable value, TinyhandSerializerOptions? options = null)
     {
         var writer = TinyhandWriter.CreateFromBytePool();
@@ -79,12 +86,16 @@ public static partial class TinyhandSerializerExtensions
     }
 
     /// <summary>
-    /// Serializes a given value in signature mode.
+    /// Serializes the object as the source of a hash or a digital signature. The result cannot be deserialized.
     /// </summary>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="level">The level for serialization (members with this level or lower will be serialized).</param>
-    /// <returns>A byte array with the serialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="value">The object to serialize.</param>
+    /// <param name="level">The members whose <see cref="KeyAttribute.Level"/> is higher than this value are left out.</param>
+    /// <returns>The data to be hashed or signed.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// Set <see cref="TinyhandObjectAttribute.SkipDefaultValues"/> to false for every type that is signed or hashed.
+    /// Otherwise, different objects can give the same data. See <see cref="TinyhandSerializer.SerializeSignature{T}(T, int)"/>.
+    /// </remarks>
     public static byte[] SerializeSignature(this ITinyhandSerializable value, int level)
     {
         var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
@@ -101,12 +112,16 @@ public static partial class TinyhandSerializerExtensions
     }
 
     /// <summary>
-    /// Serializes a given value in signature mode.
+    /// Serializes the object as the source of a hash or a digital signature, to pooled memory. The result cannot be deserialized.
     /// </summary>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="level">The level for serialization (members with this level or lower will be serialized).</param>
-    /// <returns>The signature bytes. Return the memory to its pool after use.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="value">The object to serialize.</param>
+    /// <param name="level">The members whose <see cref="KeyAttribute.Level"/> is higher than this value are left out.</param>
+    /// <returns>The data to be hashed or signed. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// Set <see cref="TinyhandObjectAttribute.SkipDefaultValues"/> to false for every type that is signed or hashed.
+    /// Otherwise, different objects can give the same data. See <see cref="TinyhandSerializer.SerializeSignature{T}(T, int)"/>.
+    /// </remarks>
     public static BytePool.RentedMemory SerializeSignatureToRentMemory(this ITinyhandSerializable value, int level)
     {
         var writer = TinyhandWriter.CreateFromBytePool();
@@ -122,6 +137,16 @@ public static partial class TinyhandSerializerExtensions
         }
     }
 
+    /// <summary>
+    /// Attempts to read data into this object without throwing exceptions.
+    /// </summary>
+    /// <param name="value">The object to update.</param>
+    /// <param name="reader">The reader that provides the data. It is positioned after the value if the method returns true.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns><see langword="true"/> if no error occurred. If the method returns <see langword="false"/>, some members may already have new values.</returns>
+    /// <remarks>
+    /// Members that are nil in the data, or are not serialized, keep their values.
+    /// </remarks>
     public static bool TryDeserialize(this ITinyhandSerializable value, ref TinyhandReader reader, TinyhandSerializerOptions? options = null)
     {
         options = options ?? TinyhandSerializer.DefaultOptions;
@@ -170,6 +195,16 @@ public static partial class TinyhandSerializerExtensions
         }
     }
 
+    /// <summary>
+    /// Attempts to deserialize data into this object without throwing exceptions.
+    /// </summary>
+    /// <param name="value">The object to update.</param>
+    /// <param name="data">The serialized data.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns><see langword="true"/> if no error occurred. If the method returns <see langword="false"/>, some members may already have new values.</returns>
+    /// <remarks>
+    /// Members that are nil in the data, or are not serialized, keep their values.
+    /// </remarks>
     public static bool TryDeserialize(this ITinyhandSerializable value, ReadOnlySpan<byte> data, TinyhandSerializerOptions? options = null)
     {
         options ??= TinyhandSerializer.DefaultOptions;

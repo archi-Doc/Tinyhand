@@ -11,8 +11,11 @@ using Arc.Collections;
 namespace Arc.IO;
 
 /// <summary>
-/// Writes bytes to an external writer or an expandable buffer. Dispose it to release owned pooled buffers.
+/// Writes bytes to an <see cref="IBufferWriter{T}"/>, or to a buffer that grows with pooled memory. <see cref="Tinyhand.IO.TinyhandWriter"/> and <see cref="TinyhandRawWriter"/> are based on this type.
 /// </summary>
+/// <remarks>
+/// Dispose every writer that you create, on the same thread and before an <c>await</c>. Do not copy a writer, and pass it by reference.
+/// </remarks>
 public ref struct ByteBufferWriter
 {
     [ThreadStatic]
@@ -39,6 +42,10 @@ public ref struct ByteBufferWriter
         return new ByteBufferWriter(buffer) { threadStaticSlot = secondary ? (byte)2 : (byte)1 };
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ByteBufferWriter"/> struct that writes to a buffer writer. Call <see cref="Flush"/> after the last byte.
+    /// </summary>
+    /// <param name="bufferWriter">The buffer writer that receives the data.</param>
     public ByteBufferWriter(IBufferWriter<byte> bufferWriter)
     { // Use other IBufferWriter instance (this.bufferWriter != null).
         this.byteSequence = null;
@@ -49,6 +56,10 @@ public ref struct ByteBufferWriter
         this.initialBuffer = null;
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ByteBufferWriter"/> struct that writes to your array first, and to pooled memory if the array is too small.
+    /// </summary>
+    /// <param name="initialBuffer">The array.</param>
     public ByteBufferWriter(byte[] initialBuffer)
     { // Use initial buffer and ByteSequence (this.bufferWriter null -> not null, this.initialBuffer not null -> null).
         this.byteSequence = null;
@@ -59,6 +70,10 @@ public ref struct ByteBufferWriter
         this.initialBuffer = initialBuffer;
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ByteBufferWriter"/> struct that writes to a rented array first, and to more pooled memory if the array is too small.
+    /// </summary>
+    /// <param name="array">The rented array. The writer returns it to the pool.</param>
     public ByteBufferWriter(BytePool.RentedArray array)
     { // Use ByteArrayPool.Owner and ByteSequence (this.bufferWriter null -> not null, this.initialBuffer not null -> null).
         this.byteSequence = null;
@@ -85,6 +100,9 @@ public ref struct ByteBufferWriter
 
     #endregion
 
+    /// <summary>
+    /// Returns the buffers of the writer. Spans, memory, and sequences of the writer are then not valid.
+    /// </summary>
     public void Dispose()
     {
         if (this.threadStaticSlot != 0)
@@ -115,9 +133,9 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Acquires a new buffer if necessary to ensure that some given number of bytes can be written to a single buffer.
+    /// Makes sure that the next bytes can be written to one buffer.
     /// </summary>
-    /// <param name="sizeHint">The number of bytes that must be allocated in a single buffer.</param>
+    /// <param name="sizeHint">The number of bytes.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
     public void Ensure(int sizeHint = 1)
     {
@@ -147,10 +165,10 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Gets a span with at least the requested capacity.
+    /// Gets memory to write to directly. Call <see cref="Advance(int)"/> after writing.
     /// </summary>
-    /// <param name="sizeHint">The minimum size of the requested buffer.</param>
-    /// <returns>A span to write to.</returns>
+    /// <param name="sizeHint">The minimum size, in bytes.</param>
+    /// <returns>The memory. It can be larger than requested.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
     public Span<byte> GetSpan(int sizeHint)
     {
@@ -162,6 +180,11 @@ public ref struct ByteBufferWriter
         return this.span;
     }
 
+    /// <summary>
+    /// Gets a reference to the memory to write to directly. Call <see cref="Advance(int)"/> after writing.
+    /// </summary>
+    /// <param name="sizeHint">The minimum size, in bytes.</param>
+    /// <returns>A reference to the first byte.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref byte GetReference(int sizeHint)
     {
@@ -174,7 +197,7 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits pending bytes to the underlying buffer writer.
+    /// Commits the data to the <see cref="IBufferWriter{T}"/> of the writer. The <c>FlushAndGet...</c> methods call it automatically.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Flush()
@@ -203,9 +226,10 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits pending bytes and returns the written data as owned pooled memory.
+    /// Gets the written data as pooled memory that you own. Do not write to the writer after this call, but dispose it.
     /// </summary>
-    /// <returns>The written data. Return the memory to its pool after use.</returns>
+    /// <returns>The data. It stays valid after the writer is disposed. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public BytePool.RentedMemory FlushAndGetRentMemory()
     {
         if (this.bufferWriter == null)
@@ -232,9 +256,10 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits pending bytes and returns the written data as a byte array.
+    /// Gets a copy of the written data.
     /// </summary>
-    /// <returns>A byte array consisting of the written data.</returns>
+    /// <returns>A new array with the exact size.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public byte[] FlushAndGetArray()
     {
         if (this.bufferWriter == null)
@@ -253,9 +278,10 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits pending bytes and returns the written data as a read-only sequence.
+    /// Gets the written data without copying it.
     /// </summary>
-    /// <returns>A sequence of the written bytes, valid until the writer is reused or disposed.</returns>
+    /// <returns>The data. It is valid until the writer is used again or disposed.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public ReadOnlySequence<byte> FlushAndGetReadOnlySequence()
     {
         if (this.bufferWriter == null)
@@ -274,11 +300,12 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits pending bytes and returns the written data as a byte array.
+    /// Gets the written data. It is not copied if it fits in the initial buffer.
     /// </summary>
-    /// <param name="array">The byte array containing the written data.</param>
-    /// <param name="written">The total number of bytes written by the writer.</param>
-    /// <param name="isInitialBuffer"><see langword="true"/> if the byte array is the initial buffer.</param>
+    /// <param name="array">The array that contains the data. It can be larger than the data.</param>
+    /// <param name="written">The number of bytes that are valid.</param>
+    /// <param name="isInitialBuffer"><see langword="true"/> if the array is the initial buffer, which is valid until the writer is used again or disposed; <see langword="false"/> if it is a new array.</param>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public void FlushAndGetArray(out byte[] array, out int written, out bool isInitialBuffer)
     {
         if (this.bufferWriter == null)
@@ -302,10 +329,11 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits pending bytes and returns the written memory region.
+    /// Gets the written data. It is not copied if it fits in the initial buffer.
     /// </summary>
-    /// <param name="memory">The memory region consisting of the written data.</param>
-    /// <param name="isInitialBuffer"><see langword="true"/>: The memory region is a part of the initial buffer.</param>
+    /// <param name="memory">The data.</param>
+    /// <param name="isInitialBuffer"><see langword="true"/> if the memory is a part of the initial buffer, which is valid until the writer is used again or disposed; <see langword="false"/> if it is a new array.</param>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public void FlushAndGetMemory(out Memory<byte> memory, out bool isInitialBuffer)
     {
         if (this.bufferWriter == null)
@@ -327,10 +355,11 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits pending bytes and returns a read-only span of the written data.
+    /// Gets the written data. It is not copied if it is in one buffer.
     /// </summary>
-    /// <param name="span">A byte span consisting of the written data.</param>
-    /// <param name="isInitialBuffer"><see langword="true"/>: The byte span is a part of the initial buffer.</param>
+    /// <param name="span">The data. It is valid until the writer is used again or disposed.</param>
+    /// <param name="isInitialBuffer"><see langword="true"/> if the data is in the initial buffer.</param>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public void FlushAndGetReadOnlySpan(out ReadOnlySpan<byte> span, out bool isInitialBuffer)
     {
         if (this.bufferWriter == null)
@@ -372,9 +401,9 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Notifies that data is written to the output span.
+    /// Adds bytes that were written to the memory of <see cref="GetSpan(int)"/>.
     /// </summary>
-    /// <param name="count">The number of bytes written to the current span.</param>
+    /// <param name="count">The number of bytes.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
     public void Advance(int count)
     {
@@ -383,14 +412,14 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Gets the total number of bytes written by the writer.
+    /// Gets the number of bytes that have been written.
     /// </summary>
     public long Written => this.spanWritten + this.spanSize;
 
     /// <summary>
-    /// Writes a span of bytes to the buffer.
+    /// Writes bytes.
     /// </summary>
-    /// <param name="source">A source span.</param>
+    /// <param name="source">The bytes.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(scoped ReadOnlySpan<byte> source)
     {

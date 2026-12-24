@@ -14,8 +14,21 @@ using Tinyhand.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Registers closed types and dispatches serialization operations by their 32-bit type identifiers.
+/// Serializes values whose type is known only at run time. A type is represented by a 32-bit identifier, which you store together with the data.
 /// </summary>
+/// <remarks>
+/// Built-in types, types with a <see cref="TinyhandObjectAttribute"/>, and the types of their members are registered automatically. Register other closed generic types with <see cref="TinyhandRegisterAttribute"/>.<br/>
+/// The <c>Try...</c> methods throw no exceptions, and return the default value if the operation fails.<br/>
+/// An identifier can select every registered type. If it comes from a network or a user, accept only the identifiers that you expect, and use <see cref="TinyhandSerializerOptions.Security"/>.
+/// </remarks>
+/// <example>
+/// <code>
+/// object value = person;
+/// uint id = TinyhandTypeIdentifier.GetTypeIdentifier(value.GetType());
+/// var (_, body) = TinyhandTypeIdentifier.TrySerialize(id, value);
+/// object? copy = TinyhandTypeIdentifier.TryDeserialize(id, body);
+/// </code>
+/// </example>
 public static class TinyhandTypeIdentifier
 {
     private static readonly ConcurrentDictionary<uint, MethodClass> Methods = new();
@@ -85,50 +98,42 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Determines whether the specified type <typeparamref name="T"/> is registered with the serializer.
+    /// Determines whether a type is registered.
     /// </summary>
-    /// <typeparam name="T">The type to check for registration.</typeparam>
-    /// <returns>
-    /// <c>true</c> if the type is registered; otherwise, <c>false</c>.
-    /// </returns>
+    /// <typeparam name="T">The type.</typeparam>
+    /// <returns><see langword="true"/> if it is registered; otherwise, <see langword="false"/>.</returns>
     public static bool IsRegistered<T>()
     {
         return Volatile.Read(ref TypeCache<T>.Registered);
     }
 
     /// <summary>
-    /// Determines whether the specified <see cref="Type"/> is registered with the serializer.
+    /// Determines whether a type is registered.
     /// </summary>
-    /// <param name="type">The type to check for registration.</param>
-    /// <returns>
-    /// <c>true</c> if the type is registered; otherwise, <c>false</c>.
-    /// </returns>
+    /// <param name="type">The type.</param>
+    /// <returns><see langword="true"/> if it is registered; otherwise, <see langword="false"/>.</returns>
     public static bool IsRegistered(Type type)
     {
         return Methods.TryGetValue(GetTypeIdentifier(type), out var methods) && methods.Type == type;
     }
 
     /// <summary>
-    /// Determines whether the specified type identifier is registered with the serializer.
+    /// Determines whether there is a registered type for an identifier.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier to check for registration.</param>
-    /// <returns>
-    /// <c>true</c> if the type identifier is registered; otherwise, <c>false</c>.
-    /// </returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <returns><see langword="true"/> if it is registered; otherwise, <see langword="false"/>.</returns>
     public static bool IsRegistered(uint typeIdentifier)
     {
         return Methods.ContainsKey(typeIdentifier);
     }
 
     /// <summary>
-    /// Tries to serialize the specified value of type <typeparamref name="T"/> to a UTF-16 string.
+    /// Serializes a value to text.
     /// </summary>
-    /// <typeparam name="T">The type of the value to serialize.</typeparam>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// A tuple containing the type identifier and the serialized string, or the default tuple if serialization fails.
-    /// </returns>
+    /// <typeparam name="T">The type of the value. The type of the variable is used, not the type of the object.</typeparam>
+    /// <param name="value">The value.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
+    /// <returns>The identifier of the type and the text, or (0, null) if the type is not registered or the value cannot be serialized.</returns>
     public static (uint TypeIdentifier, string? Utf16) TrySerializeToString<T>(T value, TinyhandSerializerOptions? options = null)
     {
         if (!IsRegistered<T>())
@@ -147,14 +152,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to serialize the specified value of type <typeparamref name="T"/> using the registered type identifier.
+    /// Serializes a value to binary data.
     /// </summary>
-    /// <typeparam name="T">The type of the value to serialize.</typeparam>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// A tuple containing the type identifier and the serialized byte array, or the default tuple if serialization fails.
-    /// </returns>
+    /// <typeparam name="T">The type of the value. The type of the variable is used, not the type of the object. If they differ, use the overload with an identifier.</typeparam>
+    /// <param name="value">The value.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The identifier of the type and the data, or (0, null) if the type is not registered or the value cannot be serialized.</returns>
     public static (uint TypeIdentifier, byte[]? ByteArray) TrySerialize<T>(T value, TinyhandSerializerOptions? options = null)
     {
         if (!IsRegistered<T>())
@@ -174,14 +177,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to serialize the specified value using the given type identifier.
+    /// Serializes a value to binary data.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier associated with the value's type.</param>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// A tuple containing the type identifier and the serialized byte array, or the default tuple if serialization fails.
-    /// </returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="value">The value. It must have the type of the identifier.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The identifier of the type and the data, or (0, null) if the type is not registered or the value cannot be serialized.</returns>
     public static (uint TypeIdentifier, byte[]? ByteArray) TrySerialize(uint typeIdentifier, object value, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -201,14 +202,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to serialize the specified value of type <typeparamref name="T"/> using the registered type identifier.
+    /// Serializes a value to pooled memory.
     /// </summary>
-    /// <typeparam name="T">The type of the value to serialize.</typeparam>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// A tuple containing the type identifier and the serialized <see cref="BytePool.RentedMemory" />, or the default tuple if serialization fails.
-    /// </returns>
+    /// <typeparam name="T">The type of the value. The type of the variable is used, not the type of the object. If they differ, use the overload with an identifier.</typeparam>
+    /// <param name="value">The value.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The identifier of the type and the data, or the default value if the type is not registered or the value cannot be serialized. Call <c>Return()</c> of the data after use, and do not use the memory after that.</returns>
     public static (uint TypeIdentifier, BytePool.RentedMemory RentMemory) TrySerializeRentMemory<T>(T value, TinyhandSerializerOptions? options = null)
     {
         if (!IsRegistered<T>())
@@ -228,14 +227,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to serialize the specified value using the given type identifier.
+    /// Serializes a value to pooled memory.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier associated with the value's type.</param>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// A tuple containing the type identifier and the serialized <see cref="BytePool.RentedMemory" />, or the default tuple if serialization fails.
-    /// </returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="value">The value. It must have the type of the identifier.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The identifier of the type and the data, or the default value if the type is not registered or the value cannot be serialized. Call <c>Return()</c> of the data after use, and do not use the memory after that.</returns>
     public static (uint TypeIdentifier, BytePool.RentedMemory RentMemory) TrySerializeRentMemory(uint typeIdentifier, object value, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -255,16 +252,13 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to serialize the specified value using the given type identifier.
+    /// Serializes a value to a writer. The identifier is not written.
     /// </summary>
-    /// <remarks>If the serialization fails halfway, the writer keeps the bytes which were written before the failure.</remarks>
-    /// <param name="writer">The buffer writer to serialize with.</param>
-    /// <param name="typeIdentifier">The type identifier associated with the value's type.</param>
-    /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// <c>true</c> if the value was successfully serialized; otherwise, <c>false</c>.
-    /// </returns>
+    /// <param name="writer">The writer. If the operation fails, it can contain a part of the data.</param>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="value">The value. It must have the type of the identifier.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns><see langword="true"/> if the value was written; otherwise, <see langword="false"/>.</returns>
     public static bool TrySerialize(ref TinyhandWriter writer, uint typeIdentifier, object value, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -284,14 +278,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to deserialize the specified UTF-16 string into an object using the given type identifier.
+    /// Deserializes text.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier associated with the target type.</param>
-    /// <param name="utf16">The UTF-16 string to deserialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// The deserialized object, or <c>null</c> if deserialization fails.
-    /// </returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="utf16">The text.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
+    /// <returns>The value, or null if the type is not registered or the text is not valid.</returns>
     public static object? TryDeserializeFromString(uint typeIdentifier, ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -310,14 +302,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to parse the specified UTF-16 string with the registered parser of the type, or to deserialize it if the type has no parser.
+    /// Converts text to a value. If the type implements <see cref="IStringConvertible{T}"/>, text in the format of the type is also accepted.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier associated with the target type.</param>
-    /// <param name="utf16">The UTF-16 string to parse or deserialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// The object, or <c>null</c> if the text is not valid.
-    /// </returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="utf16">The text.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
+    /// <returns>The value, or null if the type is not registered or the text is not valid.</returns>
     public static object? TryParseOrDeserializeFromString(uint typeIdentifier, ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -336,14 +326,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to deserialize the specified byte source into an object using the given type identifier.
+    /// Deserializes binary data.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier associated with the target type.</param>
-    /// <param name="source">The byte source to deserialize.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// The deserialized object, or <c>null</c> if deserialization fails.
-    /// </returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="source">The binary data.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The value, or null if the type is not registered or the data is not valid.</returns>
     public static object? TryDeserialize(uint typeIdentifier, ReadOnlySpan<byte> source, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -362,14 +350,12 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Tries to deserialize the specified byte source into an object using the given type identifier.
+    /// Deserializes a value from a reader.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier associated with the target type.</param>
-    /// <param name="reader">The reader to deserialize from.</param>
-    /// <param name="options">The serializer options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>
-    /// The deserialized object, or <c>null</c> if deserialization fails.
-    /// </returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="reader">The reader at the start of the value. If the operation fails, its position is undefined.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The value, or null if the type is not registered or the data is not valid.</returns>
     public static object? TryDeserialize(uint typeIdentifier, ref TinyhandReader reader, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -388,11 +374,11 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Attempts to reconstruct a value for a registered type identifier.
+    /// Creates a value with default member values. See <see cref="TinyhandSerializer.Reconstruct{T}(TinyhandSerializerOptions?)"/>.
     /// </summary>
-    /// <param name="typeIdentifier">The type identifier associated with the target type.</param>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>The reconstructed value, or null if the type is unregistered or reconstruction fails.</returns>
+    /// <param name="typeIdentifier">The identifier of the type.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
+    /// <returns>The new value, or null if the type is not registered or the value cannot be created.</returns>
     public static object? TryReconstruct(uint typeIdentifier, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
@@ -411,10 +397,10 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Registers the specified type <typeparamref name="T"/> for type identifier mapping.
+    /// Registers a type. Generated code and <see cref="Resolvers.GeneratedResolver.SetFormatter{T}(ITinyhandFormatter{T})"/> call this method.
     /// </summary>
-    /// <typeparam name="T">The type to register for type identifier mapping.</typeparam>
-    /// <exception cref="InvalidOperationException">Another type with the same identifier is already registered.</exception>
+    /// <typeparam name="T">The type.</typeparam>
+    /// <exception cref="InvalidOperationException">Another type has the same identifier.</exception>
     public static void Register<T>()
     {
         if (Volatile.Read(ref TypeCache<T>.Registered))
@@ -431,8 +417,10 @@ public static class TinyhandTypeIdentifier
         Volatile.Write(ref TypeCache<T>.Registered, true);
     }
 
-    /// <summary>Registers a statically compiled parser for a string-convertible type.</summary>
-    /// <typeparam name="T">The serializable type providing a static parser.</typeparam>
+    /// <summary>
+    /// Registers a type that implements <see cref="IStringConvertible{T}"/>. This method is called by generated code.
+    /// </summary>
+    /// <typeparam name="T">The type.</typeparam>
     public static void RegisterStringConvertible<T>()
         where T : ITinyhandSerializable<T>, IStringConvertible<T>
     {
@@ -441,23 +429,24 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Gets the type identifier of the specified type <typeparamref name="T"/>.
+    /// Gets the identifier of a type. The type does not need to be registered.
     /// </summary>
-    /// <remarks>The identifier does not depend on the versions of .NET and of the assemblies, see <see cref="GetTypeIdentifier(Type)"/>.</remarks>
-    /// <typeparam name="T">The type for which to get the identifier.</typeparam>
-    /// <returns>The type identifier as a <see cref="uint"/>.</returns>
+    /// <typeparam name="T">The type.</typeparam>
+    /// <returns>The identifier.</returns>
+    /// <remarks>
+    /// The identifier is calculated from the names of the type and its type arguments, including namespaces. It does not depend on the versions of .NET and assemblies, but it changes if a type is renamed or moved to another namespace.
+    /// </remarks>
     public static uint GetTypeIdentifier<T>()
         => TypeCache<T>.Identifier;
 
     /// <summary>
-    /// Gets the type identifier for the specified <see cref="Type"/>.
+    /// Gets the identifier of a type. The type does not need to be registered.
     /// </summary>
+    /// <param name="type">The type.</param>
+    /// <returns>The identifier.</returns>
     /// <remarks>
-    /// The identifier is derived from the names of the type and its type arguments, including the namespaces but not the assemblies.<br/>
-    /// It does not depend on the versions of .NET and of the assemblies, and changes only if one of these types is renamed or moved to another namespace.
+    /// The identifier is calculated from the names of the type and its type arguments, including namespaces. It does not depend on the versions of .NET and assemblies, but it changes if a type is renamed or moved to another namespace.
     /// </remarks>
-    /// <param name="type">The type for which to get the identifier.</param>
-    /// <returns>The type identifier as a <see cref="uint"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint GetTypeIdentifier(Type type)
         => TypeToTypeIdentifier.GetOrAdd(type, static x => (uint)Arc.Crypto.FarmHash.Hash64(x.ToString())); // Not Type.FullName, which contains the assembly versions of the type arguments.

@@ -5,16 +5,23 @@ using System;
 namespace Tinyhand;
 
 /// <summary>
-/// Bounds the input and declared sizes processed by one reader and its copies.
-/// Element counts are not heap-byte limits: element sizes and collection overhead depend on the target schema.
-/// These limits do not bound allocations or side effects performed by application constructors or custom formatters.
+/// Specifies the size limits for deserialization. Instances are immutable: start with a static property, and change limits with <c>with</c>.
 /// </summary>
+/// <remarks>
+/// Data that exceeds a limit causes a <see cref="TinyhandException"/>. Set the limits with <see cref="TinyhandSecurity.WithLimits(TinyhandDeserializationLimits)"/>.<br/>
+/// The limits apply to reading only. Larger data is written without an error, but cannot be read until the limits are raised.<br/>
+/// The limits do not include memory that is allocated by constructors, callbacks, and custom formatters. Negative values cause an <see cref="ArgumentOutOfRangeException"/>.
+/// </remarks>
 public sealed record TinyhandDeserializationLimits
 {
-    /// <summary>Gets unrestricted size limits. Use only when the caller enforces appropriate resource bounds.</summary>
+    /// <summary>
+    /// Gets limits that allow all sizes. Use them only if the size of the data is checked in another way.
+    /// </summary>
     public static TinyhandDeserializationLimits Unrestricted { get; } = new();
 
-    /// <summary>Gets finite defaults for trusted sources, including larger local datasets. Applications can adjust them with a record copy.</summary>
+    /// <summary>
+    /// Gets the limits of <see cref="TinyhandSecurity.TrustedData"/>.
+    /// </summary>
     public static TinyhandDeserializationLimits TrustedData { get; } = new()
     {
         MaximumInputBytes = 64 * 1024 * 1024,
@@ -26,7 +33,9 @@ public sealed record TinyhandDeserializationLimits
         MaximumTotalPayloadBytes = 128 * 1024 * 1024,
     };
 
-    /// <summary>Gets finite defaults for network input. Applications can use a record copy to adjust them.</summary>
+    /// <summary>
+    /// Gets the limits of <see cref="TinyhandSecurity.UntrustedData"/>.
+    /// </summary>
     public static TinyhandDeserializationLimits UntrustedData { get; } = new()
     {
         MaximumInputBytes = 16 * 1024 * 1024,
@@ -39,33 +48,47 @@ public sealed record TinyhandDeserializationLimits
         MaximumTotalCollectionBytes = 64 * 1024 * 1024,
     };
 
-    /// <summary>Gets the maximum size of the original input or buffered stream, in bytes.</summary>
+    /// <summary>
+    /// Gets the maximum size of the input, in bytes: 64 MiB for trusted data, and 16 MiB for untrusted data.
+    /// </summary>
     public int MaximumInputBytes { get; init => field = Nonnegative(value); } = int.MaxValue;
 
-    /// <summary>Gets the cumulative maximum LZ4 output size, in bytes, before buffers are requested.</summary>
+    /// <summary>
+    /// Gets the maximum total size of decompressed LZ4 data, in bytes: 128 MiB for trusted data, and 64 MiB for untrusted data.
+    /// </summary>
     public int MaximumDecompressedBytes { get; init => field = Nonnegative(value); } = int.MaxValue;
 
-    /// <summary>Gets the maximum array length or map pair count, including generated object containers.</summary>
+    /// <summary>
+    /// Gets the maximum number of elements of one array, or of pairs of one map: 2,097,152 for trusted data, and 65,536 for untrusted data.
+    /// </summary>
     public int MaximumCollectionLength { get; init => field = Nonnegative(value); } = int.MaxValue;
 
-    /// <summary>Gets the cumulative declared element count. Each map pair counts as two elements.</summary>
+    /// <summary>
+    /// Gets the maximum number of elements of all arrays and maps. A pair of a map counts as two. The value is 4,194,304 for trusted data, and 1,048,576 for untrusted data.
+    /// </summary>
     public long MaximumTotalElements { get; init => field = Nonnegative(value); } = long.MaxValue;
 
-    /// <summary>Gets the cumulative logical storage budget for collection elements, measured as count times the in-memory element size.</summary>
+    /// <summary>
+    /// Gets the maximum memory for the elements of all collections, in bytes (the number of elements multiplied by the size of an element). There is no limit for trusted data, and 64 MiB for untrusted data.
+    /// </summary>
     /// <remarks>
-    /// Standard and generated collection formatters charge this before allocation or reuse mutation.
-    /// Reused storage is charged too. This excludes collection overhead, referenced objects, and application constructors;
-    /// it is not a bound on total managed-heap usage. Binary payloads are covered by the separate payload limits.
+    /// Objects that the elements refer to, and the overhead of the collections, are not included.
     /// </remarks>
     public long MaximumTotalCollectionBytes { get; init => field = Nonnegative(value); } = long.MaxValue;
 
-    /// <summary>Gets the maximum encoded byte length of a string or identifier, before decoding.</summary>
+    /// <summary>
+    /// Gets the maximum size of one string, in UTF-8 bytes: 16 MiB for trusted and untrusted data.
+    /// </summary>
     public int MaximumStringBytes { get; init => field = Nonnegative(value); } = int.MaxValue;
 
-    /// <summary>Gets the maximum byte length of a binary or extension payload.</summary>
+    /// <summary>
+    /// Gets the maximum size of one binary value or extension value, in bytes: 64 MiB for trusted data, and 16 MiB for untrusted data.
+    /// </summary>
     public int MaximumBinaryBytes { get; init => field = Nonnegative(value); } = int.MaxValue;
 
-    /// <summary>Gets the cumulative encoded byte lengths of strings, binary values, and extensions.</summary>
+    /// <summary>
+    /// Gets the maximum total size of all strings, binary values, and extension values, in bytes: 128 MiB for trusted data, and 64 MiB for untrusted data.
+    /// </summary>
     public long MaximumTotalPayloadBytes { get; init => field = Nonnegative(value); } = long.MaxValue;
 
     internal bool IsUnrestricted => ReferenceEquals(this, Unrestricted);

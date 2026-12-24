@@ -12,11 +12,10 @@ using Arc.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Writes group delimiters, indentation, and line breaks when converting binary data to Tinyhand text.
+/// Writes braces, line breaks, and indentation when binary data is converted to text. It is needed only for <see cref="TinyhandTreeConverter.FromReaderToUtf8"/>.
 /// </summary>
 /// <remarks>
-/// Indented modes defer closing and opening delimiters until the next value, then emit line breaks and "+ " markers.
-/// Empty groups are written immediately, so the pending state consists of closing delimiters followed by opening delimiters.
+/// Layouts with indentation postpone the start and the end of a group until the next value, and then write line breaks and <c>+ </c> markers. Pass the writer by reference, and do not copy it.
 /// </remarks>
 public ref struct TinyhandGroupWriter
 {
@@ -27,6 +26,9 @@ public ref struct TinyhandGroupWriter
 
     private const int MaxIndent = TinyhandGroupStack.MaxDepth;
 
+    /// <summary>
+    /// The layout of the text.
+    /// </summary>
     public readonly TinyhandComposeOption ComposeOption;
 
     private readonly bool enableIndent;
@@ -35,14 +37,24 @@ public ref struct TinyhandGroupWriter
     private int opens;
     private int lfCount;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TinyhandGroupWriter"/> struct.
+    /// </summary>
+    /// <param name="composeOption">The layout of the text.</param>
     public TinyhandGroupWriter(TinyhandComposeOption composeOption)
     {
         this.ComposeOption = composeOption;
         this.enableIndent = composeOption == TinyhandComposeOption.Standard || composeOption == TinyhandComposeOption.UseContextualInformation;
     }
 
+    /// <summary>
+    /// Gets a value indicating whether the layout uses line breaks and indentation.
+    /// </summary>
     public bool IsIndentEnabled => this.enableIndent;
 
+    /// <summary>
+    /// Gets the current number of indentation levels.
+    /// </summary>
     public int IndentLevel => this.indents;
 
     /// <summary>
@@ -50,6 +62,9 @@ public ref struct TinyhandGroupWriter
     /// </summary>
     internal bool HasPending => (this.closes | this.opens | this.lfCount) != 0;
 
+    /// <summary>
+    /// Adds a line break. It is written before the next value.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddLineFeed()
     {
@@ -82,6 +97,10 @@ public ref struct TinyhandGroupWriter
         }
     }
 
+    /// <summary>
+    /// Starts a group. Without indentation, <c>{</c> is written immediately.
+    /// </summary>
+    /// <param name="writer">The writer that receives the text.</param>
     public void ProcessStartGroup(ref TinyhandRawWriter writer)
     {
         if (!this.enableIndent)
@@ -93,6 +112,10 @@ public ref struct TinyhandGroupWriter
         this.opens++;
     }
 
+    /// <summary>
+    /// Ends a group. Without indentation, <c>}</c> is written immediately.
+    /// </summary>
+    /// <param name="writer">The writer that receives the text.</param>
     public void ProcessEndGroup(ref TinyhandRawWriter writer)
     {
         if (!this.enableIndent)
@@ -114,9 +137,9 @@ public ref struct TinyhandGroupWriter
     }
 
     /// <summary>
-    /// Writes the pending brackets and line feed.
+    /// Writes the postponed line breaks and the indentation.
     /// </summary>
-    /// <param name="writer">The writer.</param>
+    /// <param name="writer">The writer that receives the text.</param>
     public void Flush(ref TinyhandRawWriter writer)
     {
         if (!this.HasPending)

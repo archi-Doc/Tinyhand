@@ -18,6 +18,11 @@ namespace Tinyhand.Formatters;
 /// </content>
 public static partial class Builtin
 {
+    /// <summary>
+    /// Writes an array of <see cref="byte"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt8Array(ref TinyhandWriter writer, byte[]? value)
     {
@@ -31,6 +36,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="byte"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static byte[]? DeserializeUInt8Array(ref TinyhandReader reader)
     {
@@ -53,6 +63,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="byte"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt8List(ref TinyhandWriter writer, List<byte>? value)
     {
@@ -66,6 +81,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="byte"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<byte>? DeserializeUInt8List(ref TinyhandReader reader)
     {
@@ -87,6 +107,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="byte"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static byte[]? CloneUInt8Array(byte[]? value)
     {
@@ -107,6 +132,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="sbyte"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt8Array(ref TinyhandWriter writer, sbyte[]? value)
     {
@@ -120,6 +150,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="sbyte"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static sbyte[]? DeserializeInt8Array(ref TinyhandReader reader)
     {
@@ -142,6 +177,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="sbyte"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt8List(ref TinyhandWriter writer, List<sbyte>? value)
     {
@@ -155,6 +195,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="sbyte"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<sbyte>? DeserializeInt8List(ref TinyhandReader reader)
     {
@@ -176,6 +221,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="sbyte"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static sbyte[]? CloneInt8Array(sbyte[]? value)
     {
@@ -196,6 +246,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="ushort"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt16Array(ref TinyhandWriter writer, ushort[]? value)
     {
@@ -209,6 +264,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="ushort"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static ushort[]? DeserializeUInt16Array(ref TinyhandReader reader)
     {
@@ -231,6 +291,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="ushort"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt16List(ref TinyhandWriter writer, List<ushort>? value)
     {
@@ -244,6 +309,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="ushort"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<ushort>? DeserializeUInt16List(ref TinyhandReader reader)
     {
@@ -265,6 +335,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="ushort"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static ushort[]? CloneUInt16Array(ushort[]? value)
     {
@@ -285,6 +360,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="short"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt16Array(ref TinyhandWriter writer, short[]? value)
     {
@@ -298,6 +378,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="short"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static short[]? DeserializeInt16Array(ref TinyhandReader reader)
     {
@@ -320,6 +405,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="short"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt16List(ref TinyhandWriter writer, List<short>? value)
     {
@@ -333,6 +423,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="short"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<short>? DeserializeInt16List(ref TinyhandReader reader)
     {
@@ -354,6 +449,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="short"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static short[]? CloneInt16Array(short[]? value)
     {
@@ -374,6 +474,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="uint"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt32Array(ref TinyhandWriter writer, uint[]? value)
     {
@@ -387,6 +492,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="uint"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static uint[]? DeserializeUInt32Array(ref TinyhandReader reader)
     {
@@ -409,6 +519,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="uint"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt32List(ref TinyhandWriter writer, List<uint>? value)
     {
@@ -422,6 +537,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="uint"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<uint>? DeserializeUInt32List(ref TinyhandReader reader)
     {
@@ -443,6 +563,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="uint"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static uint[]? CloneUInt32Array(uint[]? value)
     {
@@ -463,6 +588,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="int"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt32Array(ref TinyhandWriter writer, int[]? value)
     {
@@ -476,6 +606,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="int"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int[]? DeserializeInt32Array(ref TinyhandReader reader)
     {
@@ -498,6 +633,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="int"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt32List(ref TinyhandWriter writer, List<int>? value)
     {
@@ -511,6 +651,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="int"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<int>? DeserializeInt32List(ref TinyhandReader reader)
     {
@@ -532,6 +677,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="int"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int[]? CloneInt32Array(int[]? value)
     {
@@ -552,6 +702,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="ulong"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt64Array(ref TinyhandWriter writer, ulong[]? value)
     {
@@ -565,6 +720,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="ulong"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static ulong[]? DeserializeUInt64Array(ref TinyhandReader reader)
     {
@@ -587,6 +747,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="ulong"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt64List(ref TinyhandWriter writer, List<ulong>? value)
     {
@@ -600,6 +765,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="ulong"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<ulong>? DeserializeUInt64List(ref TinyhandReader reader)
     {
@@ -621,6 +791,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="ulong"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static ulong[]? CloneUInt64Array(ulong[]? value)
     {
@@ -641,6 +816,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="long"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt64Array(ref TinyhandWriter writer, long[]? value)
     {
@@ -654,6 +834,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="long"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static long[]? DeserializeInt64Array(ref TinyhandReader reader)
     {
@@ -676,6 +861,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="long"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt64List(ref TinyhandWriter writer, List<long>? value)
     {
@@ -689,6 +879,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="long"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<long>? DeserializeInt64List(ref TinyhandReader reader)
     {
@@ -710,6 +905,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="long"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static long[]? CloneInt64Array(long[]? value)
     {
@@ -730,6 +930,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="float"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeSingleArray(ref TinyhandWriter writer, float[]? value)
     {
@@ -743,6 +948,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="float"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static float[]? DeserializeSingleArray(ref TinyhandReader reader)
     {
@@ -765,6 +975,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="float"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeSingleList(ref TinyhandWriter writer, List<float>? value)
     {
@@ -778,6 +993,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="float"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<float>? DeserializeSingleList(ref TinyhandReader reader)
     {
@@ -799,6 +1019,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="float"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static float[]? CloneSingleArray(float[]? value)
     {
@@ -819,6 +1044,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="double"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeDoubleArray(ref TinyhandWriter writer, double[]? value)
     {
@@ -832,6 +1062,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="double"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static double[]? DeserializeDoubleArray(ref TinyhandReader reader)
     {
@@ -854,6 +1089,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="double"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeDoubleList(ref TinyhandWriter writer, List<double>? value)
     {
@@ -867,6 +1107,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="double"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<double>? DeserializeDoubleList(ref TinyhandReader reader)
     {
@@ -888,6 +1133,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="double"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static double[]? CloneDoubleArray(double[]? value)
     {
@@ -908,6 +1158,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="bool"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeBooleanArray(ref TinyhandWriter writer, bool[]? value)
     {
@@ -921,6 +1176,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="bool"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static bool[]? DeserializeBooleanArray(ref TinyhandReader reader)
     {
@@ -943,6 +1203,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="bool"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeBooleanList(ref TinyhandWriter writer, List<bool>? value)
     {
@@ -956,6 +1221,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="bool"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<bool>? DeserializeBooleanList(ref TinyhandReader reader)
     {
@@ -977,6 +1247,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="bool"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static bool[]? CloneBooleanArray(bool[]? value)
     {
@@ -997,6 +1272,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="char"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeCharArray(ref TinyhandWriter writer, char[]? value)
     {
@@ -1010,6 +1290,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="char"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static char[]? DeserializeCharArray(ref TinyhandReader reader)
     {
@@ -1032,6 +1317,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="char"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeCharList(ref TinyhandWriter writer, List<char>? value)
     {
@@ -1045,6 +1335,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="char"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<char>? DeserializeCharList(ref TinyhandReader reader)
     {
@@ -1066,6 +1361,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="char"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static char[]? CloneCharArray(char[]? value)
     {
@@ -1086,6 +1386,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="DateTime"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeDateTimeArray(ref TinyhandWriter writer, DateTime[]? value)
     {
@@ -1099,6 +1404,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="DateTime"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static DateTime[]? DeserializeDateTimeArray(ref TinyhandReader reader)
     {
@@ -1121,6 +1431,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="DateTime"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeDateTimeList(ref TinyhandWriter writer, List<DateTime>? value)
     {
@@ -1134,6 +1449,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="DateTime"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<DateTime>? DeserializeDateTimeList(ref TinyhandReader reader)
     {
@@ -1155,6 +1475,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="DateTime"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static DateTime[]? CloneDateTimeArray(DateTime[]? value)
     {
@@ -1175,6 +1500,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="Int128"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt128Array(ref TinyhandWriter writer, Int128[]? value)
     {
@@ -1188,6 +1518,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="Int128"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static Int128[]? DeserializeInt128Array(ref TinyhandReader reader)
     {
@@ -1210,6 +1545,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="Int128"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeInt128List(ref TinyhandWriter writer, List<Int128>? value)
     {
@@ -1223,6 +1563,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="Int128"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<Int128>? DeserializeInt128List(ref TinyhandReader reader)
     {
@@ -1244,6 +1589,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="Int128"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static Int128[]? CloneInt128Array(Int128[]? value)
     {
@@ -1264,6 +1614,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of <see cref="UInt128"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt128Array(ref TinyhandWriter writer, UInt128[]? value)
     {
@@ -1277,6 +1632,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="UInt128"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static UInt128[]? DeserializeUInt128Array(ref TinyhandReader reader)
     {
@@ -1299,6 +1659,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="UInt128"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeUInt128List(ref TinyhandWriter writer, List<UInt128>? value)
     {
@@ -1312,6 +1677,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="UInt128"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<UInt128>? DeserializeUInt128List(ref TinyhandReader reader)
     {
@@ -1333,6 +1703,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="UInt128"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static UInt128[]? CloneUInt128Array(UInt128[]? value)
     {

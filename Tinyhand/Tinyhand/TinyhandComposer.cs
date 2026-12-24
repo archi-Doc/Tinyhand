@@ -10,17 +10,41 @@ using Tinyhand.Tree;
 
 namespace Tinyhand;
 
+/// <summary>
+/// Specifies the layout of Tinyhand text.
+/// </summary>
 public enum TinyhandComposeOption
 {
+    /// <summary>
+    /// Text with line breaks and indentation, for configuration files and people.
+    /// </summary>
     Standard,
+
+    /// <summary>
+    /// Text with the comments and line breaks of the original text. Use it for a syntax tree that was parsed with <see cref="TinyhandParserOptions.ContextualInformation"/>.
+    /// </summary>
+    /// <remarks>
+    /// The rest of the layout can change: indented groups are written with braces, and line breaks are written as <c>\n</c>.
+    /// </remarks>
     UseContextualInformation,
+
+    /// <summary>
+    /// Text on one line. The braces around the whole text are omitted for types with a <see cref="TinyhandObjectAttribute"/>.
+    /// </summary>
     Simple,
+
+    /// <summary>
+    /// Text on one line, including the braces around the whole text. Read the text with the same options.
+    /// </summary>
     Strict,
 }
 
 /// <summary>
-/// Converts a Tinyhand syntax tree to UTF-8 bytes or a UTF-16 string.
+/// Converts a syntax tree to Tinyhand text. To convert an object to text, use <see cref="TinyhandSerializer.SerializeToString{T}(T, TinyhandSerializerOptions?)"/>.
 /// </summary>
+/// <remarks>
+/// The braces of the top-level group are not written, with every <see cref="TinyhandComposeOption"/>.
+/// </remarks>
 public static class TinyhandComposer
 {
     private const int InitialBufferLength = 32 * 1024;
@@ -28,6 +52,12 @@ public static class TinyhandComposer
     [ThreadStatic]
     private static byte[]? initialBuffer;
 
+    /// <summary>
+    /// Converts a syntax tree to a string.
+    /// </summary>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="option">The layout of the text.</param>
+    /// <returns>The text.</returns>
     public static string ComposeToString(Element element, TinyhandComposeOption option = TinyhandComposeOption.Standard)
     {
         initialBuffer ??= new byte[InitialBufferLength];
@@ -45,6 +75,12 @@ public static class TinyhandComposer
         }
     }
 
+    /// <summary>
+    /// Converts a syntax tree to UTF-8 text.
+    /// </summary>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="option">The layout of the text.</param>
+    /// <returns>The text.</returns>
     public static byte[] Compose(Element element, TinyhandComposeOption option = TinyhandComposeOption.Standard)
     {
         if (initialBuffer == null)
@@ -64,6 +100,12 @@ public static class TinyhandComposer
         }
     }
 
+    /// <summary>
+    /// Converts a syntax tree to UTF-8 text, and writes it to a buffer writer.
+    /// </summary>
+    /// <param name="bufferWriter">The buffer writer that receives the text.</param>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="option">The layout of the text.</param>
     public static void Compose(IBufferWriter<byte> bufferWriter, Element element, TinyhandComposeOption option = TinyhandComposeOption.Standard)
     {
         var writer = new TinyhandRawWriter(bufferWriter);

@@ -26,8 +26,12 @@ using Tinyhand.Tree;
 namespace Tinyhand;
 
 /// <summary>
-/// Converts between Tinyhand binary data, UTF-8 text, and syntax trees.
+/// Converts between binary data, UTF-8 text, and syntax trees without a model type.
 /// </summary>
+/// <remarks>
+/// To convert between text and binary data of a known type, <see cref="TinyhandSerializer"/> is easier to use.<br/>
+/// Exceptions are not wrapped: invalid binary data causes a <see cref="TinyhandException"/>, an <see cref="System.IO.EndOfStreamException"/>, or an <see cref="MessagePack.LZ4.LZ4Exception"/>.
+/// </remarks>
 public static partial class TinyhandTreeConverter
 {
     private const int InitialBufferSize = 32 * 1024;
@@ -75,16 +79,14 @@ public static partial class TinyhandTreeConverter
     #region BinaryToUtf8
 
     /// <summary>
-    /// Converts Tinyhand binary data to UTF-8 text.
+    /// Converts binary data to UTF-8 text. LZ4-compressed data is decompressed automatically.
     /// </summary>
-    /// <param name="span">A byte span to convert.</param>
-    /// <param name="writer">TinyhandRawWriter.</param>
-    /// <param name="options">The options, or <see langword="null"/> to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the top level bracket.</param>
+    /// <param name="span">The binary data.</param>
+    /// <param name="writer">The writer that receives the text.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>. The layout and the security limits are used.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the whole text.</param>
     /// <remarks>
-    /// Applies the input-size and LZ4 output-size limits in the security policy. The iterative text renderer
-    /// does not apply object-graph depth, collection, or payload limits to the rendered content.
-    /// Use <see cref="FromBinaryToElement"/> when those additional deserialization limits are required.
+    /// Only the limits for the size of the input and of the decompressed data are applied. To apply also the limits for nested values, collections, and strings, use <see cref="FromBinaryToElement"/>.
     /// </remarks>
     public static void FromBinaryToUtf8(ReadOnlySpan<byte> span, ref TinyhandRawWriter writer, TinyhandSerializerOptions? options, bool omitTopLevelBracket = false)
     {
@@ -119,14 +121,14 @@ public static partial class TinyhandTreeConverter
     }
 
     /// <summary>
-    /// Reads one binary value and writes its Tinyhand text representation.
+    /// Reads one value from a reader, and writes it as UTF-8 text.
     /// </summary>
-    /// <param name="reader">TinyhandReader which has a sequence of byte.</param>
-    /// <param name="writer">TinyhandRawWriter.</param>
-    /// <param name="groupWriter">TinyhandGroupWriter.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the top level bracket.</param>
-    /// <param name="convertToIdentifier">Convert a string to an identifier if possible.</param>
-    /// <returns>Returns <see langword="true"/> if the content is primitive type; otherwise, <see langword="false"/>.</returns>
+    /// <param name="reader">The reader at the start of the value.</param>
+    /// <param name="writer">The writer that receives the text.</param>
+    /// <param name="groupWriter">The writer for braces and indentation. Use the same instance for all values of the text.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the whole text.</param>
+    /// <param name="convertToIdentifier"><see langword="true"/> to write a string without quotation marks if possible, as for the keys of a map.</param>
+    /// <returns><see langword="true"/> if the value is a single value; <see langword="false"/> if it is an array or a map.</returns>
     public static bool FromReaderToUtf8(scoped ref TinyhandReader reader, ref TinyhandRawWriter writer, scoped ref TinyhandGroupWriter groupWriter, bool omitTopLevelBracket = false, bool convertToIdentifier = false)
     {
         var fork = reader.Fork();
@@ -1205,12 +1207,12 @@ AfterElement:
     }
 
     /// <summary>
-    /// Get the Line/BytePosition from binary position.
+    /// Finds the position in UTF-8 text that belongs to a position in the binary data that was created from the text. Use it to report the location of an error.
     /// </summary>
-    /// <param name="utf8">UTF-8 text.</param>
-    /// <param name="position">The byte position.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> if the binary was created with the top level bracket omitted.</param>
-    /// <returns>Returns a <see cref="TinyhandUtf8LinePosition"/> representing the line and byte position in the UTF-8 text of the atom that starts at or before <paramref name="position"/>.</returns>
+    /// <param name="utf8">The UTF-8 text.</param>
+    /// <param name="position">The position in the binary data, in bytes.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
+    /// <returns>The position of the value that contains the byte, or the default value if there is none.</returns>
     public static TinyhandUtf8LinePosition GetTextPositionFromBinaryPosition(ReadOnlySpan<byte> utf8, long position, bool omitTopLevelBracket = false)
     {
         var positions = new List<AtomPosition>();
@@ -1255,11 +1257,12 @@ AfterElement:
     }
 
     /// <summary>
-    /// Converts UTF-8 text to a sequence of byte.
+    /// Converts UTF-8 text to binary data.
     /// </summary>
-    /// <param name="utf8">UTF-8 text.</param>
-    /// <param name="writer">TinyhandRawWriter.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> if the input omits its outer group delimiters.</param>
+    /// <param name="utf8">The UTF-8 text.</param>
+    /// <param name="writer">The writer that receives the binary data.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, ref TinyhandWriter writer, bool omitTopLevelBracket = false)
     {
         var buffer = BinaryBuffer.Acquire();
@@ -1673,11 +1676,11 @@ AfterElement:
     #region Element
 
     /// <summary>
-    /// Converts a Tinyhand syntax tree to binary data.
+    /// Converts a syntax tree to binary data.
     /// </summary>
-    /// <param name="element">Element to convert.</param>
-    /// <param name="byteArray">A byte array converted from an element.</param>
-    /// <param name="options">The serialization options.</param>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="byteArray">The binary data in a new array.</param>
+    /// <param name="options">The options. They have no effect at present, and the data is never compressed.</param>
     public static void FromElementToBinary(Element element, out byte[] byteArray, TinyhandSerializerOptions options)
     {
         if (initialBuffer == null)
@@ -1698,12 +1701,12 @@ AfterElement:
     }
 
     /// <summary>
-    /// Finds the syntax node corresponding to a serialized byte position.
+    /// Finds the element that belongs to a position in the binary data that was created from a syntax tree.
     /// </summary>
-    /// <param name="element">Element to search.</param>
-    /// <param name="position">The byte position.</param>
-    /// <param name="options">The serialization options.</param>
-    /// <returns>The matching node, or null if no node matches.</returns>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="position">The number of bytes that were read, including at least the first byte of the value. See <see cref="TinyhandReader.Consumed"/>.</param>
+    /// <param name="options">The options. They have no effect at present.</param>
+    /// <returns>The element, or null if there is none.</returns>
     public static Element? GetElementFromPosition(Element element, long position, TinyhandSerializerOptions options)
     {
         if (initialBuffer == null)
@@ -1954,11 +1957,11 @@ AfterElement:
     }
 
     /// <summary>
-    /// Converts Tinyhand binary data to a syntax tree.
+    /// Converts binary data to a syntax tree. LZ4-compressed data is decompressed automatically.
     /// </summary>
-    /// <param name="byteArray">A byte array to convert.</param>
-    /// <param name="element">Element converted from a byte array.</param>
-    /// <param name="options">The serialization options.</param>
+    /// <param name="byteArray">The binary data.</param>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="options">The options. The security limits are used.</param>
     public static void FromBinaryToElement(byte[] byteArray, out Element element, TinyhandSerializerOptions options)
     {
         TinyhandReader.DeserializationBudget budget = default;
@@ -2003,11 +2006,11 @@ AfterElement:
     }
 
     /// <summary>
-    /// Converts a sequence of byte to an Element using TinyhandReader.
+    /// Reads one value from a reader, and converts it to a syntax tree.
     /// </summary>
-    /// <param name="reader">TinyhandReader which has a sequence of byte.</param>
-    /// <param name="element">Output element.</param>
-    /// <param name="options">The serialization options.</param>
+    /// <param name="reader">The reader at the start of the value.</param>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="options">The options. The security limits are used.</param>
     public static void FromReaderToElement(ref TinyhandReader reader, out Element element, TinyhandSerializerOptions options)
     {
         reader.ApplySecurity(options.Security);

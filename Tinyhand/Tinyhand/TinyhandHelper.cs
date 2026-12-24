@@ -17,7 +17,7 @@ using Arc.Collections;
 namespace Tinyhand;
 
 /// <summary>
-/// Provides Tinyhand text encoding, escaping, keyword, and Unicode helpers.
+/// Provides methods for UTF-8 text, escape sequences, and reserved words. The library uses them itself.
 /// </summary>
 public static class TinyhandHelper
 {
@@ -44,10 +44,21 @@ public static class TinyhandHelper
         }
     }
 
+    /// <summary>
+    /// Gets the words that must be quoted as text. The value is 1 for <c>null</c>, <c>true</c>, and <c>false</c>, and 2 for the names of modifiers.
+    /// </summary>
     public static Utf8Hashtable<int> ReservedTable { get; } = new();
 
+    /// <summary>
+    /// Gets the names of the modifiers in lowercase letters, without <c>&amp;</c>.
+    /// </summary>
     public static Utf8Hashtable<TinyhandModifierType> ModifierTable { get; } = new();
 
+    /// <summary>
+    /// Throws the exception for an object that cannot be created because the service provider does not know its type. This method is called by generated code.
+    /// </summary>
+    /// <param name="type">The type of the object.</param>
+    /// <exception cref="TinyhandException">This exception is always thrown.</exception>
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void ThrowNoServiceException(Type type)
@@ -55,7 +66,12 @@ public static class TinyhandHelper
         throw new TinyhandException($"There is no service of type: {type.FullName}");
     }
 
-    /// <summary>Unescapes UTF-8 text into a new array and returns a span over it.</summary>
+    /// <summary>
+    /// Replaces the escape sequences of a string with the characters that they represent.
+    /// </summary>
+    /// <param name="utf8Source">The content of a quoted string as UTF-8 text, without quotation marks.</param>
+    /// <returns>The result in a new array.</returns>
+    /// <exception cref="TinyhandException">An escape sequence is not valid.</exception>
     public static ReadOnlySpan<byte> GetUnescapedSpan(ReadOnlySpan<byte> utf8Source)
     {
         // The escaped name is always >= than the unescaped, so it is safe to use escaped name for the buffer length.
@@ -80,37 +96,50 @@ public static class TinyhandHelper
         }
     }
 
+    /// <summary>
+    /// The encoding for text. It writes no byte order mark, and throws an exception for invalid text.
+    /// </summary>
     // Reject any invalid UTF-8 data rather than silently replacing.
     public static readonly UTF8Encoding Utf8Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is between
-    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
+    /// Determines whether a value is in a range.
     /// </summary>
+    /// <param name="value">The value.</param>
+    /// <param name="lowerBound">The smallest value of the range.</param>
+    /// <param name="upperBound">The largest value of the range.</param>
+    /// <returns><see langword="true"/> if the value is in the range; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsInRangeInclusive(uint value, uint lowerBound, uint upperBound)
         => (value - lowerBound) <= (upperBound - lowerBound);
 
     /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is between
-    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
+    /// Determines whether a value is in a range.
     /// </summary>
+    /// <param name="value">The value.</param>
+    /// <param name="lowerBound">The smallest value of the range.</param>
+    /// <param name="upperBound">The largest value of the range.</param>
+    /// <returns><see langword="true"/> if the value is in the range; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsInRangeInclusive(int value, int lowerBound, int upperBound)
         => (uint)(value - lowerBound) <= (uint)(upperBound - lowerBound);
 
     /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is between
-    /// <paramref name="lowerBound"/> and <paramref name="upperBound"/>, inclusive.
+    /// Determines whether a value is in a range.
     /// </summary>
+    /// <param name="value">The value.</param>
+    /// <param name="lowerBound">The smallest value of the range.</param>
+    /// <param name="upperBound">The largest value of the range.</param>
+    /// <returns><see langword="true"/> if the value is in the range; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsInRangeInclusive(long value, long lowerBound, long upperBound)
         => (ulong)(value - lowerBound) <= (ulong)(upperBound - lowerBound);
 
     /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is a valid Unicode scalar
-    /// value, i.e., is in [ U+0000..U+D7FF ], inclusive; or [ U+E000..U+10FFFF ], inclusive.
+    /// Determines whether a value is a valid Unicode code point that is not a surrogate.
     /// </summary>
+    /// <param name="value">The code point.</param>
+    /// <returns><see langword="true"/> if it is valid; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsValidUnicodeScalar(uint value)
     {
@@ -123,12 +152,18 @@ public static class TinyhandHelper
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="value"/> is in the range [0..9].
-    /// Otherwise, returns <see langword="false"/>.
+    /// Determines whether a character is a decimal digit (0 to 9).
     /// </summary>
-    /// <returns>True if the value is in the range [0..9].</returns>
+    /// <param name="value">The character as a UTF-8 byte.</param>
+    /// <returns><see langword="true"/> if it is a digit; otherwise, <see langword="false"/>.</returns>
     public static bool IsDigit(byte value) => (uint)(value - '0') <= '9' - '0';
 
+    /// <summary>
+    /// Gets the size of text in UTF-8.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <returns>The number of bytes.</returns>
+    /// <exception cref="TinyhandException">The text contains a surrogate without its partner.</exception>
     public static int GetUtf8ByteCount(ReadOnlySpan<char> text)
     {
         try
@@ -161,6 +196,13 @@ public static class TinyhandHelper
         }
     }
 
+    /// <summary>
+    /// Converts text to UTF-8.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="dest">The memory that receives the bytes. It must be large enough.</param>
+    /// <returns>The number of bytes that were written.</returns>
+    /// <exception cref="TinyhandException">The text contains a surrogate without its partner.</exception>
     public static int GetUtf8FromText(ReadOnlySpan<char> text, Span<byte> dest)
     {
         try
@@ -196,6 +238,12 @@ public static class TinyhandHelper
         }
     }
 
+    /// <summary>
+    /// Converts UTF-8 text to a string.
+    /// </summary>
+    /// <param name="utf8Text">The UTF-8 text.</param>
+    /// <returns>The string.</returns>
+    /// <exception cref="TinyhandException">The bytes are not valid UTF-8 text.</exception>
     public static string GetTextFromUtf8(ReadOnlySpan<byte> utf8Text)
     {
         try

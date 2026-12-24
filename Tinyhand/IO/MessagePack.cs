@@ -6,7 +6,7 @@ using System.Buffers;
 namespace Tinyhand;
 
 /// <summary>
-/// Represents the MessagePack nil value.
+/// The nil value of MessagePack, which represents null.
 /// </summary>
 public struct Nil : IEquatable<Nil>
 {
@@ -55,7 +55,7 @@ public struct Nil : IEquatable<Nil>
 }
 
 /// <summary>
-/// Describes a MessagePack extension's type and payload length.
+/// The header of a MessagePack extension value: a type code, and the length of the content.
 /// </summary>
 public struct ExtensionHeader : IEquatable<ExtensionHeader>
 {
@@ -101,7 +101,7 @@ public struct ExtensionHeader : IEquatable<ExtensionHeader>
 }
 
 /// <summary>
-/// Contains an extension type code and its encoded payload.
+/// A MessagePack extension value: a type code and its content.
 /// </summary>
 public struct ExtensionResult
 {
@@ -144,7 +144,7 @@ public struct ExtensionResult
 }
 
 /// <summary>
-/// Identifies the value represented by a MessagePack format code.
+/// Specifies the type of a MessagePack value.
 /// </summary>
 public enum MessagePackType : byte
 {
@@ -200,9 +200,8 @@ public enum MessagePackType : byte
 }
 
 /// <summary>
-/// Defines MessagePack format codes and their type classifications.
+/// Defines the first bytes of MessagePack values, which contain the type, and for small values also the length or the value.
 /// </summary>
-/// <seealso href="https://github.com/msgpack/msgpack/blob/master/spec.md#overview" />
 public static class MessagePackCode
 {
     /// <summary>
@@ -266,7 +265,7 @@ public static class MessagePackCode
     public const byte True = 0xc3;
 
     /// <summary>
-    /// The binary code with a 8-bit length.
+    /// The binary code with an 8-bit length.
     /// </summary>
     public const byte Bin8 = 0xc4;
 
@@ -281,7 +280,7 @@ public static class MessagePackCode
     public const byte Bin32 = 0xc6;
 
     /// <summary>
-    /// The extension code with a 8-bit length.
+    /// The extension code with an 8-bit length.
     /// </summary>
     public const byte Ext8 = 0xc7;
 
@@ -361,7 +360,7 @@ public static class MessagePackCode
     public const byte FixExt4 = 0xd6;
 
     /// <summary>
-    /// The extension code for a 8-byte payload.
+    /// The extension code for an 8-byte payload.
     /// </summary>
     public const byte FixExt8 = 0xd7;
 
@@ -371,7 +370,7 @@ public static class MessagePackCode
     public const byte FixExt16 = 0xd8;
 
     /// <summary>
-    /// The string code with a 8-bit length.
+    /// The string code with an 8-bit length.
     /// </summary>
     public const byte Str8 = 0xd9;
 
@@ -437,17 +436,17 @@ public static class MessagePackCode
     ];
 
     /// <summary>
-    /// Gets the value type associated with a MessagePack code.
+    /// Gets the type of a value from its first byte.
     /// </summary>
-    /// <param name="code">The format code.</param>
-    /// <returns>The value type.</returns>
+    /// <param name="code">The first byte of the value.</param>
+    /// <returns>The type.</returns>
     public static MessagePackType ToMessagePackType(byte code) => (MessagePackType)TypeLookupTable[code];
 
     /// <summary>
-    /// Gets the display name of a MessagePack format.
+    /// Gets the name of a MessagePack format, for example for error messages.
     /// </summary>
-    /// <param name="code">The format code.</param>
-    /// <returns>The format name.</returns>
+    /// <param name="code">The first byte of the value.</param>
+    /// <returns>The name, such as <c>fixarray</c>.</returns>
     public static string ToFormatName(byte code) => code switch
     {
         <= MaxFixInt => "positive fixint",
@@ -499,7 +498,7 @@ public static class MessagePackCode
 }
 
 /// <summary>
-/// Defines the value limits for fixed MessagePack encodings.
+/// Defines the values and lengths that fit in the first byte of a MessagePack value.
 /// </summary>
 public static class MessagePackRange
 {

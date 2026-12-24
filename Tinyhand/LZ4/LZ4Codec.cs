@@ -129,10 +129,14 @@ internal static partial class LZ4Codec
 }
 
 /// <summary>
-/// Indicates an LZ4 compression or decompression failure.
+/// The exception for LZ4 data that is not valid. The methods of <see cref="Tinyhand.TinyhandSerializer"/> wrap it in a <see cref="Tinyhand.TinyhandException"/>.
 /// </summary>
 public class LZ4Exception : Exception
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="LZ4Exception"/> class.
+    /// </summary>
+    /// <param name="message">The message.</param>
     public LZ4Exception(string message)
         : base(message)
     {

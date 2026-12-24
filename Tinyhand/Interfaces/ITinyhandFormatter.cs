@@ -7,10 +7,18 @@ using Tinyhand.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Adds a return-value deserialization overload to Tinyhand formatters.
+/// Provides an overload of <c>Deserialize</c> that returns the value.
 /// </summary>
 public static class TinyhandFormatterExtensions
 {
+    /// <summary>
+    /// Reads a value into a new instance.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="formatter">The formatter of the type.</param>
+    /// <param name="reader">The reader that provides the data. It is positioned after the value when the method returns.</param>
+    /// <param name="options">The options.</param>
+    /// <returns>The value, or the default value if the data is nil.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T? Deserialize<T>(this ITinyhandFormatter<T> formatter, ref TinyhandReader reader, TinyhandSerializerOptions options)
     {
@@ -21,47 +29,74 @@ public static class TinyhandFormatterExtensions
 }
 
 /// <summary>
-/// Defines the common marker for Tinyhand formatters.
+/// The common base of all formatters.
 /// </summary>
 public interface ITinyhandFormatter
 {
 }
 
 /// <summary>
-/// Defines serialization, deserialization, reconstruction, and cloning for a specific type.
+/// Serializes a type that you cannot change, such as a type of another library. For your own types, implement <see cref="ITinyhandSerializable{T}"/> instead.
 /// </summary>
-/// <typeparam name="T">The type to be serialized or deserialized.</typeparam>
+/// <typeparam name="T">The type to serialize.</typeparam>
+/// <remarks>
+/// Register an instance once at startup with <see cref="Resolvers.GeneratedResolver.SetFormatter{T}(ITinyhandFormatter{T})"/>. It is then used by all threads at the same time.<br/>
+/// The type can then be serialized by itself and as an element of a collection that is serialized directly. As a member of a type with a <see cref="TinyhandObjectAttribute"/> it causes error TG016:
+/// exclude the member with <see cref="IgnoreMemberAttribute"/>, and add a private property with a key that converts the value to a supported type.
+/// </remarks>
+/// <example>
+/// <code>
+/// public sealed class DirectoryInfoFormatter : ITinyhandFormatter&lt;DirectoryInfo&gt;
+/// {
+///     public void Serialize(ref TinyhandWriter writer, DirectoryInfo? value, TinyhandSerializerOptions options)
+///         =&gt; writer.Write(value?.FullName);
+///
+///     public void Deserialize(ref TinyhandReader reader, ref DirectoryInfo? value, TinyhandSerializerOptions options)
+///         =&gt; value = reader.ReadString() is { } path ? new(path) : null;
+///
+///     public DirectoryInfo Reconstruct(TinyhandSerializerOptions options) =&gt; new(".");
+///
+///     public DirectoryInfo? Clone(DirectoryInfo? value, TinyhandSerializerOptions options)
+///         =&gt; value is null ? null : new(value.FullName);
+/// }
+///
+/// GeneratedResolver.Instance.SetFormatter(new DirectoryInfoFormatter());
+/// </code>
+/// </example>
 public interface ITinyhandFormatter<T> : ITinyhandFormatter
 {
     /// <summary>
-    /// Serializes a value.
+    /// Writes exactly one value. To write several values, start with an array or map header.
     /// </summary>
-    /// <param name="writer">The writer to use when serializing the value.</param>
-    /// <param name="value">The value to be serialized.</param>
-    /// <param name="options">The serialization settings to use, including the resolver to use to obtain formatters for types that make up the composite type <typeparamref name="T"/>.</param>
+    /// <param name="writer">The writer that receives the data.</param>
+    /// <param name="value">The value to write. Write nil if it is null.</param>
+    /// <param name="options">The options. Pass them on when you serialize nested values.</param>
     void Serialize(ref TinyhandWriter writer, T? value, TinyhandSerializerOptions options);
 
     /// <summary>
-    /// Deserializes a value.
+    /// Reads exactly one value.
     /// </summary>
-    /// <param name="reader">The reader to deserialize from.</param>
-    /// <param name="value">The existing value to reuse and the resulting value. Reuse and nil handling depend on the formatter.</param>
-    /// <param name="options">The serialization settings to use, including the resolver to use to obtain formatters for types that make up the composite type <typeparamref name="T"/>.</param>
+    /// <param name="reader">The reader that provides the data. It must be positioned after the value when the method returns.</param>
+    /// <param name="value">The existing value, or null. The formatter can read into it, or replace it.</param>
+    /// <param name="options">The options. Pass them on when you deserialize nested values.</param>
+    /// <remarks>
+    /// Call <see cref="TinyhandSecurity.IncrementDepth(ref TinyhandReader)"/> before you read nested values.
+    /// </remarks>
     void Deserialize(ref TinyhandReader reader, ref T? value, TinyhandSerializerOptions options);
 
     /// <summary>
-    /// Reconstructs a default value.
+    /// Creates a default value, which is not null.
     /// </summary>
-    /// <param name="options">The serialization settings to use, including the resolver to use to obtain formatters for types that make up the composite type <typeparamref name="T"/>.</param>
-    /// <returns>A default value, which may be a shared immutable instance.</returns>
+    /// <param name="options">The options. Pass them on when you create nested values.</param>
+    /// <returns>The default value. It can be a shared instance if it is immutable.</returns>
     T Reconstruct(TinyhandSerializerOptions options);
 
     /// <summary>
-    /// Copies supported mutable data while allowing immutable values to be shared.
+    /// Creates a deep copy of a value. Immutable values can be returned as they are.
     /// </summary>
-    /// <param name="value">The value to be cloned.</param>
-    /// <param name="options">The serialization settings to use, including the resolver to use to obtain formatters for types that make up the composite type <typeparamref name="T"/>.</param>
-    /// <returns>The cloned value, or null when the input is null.</returns>
+    /// <param name="value">The value to copy.</param>
+    /// <param name="options">The options. Pass them on when you copy nested values.</param>
+    /// <returns>The copy, or null if <paramref name="value"/> is null.</returns>
     [return: NotNullIfNotNull(nameof(value))]
     T? Clone(T? value, TinyhandSerializerOptions options);
 }

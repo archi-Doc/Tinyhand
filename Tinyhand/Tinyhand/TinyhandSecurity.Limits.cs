@@ -6,12 +6,16 @@ namespace Tinyhand;
 
 public partial class TinyhandSecurity
 {
-    /// <summary>Gets the size and work limits applied before deserialization allocations.</summary>
+    /// <summary>
+    /// Gets the size limits for deserialization.
+    /// </summary>
     public TinyhandDeserializationLimits Limits { get; private set; } = TinyhandDeserializationLimits.Unrestricted;
 
-    /// <summary>Creates a security policy with the specified immutable deserialization limits.</summary>
-    /// <param name="limits">The size and work limits.</param>
-    /// <returns>The updated policy, or this instance if the limits are unchanged.</returns>
+    /// <summary>
+    /// Gets a policy with new values of <see cref="Limits"/>.
+    /// </summary>
+    /// <param name="limits">The new limits. Create them from a preset, such as <c>TinyhandDeserializationLimits.UntrustedData with { MaximumCollectionLength = 200_000 }</c>.</param>
+    /// <returns>The new policy, or this instance if the limits are unchanged.</returns>
     public TinyhandSecurity WithLimits(TinyhandDeserializationLimits limits)
     {
         ArgumentNullException.ThrowIfNull(limits);

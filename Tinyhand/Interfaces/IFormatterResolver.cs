@@ -7,28 +7,39 @@ using Tinyhand.Resolvers;
 namespace Tinyhand;
 
 /// <summary>
-/// Allows querying for a formatter for serializing or deserializing a particular <see cref="Type" />.
+/// Provides the formatters for types. Applications usually use the default resolver, and add formatters with <see cref="GeneratedResolver.SetFormatter{T}(ITinyhandFormatter{T})"/>.
 /// </summary>
+/// <remarks>
+/// To use another resolver, set <see cref="TinyhandSerializerOptions.Resolver"/>. It can call the default resolver (<c>TinyhandSerializerOptions.Standard.Resolver</c>) for types that it does not support.
+/// Generated code writes basic types, such as numbers and strings, without a resolver.
+/// </remarks>
 public interface IFormatterResolver
 {
     /// <summary>
-    /// Gets an <see cref="ITinyhandFormatter{T}"/> instance that can serialize or deserialize some type <typeparamref name="T"/>.
+    /// Gets the formatter for a type.
     /// </summary>
-    /// <typeparam name="T">The type of value to be serialized or deserialized.</typeparam>
-    /// <returns>A formatter, if this resolver supplies one for type <typeparamref name="T"/>; otherwise <c>null</c>.</returns>
+    /// <typeparam name="T">The type to serialize.</typeparam>
+    /// <returns>The formatter, or null if the type is not supported.</returns>
     ITinyhandFormatter<T>? TryGetFormatter<T>();
 
     /// <summary>
-    /// Registers type identifiers for the concrete types known to this resolver.
+    /// Registers the identifiers of the supported types. See <see cref="TinyhandTypeIdentifier"/>.
     /// </summary>
     void RegisterInstantiableTypes();
 }
 
 /// <summary>
-/// Retrieves required formatters and reports missing registrations.
+/// Provides a method that gets a formatter or throws an exception.
 /// </summary>
 public static class FormatterResolverExtensions
 {
+    /// <summary>
+    /// Gets the formatter for a type.
+    /// </summary>
+    /// <typeparam name="T">The type to serialize.</typeparam>
+    /// <param name="resolver">The resolver.</param>
+    /// <returns>The formatter.</returns>
+    /// <exception cref="FormatterNotRegisteredException">The type is not supported.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ITinyhandFormatter<T> GetFormatter<T>(this IFormatterResolver resolver)
     {
@@ -49,10 +60,18 @@ public static class FormatterResolverExtensions
 }
 
 /// <summary>
-/// Indicates that a resolver has no formatter for the requested type.
+/// The exception that is thrown when a type is not supported by the resolver. It is usually the <see cref="Exception.InnerException"/> of a <see cref="TinyhandException"/>.
 /// </summary>
+/// <remarks>
+/// Add a <see cref="TinyhandObjectAttribute"/> to your own type. Add <c>[assembly: TinyhandRegister(typeof(...))]</c> for a closed generic type that is used only by generic code
+/// (<see cref="TinyhandRegisterAttribute"/>). Register an <see cref="ITinyhandFormatter{T}"/> for a type of another library.
+/// </remarks>
 public class FormatterNotRegisteredException : Exception
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="FormatterNotRegisteredException"/> class.
+    /// </summary>
+    /// <param name="message">The message that describes the error.</param>
     public FormatterNotRegisteredException(string message)
         : base(message)
     {

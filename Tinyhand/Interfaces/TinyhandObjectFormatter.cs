@@ -5,18 +5,21 @@ using Tinyhand.IO;
 namespace Tinyhand.Formatters;
 
 /// <summary>
-/// Adapts static Tinyhand serialization, reconstruction, and cloning methods to a formatter.
+/// The formatter for types with generated or custom serialization methods. Generated code registers it automatically.
 /// </summary>
-/// <typeparam name="T">The type implementing the static Tinyhand operations.</typeparam>
+/// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
 public class TinyhandObjectFormatter<T> : ITinyhandFormatter<T>
     where T : ITinyhandSerializable<T>, ITinyhandReconstructable<T>, ITinyhandCloneable<T>
 {
+    /// <inheritdoc/>
     public void Serialize(ref TinyhandWriter writer, T? value, TinyhandSerializerOptions options)
         => T.Serialize(ref writer, ref value, options);
 
+    /// <inheritdoc/>
     public void Deserialize(ref TinyhandReader reader, ref T? value, TinyhandSerializerOptions options)
         => T.Deserialize(ref reader, ref value, options);
 
+    /// <inheritdoc/>
     public T Reconstruct(TinyhandSerializerOptions options)
     {
         var v = default(T);
@@ -24,6 +27,7 @@ public class TinyhandObjectFormatter<T> : ITinyhandFormatter<T>
         return v;
     }
 
+    /// <inheritdoc/>
     public T? Clone(T? value, TinyhandSerializerOptions options)
         => T.Clone(ref value, options);
 }

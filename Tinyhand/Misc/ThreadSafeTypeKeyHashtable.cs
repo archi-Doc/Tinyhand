@@ -12,9 +12,9 @@ using System.Threading;
 namespace Tinyhand;
 
 /// <summary>
-/// Caches values by type with concurrent reads and synchronized writes.
+/// A thread-safe dictionary with <see cref="Type"/> keys that is optimized for reading. Reading does not lock. Entries cannot be removed or replaced.
 /// </summary>
-/// <typeparam name="TValue">The type of value stored in the dictionary.</typeparam>
+/// <typeparam name="TValue">The type of the values.</typeparam>
 public class ThreadSafeTypeKeyHashtable<TValue>
 {
     private const int MaxCapacity = 1 << 30;
@@ -28,6 +28,12 @@ public class ThreadSafeTypeKeyHashtable<TValue>
     // IEqualityComparer.Equals is overhead if key only Type, don't use it.
     //// readonly IEqualityComparer<TKey> comparer;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ThreadSafeTypeKeyHashtable{TValue}"/> class.
+    /// </summary>
+    /// <param name="capacity">The expected number of entries.</param>
+    /// <param name="loadFactor">The average number of entries per bucket at which the table grows.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="loadFactor"/> is not greater than 0.</exception>
     public ThreadSafeTypeKeyHashtable(int capacity = 4, float loadFactor = 0.75f)
     {
         if (!(loadFactor > 0))
@@ -40,11 +46,23 @@ public class ThreadSafeTypeKeyHashtable<TValue>
         this.loadFactor = loadFactor;
     }
 
+    /// <summary>
+    /// Adds an entry if the key does not exist.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the entry was added; <see langword="false"/> if the key already exists.</returns>
     public bool TryAdd(Type key, TValue value)
     {
         return this.TryAddInternal(key, null, value, out _);
     }
 
+    /// <summary>
+    /// Adds an entry if the key does not exist.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="valueFactory">The function that creates the value. It is called inside a lock, and only if the key does not exist.</param>
+    /// <returns><see langword="true"/> if the entry was added; <see langword="false"/> if the key already exists.</returns>
     public bool TryAdd(Type key, Func<Type, TValue> valueFactory)
     {
         return this.TryAddInternal(key, valueFactory, default!, out _);
@@ -151,6 +169,12 @@ public class ThreadSafeTypeKeyHashtable<TValue>
         return true;
     }
 
+    /// <summary>
+    /// Tries to get a value.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="value">The value, or the default value if the key does not exist.</param>
+    /// <returns><see langword="true"/> if the key exists; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(Type key, [MaybeNullWhen(false)] out TValue value)
     {
@@ -173,6 +197,12 @@ public class ThreadSafeTypeKeyHashtable<TValue>
         return false;
     }
 
+    /// <summary>
+    /// Gets a value, or adds an entry if the key does not exist.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="valueFactory">The function that creates the value. It is called inside a lock, and only if the key does not exist.</param>
+    /// <returns>The existing or the new value.</returns>
     public TValue GetOrAdd(Type key, Func<Type, TValue> valueFactory)
     {
         TValue? v;
@@ -185,6 +215,9 @@ public class ThreadSafeTypeKeyHashtable<TValue>
         return v;
     }
 
+    /// <summary>
+    /// Gets a copy of the keys.
+    /// </summary>
     public Type[] Keys
     {
         get
@@ -214,6 +247,9 @@ public class ThreadSafeTypeKeyHashtable<TValue>
         }
     }
 
+    /// <summary>
+    /// Gets a copy of the values.
+    /// </summary>
     public TValue[] Values
     {
         get
@@ -243,6 +279,10 @@ public class ThreadSafeTypeKeyHashtable<TValue>
         }
     }
 
+    /// <summary>
+    /// Copies the entries to a new array.
+    /// </summary>
+    /// <returns>The entries.</returns>
     public KeyValuePair<Type, TValue>[] ToArray()
     {
         using var scope = this.writerLock.EnterScope(); // The size must match the entries.

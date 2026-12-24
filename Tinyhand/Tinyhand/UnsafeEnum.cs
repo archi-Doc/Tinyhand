@@ -5,10 +5,13 @@ using System.ComponentModel;
 namespace Tinyhand;
 
 /// <summary>
-/// Placeholder enum referenced by generated code. Not intended for direct use.
+/// The type of a parameter that only generated constructors have. Do not use it.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public enum UnsafeEnumPlaceholder
 {
+    /// <summary>
+    /// The only value.
+    /// </summary>
     Parameter,
 }
