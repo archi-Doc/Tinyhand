@@ -21,17 +21,41 @@ using Tinyhand.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Serializes, deserializes, reconstructs, and clones values using Tinyhand binary and text formats.
+/// Serializes and deserializes values in the Tinyhand binary format (MessagePack) and in the Tinyhand text format. This is the main class of the library.
 /// </summary>
+/// <remarks>
+/// <list type="bullet">
+/// <item><description>Binary data: <see cref="Serialize{T}(T, TinyhandSerializerOptions)"/> and <see cref="Deserialize{T}(ReadOnlySpan{byte}, TinyhandSerializerOptions)"/>.</description></item>
+/// <item><description>Text: <see cref="SerializeToString{T}(T, TinyhandSerializerOptions)"/> and <see cref="DeserializeFromString{T}(ReadOnlySpan{char}, TinyhandSerializerOptions)"/>.</description></item>
+/// <item><description>Copies and default values: <see cref="Clone{T}(T, TinyhandSerializerOptions)"/> and <see cref="Reconstruct{T}(TinyhandSerializerOptions)"/>.</description></item>
+/// <item><description>Methods with <c>Object</c> in their names call the generated code of a type directly, without looking up a formatter. The data format is the same.</description></item>
+/// </list>
+/// Supported types are types with a <see cref="TinyhandObjectAttribute"/>, built-in types such as numbers, strings, and dates, and collections of them.<br/>
+/// The methods can be called from several threads at the same time. Do not change an object while it is serialized, unless <see cref="TinyhandObjectAttribute.LockMemberName"/> is set.<br/>
+/// For data from a network or a user, use options with <see cref="TinyhandSecurity.UntrustedData"/>.
+/// </remarks>
+/// <example>
+/// <code>
+/// byte[] bytes = TinyhandSerializer.Serialize(person);
+/// Person? fromBytes = TinyhandSerializer.Deserialize&lt;Person&gt;(bytes);
+///
+/// string text = TinyhandSerializer.SerializeToString(person);
+/// Person? fromText = TinyhandSerializer.DeserializeFromString&lt;Person&gt;(text);
+/// </code>
+/// </example>
 public static partial class TinyhandSerializer
 {
     #region Base
 
+    /// <summary>
+    /// The size of the reusable buffer that each thread keeps for serialization, in bytes (32 KiB).
+    /// </summary>
     public const int InitialBufferSize = 32 * 1024;
 
     /// <summary>
-    /// Gets or sets <see cref="IServiceProvider"/> that is used to create an instance with  <see cref="TinyhandObjectAttribute.UseServiceProvider"/> set to true.
+    /// Gets or sets the service provider that creates the instances of types with <see cref="TinyhandObjectAttribute.UseServiceProvider"/>. Set it once at startup.
     /// </summary>
+    /// <exception cref="TinyhandException">The property is read before it is set.</exception>
     public static IServiceProvider ServiceProvider
     {
         get
@@ -52,6 +76,12 @@ public static partial class TinyhandSerializer
 
     private static IServiceProvider? serviceProvider;
 
+    /// <summary>
+    /// Gets an instance from <see cref="ServiceProvider"/>. This method is called by generated code.
+    /// </summary>
+    /// <param name="type">The type of the instance.</param>
+    /// <returns>The instance.</returns>
+    /// <exception cref="TinyhandException"><see cref="ServiceProvider"/> is not set, or it does not provide the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object GetService(Type type)
     {
@@ -65,16 +95,12 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Gets or sets the default set of options to use when not explicitly specified for a method call.
+    /// Gets or sets the options that are used by methods for binary data if no options are specified. The initial value is <see cref="TinyhandSerializerOptions.Standard"/>.
     /// </summary>
-    /// <value>The default value is <see cref="TinyhandSerializerOptions.Standard"/>.</value>
     /// <remarks>
-    /// This is an AppDomain or process-wide setting.
-    /// If you're writing a library, you should NOT set or rely on this property but should instead pass
-    /// in <see cref="TinyhandSerializerOptions.Standard"/> (or the required options) explicitly to every method call
-    /// to guarantee appropriate behavior in any application.
-    /// If you are an app author, realize that setting this property impacts the entire application so it should only be
-    /// set once, and before any use of <see cref="TinyhandSerializer"/> occurs.
+    /// This setting affects the whole process, so an application should change it only once at startup.
+    /// A library should not change it, and should pass its options to each call instead.<br/>
+    /// Methods for text use <see cref="TinyhandSerializerOptions.ConvertToString"/> if no options are specified.
     /// </remarks>
     public static TinyhandSerializerOptions DefaultOptions { get; set; } = TinyhandSerializerOptions.Standard;
 
@@ -83,11 +109,14 @@ public static partial class TinyhandSerializer
     #region Object
 
     /// <summary>
-    /// Calculates the XXHash3 hash value for the specified value.
+    /// Calculates the 64-bit XXHash3 hash of the binary data of an object. The hash is not suitable for security.
     /// </summary>
-    /// <typeparam name="T">The type of the value.</typeparam>
-    /// <param name="value">The value to calculate the hash for.</param>
-    /// <returns>The XXHash3 hash of the serialized bytes, or zero if serialization fails.</returns>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="value">The object.</param>
+    /// <returns>The hash of the data that is written with <see cref="DefaultOptions"/> without compression, or zero if serialization fails.</returns>
+    /// <remarks>
+    /// Members with <see cref="KeyAttribute.Exclude"/> are included.
+    /// </remarks>
     public static ulong GetXxHash3<T>(in T? value)
         where T : ITinyhandSerializable<T>
     {
@@ -108,6 +137,13 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Serializes an object to a byte array by calling its generated code directly. <see cref="DefaultOptions"/> is used, but the data is never compressed.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="value">The object to serialize.</param>
+    /// <returns>The serialized data.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static byte[] SerializeObject<T>(in T? value)
         where T : ITinyhandSerializable<T>
     {
@@ -127,6 +163,14 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Serializes an object to a byte array by calling its generated code directly.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="value">The object to serialize.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. The data is compressed if the options request it.</param>
+    /// <returns>The serialized data.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static byte[] SerializeObject<T>(in T? value, TinyhandSerializerOptions? options)
         where T : ITinyhandSerializable<T>
     {
@@ -158,6 +202,16 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Writes an object by calling its generated code directly. Use this method in custom serialization code to write a nested object.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="writer">The writer that receives the data.</param>
+    /// <param name="value">The object to serialize.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. The data is never compressed.</param>
+    /// <remarks>
+    /// Exceptions are not wrapped in a <see cref="TinyhandException"/>.
+    /// </remarks>
     public static void SerializeObject<T>(ref TinyhandWriter writer, in T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>
     {
@@ -165,6 +219,14 @@ public static partial class TinyhandSerializer
         T.Serialize(ref writer, ref Unsafe.AsRef(in value), options);
     }
 
+    /// <summary>
+    /// Serializes an object to pooled memory by calling its generated code directly.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="value">The object to serialize.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. The data is never compressed.</param>
+    /// <returns>The serialized data. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static BytePool.RentedMemory SerializeObjectToRentMemory<T>(in T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>
     {
@@ -185,6 +247,14 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Reads an object that was written either as a string or in its usual format. This method is called by generated code.
+    /// </summary>
+    /// <typeparam name="T">A type that implements <see cref="IStringConvertible{T}"/> and has a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="reader">The reader that provides the data.</param>
+    /// <param name="value">The existing object, or null. A string replaces it. Data in the usual format is read into it.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <exception cref="TinyhandException">The string is not valid, or has extra characters at the end, and <see cref="TinyhandSecurity.ValidateStringValues"/> is set.</exception>
     public static void ReadStringConvertibleOrDeserializeObject<T>(ref TinyhandReader reader, scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>, IStringConvertible<T>
     {
@@ -207,6 +277,14 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Reads an object that was written either as a string or in its usual format, and creates an object with default values if the result is null. This method is called by generated code.
+    /// </summary>
+    /// <typeparam name="T">A type that implements <see cref="IStringConvertible{T}"/> and has a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="reader">The reader that provides the data.</param>
+    /// <param name="value">The existing object, or null. A string replaces it. Data in the usual format is read into it. It is not null when the method returns.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <exception cref="TinyhandException">The string is not valid, or has extra characters at the end, and <see cref="TinyhandSecurity.ValidateStringValues"/> is set.</exception>
     public static void ReadStringConvertibleOrDeserializeAndReconstructObject<T>(ref TinyhandReader reader, scoped ref T value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>, ITinyhandReconstructable<T>, IStringConvertible<T>
     {
@@ -234,6 +312,13 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Deserializes an object by calling its generated code directly. <see cref="DefaultOptions"/> is used. Compressed data is not supported.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="data">The serialized data.</param>
+    /// <returns>The object, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static T? DeserializeObject<T>(ReadOnlySpan<byte> data)
         where T : ITinyhandSerializable<T>
     {
@@ -264,6 +349,21 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Deserializes data into an existing object by calling its generated code directly. <see cref="DefaultOptions"/> is used. Compressed data is not supported.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="data">The serialized data.</param>
+    /// <param name="value">The object to update. If it is null, a new object is created.</param>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// Members that are not serialized keep their values. Dictionaries and sets are cleared and filled again. Arrays, lists, and other collections are replaced by new instances.<br/>
+    /// Nil in the data keeps the current value of a member. Members that are equal to their initializers are written as nil,
+    /// so use <c>SkipDefaultValues = false</c> (<see cref="TinyhandObjectAttribute.SkipDefaultValues"/>) for types that are read in this way.
+    /// A member that is missing in the data also keeps its value, with one exception:
+    /// if it has a string key, and its initializer is a number, a character, a non-empty string, or an enum value, it is reset to the initializer.<br/>
+    /// If an exception is thrown, some members may already have new values.
+    /// </remarks>
     public static void DeserializeObject<T>(ReadOnlySpan<byte> data, ref T? value)
         where T : ITinyhandSerializable<T>
     {
@@ -291,6 +391,16 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Reads data into an existing object by calling its generated code directly. Use this method in custom serialization code to read a nested object.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="reader">The reader that provides the data. It is positioned after the value when the method returns.</param>
+    /// <param name="value">The object to update. If it is null, a new object is created. Nil in the data does not change it.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Compressed data is not supported.</param>
+    /// <remarks>
+    /// Exceptions are not wrapped in a <see cref="TinyhandException"/>.
+    /// </remarks>
     public static void DeserializeObject<T>(ref TinyhandReader reader, scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>
     {
@@ -299,6 +409,16 @@ public static partial class TinyhandSerializer
         T.Deserialize(ref reader, ref value, options);
     }
 
+    /// <summary>
+    /// Reads data into an existing object by calling its generated code directly, and creates an object with default values if the result is null.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="reader">The reader that provides the data. It is positioned after the value when the method returns.</param>
+    /// <param name="value">The object to update. If it is null, a new object is created. It is not null when the method returns.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Compressed data is not supported.</param>
+    /// <remarks>
+    /// Exceptions are not wrapped in a <see cref="TinyhandException"/>.
+    /// </remarks>
     public static void DeserializeAndReconstructObject<T>(ref TinyhandReader reader, [NotNull] scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>, ITinyhandReconstructable<T>
     {
@@ -312,6 +432,16 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Reads an object by calling its generated code directly. Use this method in custom serialization code to read a nested object.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="reader">The reader that provides the data. It is positioned after the value when the method returns.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Compressed data is not supported.</param>
+    /// <returns>The object, or null if the data is nil.</returns>
+    /// <remarks>
+    /// Exceptions are not wrapped in a <see cref="TinyhandException"/>.
+    /// </remarks>
     public static T? DeserializeObject<T>(ref TinyhandReader reader, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>
     {
@@ -322,6 +452,16 @@ public static partial class TinyhandSerializer
         return value;
     }
 
+    /// <summary>
+    /// Reads an object by calling its generated code directly, and creates an object with default values if the data is nil.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="reader">The reader that provides the data. It is positioned after the value when the method returns.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Compressed data is not supported.</param>
+    /// <returns>The object. It is not null.</returns>
+    /// <remarks>
+    /// Exceptions are not wrapped in a <see cref="TinyhandException"/>.
+    /// </remarks>
     public static T DeserializeAndReconstructObject<T>(ref TinyhandReader reader, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>, ITinyhandReconstructable<T>
     {
@@ -338,6 +478,13 @@ public static partial class TinyhandSerializer
         // return value ?? options.Resolver.GetFormatter<T>().Reconstruct(options);
     }
 
+    /// <summary>
+    /// Attempts to deserialize an object by calling its generated code directly. <see cref="DefaultOptions"/> is used. Compressed data is not supported.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="data">The serialized data.</param>
+    /// <param name="value">The object, or the default value if the method returns false.</param>
+    /// <returns><see langword="true"/> if an object was read; <see langword="false"/> if an error occurred or the data is nil.</returns>
     public static bool TryDeserializeObject<T>(ReadOnlySpan<byte> data, [MaybeNullWhen(false)] out T value)
         where T : ITinyhandSerializable<T>
     {
@@ -368,6 +515,14 @@ public static partial class TinyhandSerializer
         }
     }
 
+    /// <summary>
+    /// Attempts to read data into an existing object by calling its generated code directly.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
+    /// <param name="reader">The reader that provides the data.</param>
+    /// <param name="value">The object to update. If it is null, a new object is created. It is set to the default value if an error occurs.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Compressed data is not supported.</param>
+    /// <returns><see langword="true"/> if no error occurred and <paramref name="value"/> is not null; otherwise, <see langword="false"/>.</returns>
     public static bool TryDeserializeObject<T>(ref TinyhandReader reader, scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>
     {
@@ -395,10 +550,11 @@ public static partial class TinyhandSerializer
         => T.GetTypeIdentifier(); // GetTypeIdentifierCode */
 
     /// <summary>
-    /// Reconstructs a Tinyhand object through its static reconstruction method.
+    /// Creates an object with default values if <paramref name="value"/> is null, and calls its method with a <see cref="TinyhandOnReconstructedAttribute"/>.
     /// </summary>
-    /// <param name="value">The object to reconstruct.</param>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>. Unions are not supported.</typeparam>
+    /// <param name="value">The existing object, or null. It is not null when the method returns.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     public static void ReconstructObject<T>([NotNull] scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandReconstructable<T>
     {
@@ -406,6 +562,12 @@ public static partial class TinyhandSerializer
         T.Reconstruct(ref value, options);
     }
 
+    /// <summary>
+    /// Creates an object with default values by calling its generated code directly.
+    /// </summary>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>. Unions are not supported.</typeparam>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The new object. Its members have the values of their initializers.</returns>
     public static T ReconstructObject<T>(TinyhandSerializerOptions? options = null)
         where T : ITinyhandReconstructable<T>
     {
@@ -416,11 +578,16 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Creates a deep copy of the object.
+    /// Creates a deep copy of an object by calling its generated code directly.
     /// </summary>
-    /// <param name="value">The object to clone.</param>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>The cloned value, or null if the input is null.</returns>
+    /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>. Unions are not supported.</typeparam>
+    /// <param name="value">The object to copy.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The copy, or null if <paramref name="value"/> is null.</returns>
+    /// <exception cref="TinyhandException">The type, or the type of a member, is a union.</exception>
+    /// <remarks>
+    /// Only serialized members are copied. Other members have their initial values. Callbacks are not called, and the lock of the object is not entered.
+    /// </remarks>
     [return: NotNullIfNotNull(nameof(value))]
     public static T? CloneObject<T>(in T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandCloneable<T>
@@ -432,16 +599,11 @@ public static partial class TinyhandSerializer
     #endregion
 
     /// <summary>
-    /// Determines whether the specified type <typeparamref name="T"/> is registered with the resolver in the given <see cref="TinyhandSerializerOptions"/>.
+    /// Determines whether a type can be serialized.
     /// </summary>
-    /// <typeparam name="T">The type to check for registration.</typeparam>
-    /// <param name="options">
-    /// The serializer options to use for checking registration.
-    /// If <c>null</c>, <see cref="DefaultOptions"/> will be used.
-    /// </param>
-    /// <returns>
-    /// <c>true</c> if a formatter for type <typeparamref name="T"/> is registered; otherwise, <c>false</c>.
-    /// </returns>
+    /// <typeparam name="T">The type to check. The types of its elements are not checked.</typeparam>
+    /// <param name="options">The options that provide the resolver, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns><see langword="true"/> if there is a formatter for the type; otherwise, <see langword="false"/>.</returns>
     public static bool IsRegistered<T>(TinyhandSerializerOptions? options = null)
     {
         options = options ?? DefaultOptions;
@@ -449,11 +611,12 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Reconstructs a value through its registered formatter.
+    /// Creates a value with default values: an object whose members have the values of their initializers, an empty string, or an empty collection.
     /// </summary>
-    /// <typeparam name="T">The type of value to reconstruct.</typeparam>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>The created instance.</returns>
+    /// <typeparam name="T">The type of the value. Unions are not supported.</typeparam>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The new value.</returns>
+    /// <exception cref="FormatterNotRegisteredException">The type is not supported.</exception>
     public static T Reconstruct<T>(TinyhandSerializerOptions? options = null)
     {
         options = options ?? DefaultOptions;
@@ -461,11 +624,18 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Creates a deep copy of the object.
+    /// Creates a deep copy of a value without creating binary data.
     /// </summary>
-    /// <param name="value">The object to clone.</param>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>The cloned value, or null if the input is null.</returns>
+    /// <typeparam name="T">The type of the value. Unions are not supported.</typeparam>
+    /// <param name="value">The value to copy.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The copy, or null if <paramref name="value"/> is null.</returns>
+    /// <exception cref="FormatterNotRegisteredException">The type is not supported.</exception>
+    /// <exception cref="TinyhandException">The type, or the type of a member, is a union.</exception>
+    /// <remarks>
+    /// Only serialized members are copied. Other members have their initial values. Callbacks are not called, and the lock of the object is not entered.
+    /// To copy a union, serialize and deserialize it.
+    /// </remarks>
     [return: NotNullIfNotNull(nameof(value))]
     public static T? Clone<T>(T? value, TinyhandSerializerOptions? options = null)
     {
@@ -474,12 +644,13 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Serializes a given value with the specified buffer writer.
+    /// Serializes a value to a buffer writer, such as <see cref="ArrayBufferWriter{T}"/>. Reuse the buffer to avoid allocations.
     /// </summary>
-    /// <param name="writer">The buffer writer to serialize with.</param>
+    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
+    /// <param name="writer">The buffer writer that receives the data.</param>
     /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static void Serialize<T>(IBufferWriter<byte> writer, T value, TinyhandSerializerOptions? options = null)
     {
         var w = new TinyhandWriter(writer);
@@ -511,12 +682,16 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Serializes a given value to a byte array.
+    /// Serializes a value to a byte array.
     /// </summary>
+    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union, and use the same type for deserialization.</typeparam>
     /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>A byte array with the serialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The serialized data.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause, such as a <see cref="FormatterNotRegisteredException"/> if the type is not supported.</exception>
+    /// <remarks>
+    /// The limits of <see cref="TinyhandSecurity"/> apply to deserialization only. Data that exceeds them is written without an error, but cannot be read until the limits are raised.
+    /// </remarks>
     public static byte[] Serialize<T>(T value, TinyhandSerializerOptions? options = null)
     {
         options = options ?? DefaultOptions;
@@ -548,12 +723,26 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Serializes a given value to a <see cref="BytePool.RentedMemory"/>.
+    /// Serializes a value to pooled memory. This avoids allocations, but the memory must be returned.
     /// </summary>
+    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
     /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The options. Set <see langword="null"/> to use default options.</param>
-    /// <returns>The serialized bytes. Return the memory to its pool after use.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The serialized data. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <example>
+    /// <code>
+    /// var rented = TinyhandSerializer.SerializeToRentMemory(person);
+    /// try
+    /// {
+    ///     stream.Write(rented.Span);
+    /// }
+    /// finally
+    /// {
+    ///     rented.Return();
+    /// }
+    /// </code>
+    /// </example>
     public static BytePool.RentedMemory SerializeToRentMemory<T>(T value, TinyhandSerializerOptions? options = null)
     {
         options = options ?? DefaultOptions;
@@ -585,12 +774,20 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Serializes a given value in signature mode.
+    /// Serializes a value as the source of a hash or a digital signature. The result cannot be deserialized.
     /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
     /// <param name="value">The value to serialize.</param>
-    /// <param name="level">The level for serialization (members with this level or lower will be serialized).</param>
-    /// <returns>A byte array with the serialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="level">The members whose <see cref="KeyAttribute.Level"/> is higher than this value are left out.</param>
+    /// <returns>The data to be hashed or signed.</returns>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// Set <see cref="TinyhandObjectAttribute.SkipDefaultValues"/> to false for every type that is signed or hashed.
+    /// Otherwise, members that are equal to their initializers are left out, and different objects can give the same data.<br/>
+    /// To leave out the signature itself, set a <see cref="KeyAttribute.Level"/> on its member, and use a lower <paramref name="level"/>.
+    /// Members with <see cref="KeyAttribute.Exclude"/> are included.
+    /// An identifier of the type is added (<see cref="TinyhandObjectAttribute.AddSignatureId"/>).
+    /// </remarks>
     public static byte[] SerializeSignature<T>(T value, int level)
     {
         var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
@@ -616,12 +813,16 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Serializes a given value to the specified stream.
+    /// Serializes a value and writes the data to a stream. The stream is not flushed, and stays open.
     /// </summary>
-    /// <param name="stream">The stream to serialize to.</param>
+    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
+    /// <param name="stream">The stream that receives the data.</param>
     /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <exception cref="TinyhandException">Serialization or writing failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// The value is serialized to memory first. Nothing is written if serialization fails.
+    /// </remarks>
     public static void Serialize<T>(Stream stream, T value, TinyhandSerializerOptions? options = null)
     {
         var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
@@ -648,12 +849,13 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Serializes a given value with the specified buffer writer.
+    /// Serializes a value to a writer. Call it repeatedly to write several values one after another.
     /// </summary>
-    /// <param name="writer">The buffer writer to serialize with.</param>
+    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
+    /// <param name="writer">The writer that receives the data.</param>
     /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. If they request compression, each value is compressed separately.</param>
+    /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     public static void Serialize<T>(ref TinyhandWriter writer, T value, TinyhandSerializerOptions? options = null)
     {
         options = options ?? DefaultOptions;
@@ -686,13 +888,17 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Serializes a given value to the specified stream.
+    /// Serializes a value and writes the data to a stream asynchronously. The stream is not flushed, and stays open.
     /// </summary>
-    /// <param name="stream">The stream to serialize to.</param>
+    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
+    /// <param name="stream">The stream that receives the data.</param>
     /// <param name="value">The value to serialize.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>A task that completes with the result of the async serialization operation.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during serialization.</exception>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>A task that completes when the data is written.</returns>
+    /// <exception cref="TinyhandException">Serialization or writing failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// The value is serialized to memory before the method returns the task, so it can be changed after that. Only writing is asynchronous.
+    /// </remarks>
     public static async Task SerializeAsync<T>(Stream stream, T value, TinyhandSerializerOptions? options = null)
     {
         var byteSequence = new ByteSequence();
@@ -719,13 +925,16 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Deserializes a value of a given type from a sequence of bytes.
+    /// Deserializes a value from binary data.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="buffer">The buffer to deserialize from.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
+    /// <typeparam name="T">The type of the value. Use the type that was used for serialization.</typeparam>
+    /// <param name="buffer">The serialized data.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Use <see cref="TinyhandSerializerOptions.Lz4"/> for compressed data.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// Bytes after the value are ignored, unless <see cref="TinyhandSecurity.RequireCompleteInput"/> is set. To always reject them, use <see cref="DeserializeExact{T}(ReadOnlySpan{byte}, TinyhandSerializerOptions)"/>.
+    /// </remarks>
     public static T? Deserialize<T>(ReadOnlySpan<byte> buffer, TinyhandSerializerOptions? options = null)
     {
         options ??= DefaultOptions;
@@ -738,13 +947,16 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Attempts to deserialize a value of a given type from a sequence of bytes.
+    /// Attempts to deserialize a value from binary data without throwing exceptions.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="buffer">The buffer to deserialize from.</param>
-    /// <param name="value">The non-null result on success, or the default value on failure.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>True if deserialization succeeds with a non-null result; otherwise, false.</returns>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="buffer">The serialized data.</param>
+    /// <param name="value">The value, or the default value if the method returns false.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns><see langword="true"/> if a value was read; <see langword="false"/> if an error occurred or the value is null.</returns>
+    /// <remarks>
+    /// To find out the cause of an error, use <see cref="Deserialize{T}(ReadOnlySpan{byte}, TinyhandSerializerOptions)"/>.
+    /// </remarks>
     public static bool TryDeserialize<T>(ReadOnlySpan<byte> buffer, [MaybeNullWhen(false)] out T value, TinyhandSerializerOptions? options = null)
     {
         try
@@ -761,12 +973,15 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Deserializes a value of a given type from a sequence of bytes.
+    /// Deserializes a value from binary data with <see cref="DefaultOptions"/>.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="buffer">The buffer to deserialize from.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
+    /// <typeparam name="T">The type of the value. Use the type that was used for serialization.</typeparam>
+    /// <param name="buffer">The serialized data.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// Bytes after the value are ignored, unless <see cref="TinyhandSecurity.RequireCompleteInput"/> is set.
+    /// </remarks>
     public static T? Deserialize<T>(ReadOnlySpan<byte> buffer)
     {
         var options = DefaultOptions;
@@ -790,14 +1005,28 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Deserializes a value of a given type from a sequence of bytes.
+    /// Deserializes the first value of a buffer and gets its length. Use this method to read several values from one buffer.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="buffer">The memory to deserialize from.</param>
-    /// <param name="bytesRead">The number of bytes read.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="buffer">The data, which starts with the value.</param>
+    /// <param name="bytesRead">The number of bytes that the value uses.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// Bytes after the value are allowed, even if <see cref="TinyhandSecurity.RequireCompleteInput"/> is set.
+    /// <see cref="TinyhandDeserializationLimits.MaximumInputBytes"/> applies to the whole buffer.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// ReadOnlySpan&lt;byte&gt; rest = buffer;
+    /// while (rest.Length &gt; 0)
+    /// {
+    ///     var item = TinyhandSerializer.Deserialize&lt;Person&gt;(rest, out var bytesRead, null);
+    ///     rest = rest.Slice(bytesRead);
+    /// }
+    /// </code>
+    /// </example>
     public static T? Deserialize<T>(ReadOnlySpan<byte> buffer, out int bytesRead, TinyhandSerializerOptions? options)
     {
         options ??= DefaultOptions;
@@ -826,14 +1055,18 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Attempts to deserialize a value of a given type from a sequence of bytes.
+    /// Attempts to deserialize the first value of a buffer and to get its length, without throwing exceptions.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="buffer">The buffer to deserialize from.</param>
-    /// <param name="value">The non-null result on success, or the default value on failure.</param>
-    /// <param name="bytesRead">The consumed byte count, or zero when deserialization throws.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>True if deserialization succeeds with a non-null result; otherwise, false.</returns>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="buffer">The data, which starts with the value.</param>
+    /// <param name="value">The value, or the default value if the method returns false.</param>
+    /// <param name="bytesRead">The number of bytes that the value uses, or zero if an error occurred.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns><see langword="true"/> if a value was read; <see langword="false"/> if an error occurred or the value is null.</returns>
+    /// <remarks>
+    /// Bytes after the value are allowed, even if <see cref="TinyhandSecurity.RequireCompleteInput"/> is set.
+    /// <see cref="TinyhandDeserializationLimits.MaximumInputBytes"/> applies to the whole buffer.
+    /// </remarks>
     public static bool TryDeserialize<T>(ReadOnlySpan<byte> buffer, [MaybeNullWhen(false)] out T value, out int bytesRead, TinyhandSerializerOptions? options = null)
     {
         try
@@ -851,13 +1084,16 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Deserializes a value of a given type from a sequence of bytes.
+    /// Deserializes the next value of a reader. Call it repeatedly to read several values.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="reader">The reader to deserialize from.</param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="reader">The reader that provides the data. It is positioned after the value when the method returns.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// The limits of the reader apply to the total of all values that it reads.
+    /// </remarks>
     public static T? Deserialize<T>(ref TinyhandReader reader, TinyhandSerializerOptions? options = null)
     {
         options = options ?? DefaultOptions;
@@ -882,26 +1118,37 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Deserializes the entire content of a <see cref="Stream"/>.
+    /// Deserializes the first value from the current position of a stream. The stream stays open.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="stream">
-    /// The stream to deserialize from.
-    /// The entire stream will be read, and the first msgpack token deserialized will be returned.
-    /// If <see cref="Stream.CanSeek"/> is true on the stream, its position will be set to just after the last deserialized byte.
-    /// </param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="stream">The stream to read. It is read to its end.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// A seekable stream is positioned after the value, so repeated calls read a sequence of values.
+    /// However, each call reads the whole rest of the stream, and <see cref="TinyhandDeserializationLimits.MaximumInputBytes"/> applies to all of it.
+    /// For many values, read the data into one array, and use <see cref="Deserialize{T}(ReadOnlySpan{byte}, out int, TinyhandSerializerOptions)"/>.<br/>
+    /// If the stream cannot seek, the data after the first value is lost. A network stream ends only when it is closed,
+    /// so send the length of each message first, and deserialize the message from a buffer.<br/>
+    /// If an exception is thrown, the position of the stream is undefined.
+    /// </remarks>
     public static T? Deserialize<T>(Stream stream, TinyhandSerializerOptions? options = null)
         => Deserialize<T>(stream, options, CancellationToken.None);
 
-    /// <summary>Deserializes a buffered stream with cancellation and the selected input-size limit.</summary>
-    /// <typeparam name="T">The value type.</typeparam>
-    /// <param name="stream">The input stream.</param>
-    /// <param name="options">The deserialization options.</param>
-    /// <param name="cancellationToken">Cancellation checked between synchronous reads.</param>
-    /// <returns>The deserialized value.</returns>
+    /// <summary>
+    /// Deserializes the first value from the current position of a stream. The stream stays open.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="stream">The stream to read. It is read to its end.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <param name="cancellationToken">The token that cancels the operation. It is checked before each read.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <exception cref="OperationCanceledException">The operation was canceled.</exception>
+    /// <remarks>
+    /// See <see cref="Deserialize{T}(Stream, TinyhandSerializerOptions)"/> for the position of the stream and for network streams.
+    /// </remarks>
     public static T? Deserialize<T>(Stream stream, TinyhandSerializerOptions? options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -945,26 +1192,32 @@ public static partial class TinyhandSerializer
     }
 
     /// <summary>
-    /// Deserializes the entire content of a <see cref="Stream"/>.
+    /// Reads a stream asynchronously, and deserializes the first value. The stream stays open.
     /// </summary>
-    /// <typeparam name="T">The type of value to deserialize.</typeparam>
-    /// <param name="stream">
-    /// The stream to deserialize from.
-    /// The entire stream will be read, and the first msgpack token deserialized will be returned.
-    /// If <see cref="Stream.CanSeek"/> is true on the stream, its position will be set to just after the last deserialized byte.
-    /// </param>
-    /// <param name="options">The options. Use <c>null</c> to use default options.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <exception cref="TinyhandException">Thrown when any error occurs during deserialization.</exception>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="stream">The stream to read. It is read from the current position to its end.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// See <see cref="Deserialize{T}(Stream, TinyhandSerializerOptions)"/> for the position of the stream and for network streams.
+    /// </remarks>
     public static ValueTask<T?> DeserializeAsync<T>(Stream stream, TinyhandSerializerOptions? options = null)
         => DeserializeAsync<T>(stream, options, CancellationToken.None);
 
-    /// <summary>Deserializes a buffered stream with cancellation and the selected input-size limit.</summary>
-    /// <typeparam name="T">The value type.</typeparam>
-    /// <param name="stream">The input stream.</param>
-    /// <param name="options">The deserialization options.</param>
-    /// <param name="cancellationToken">Cancellation passed to asynchronous stream reads.</param>
-    /// <returns>The deserialized value.</returns>
+    /// <summary>
+    /// Reads a stream asynchronously, and deserializes the first value. The stream stays open.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="stream">The stream to read. It is read from the current position to its end.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <param name="cancellationToken">The token that cancels reading.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <exception cref="OperationCanceledException">The operation was canceled.</exception>
+    /// <remarks>
+    /// See <see cref="Deserialize{T}(Stream, TinyhandSerializerOptions)"/> for the position of the stream and for network streams.
+    /// </remarks>
     public static async ValueTask<T?> DeserializeAsync<T>(Stream stream, TinyhandSerializerOptions? options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);

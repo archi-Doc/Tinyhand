@@ -45,6 +45,11 @@ namespace Tinyhand.Formatters;
 public static partial class Builtin
 {<# foreach(var t in allTypes) {  #>
 
+    /// <summary>
+    /// Writes an array of <see cref="<#= t.Simple #>"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void Serialize<#= t.Name #>Array(ref TinyhandWriter writer, <#= t.Simple #>[]? value)
     {
@@ -58,6 +63,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of <see cref="<#= t.Simple #>"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static <#= t.Simple #>[]? Deserialize<#= t.Name #>Array(ref TinyhandReader reader)
     {
@@ -80,6 +90,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of <see cref="<#= t.Simple #>"/> as a MessagePack array.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void Serialize<#= t.Name #>List(ref TinyhandWriter writer, List<<#= t.Simple #>>? value)
     {
@@ -93,6 +108,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of <see cref="<#= t.Simple #>"/> from a MessagePack array.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<<#= t.Simple #>>? Deserialize<#= t.Name #>List(ref TinyhandReader reader)
     {
@@ -114,6 +134,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of <see cref="<#= t.Simple #>"/>.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static <#= t.Simple #>[]? Clone<#= t.Name #>Array(<#= t.Simple #>[]? value)
     {

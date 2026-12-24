@@ -2,262 +2,291 @@
 
 ![NuGet](https://img.shields.io/nuget/v/Tinyhand) ![Build and Test](https://github.com/archi-Doc/Tinyhand/workflows/Build%20and%20Test/badge.svg)
 
-Tinyhand is a data format and C# serializer based on [MessagePack for C#](https://github.com/neuecc/MessagePack-CSharp). It combines compact binary serialization, readable text, and compile-time code generation, including support for .NET NativeAOT.
+Tinyhand is a fast, low-allocation serializer for C#. A source generator writes the serialization code at compile time, so no code is generated at run time and NativeAOT is supported.
 
-[Japanese documentation](doc/README.jp.md)
+- **Binary format**: compact data based on MessagePack, for storage and networking.
+- **Text format**: readable data with comments, for settings files and logs.
+- **Types**: classes, structs, records, generic types, unions, and most .NET collections. Private, readonly, init-only, and required members are supported.
+- **Other features**: versioning, callbacks, locks, deep cloning, LZ4 compression, limits for untrusted data, change journals, and localized strings.
 
-## Table of Contents
+Tinyhand is based on [MessagePack for C#](https://github.com/neuecc/MessagePack-CSharp). [Japanese documentation](doc/README.jp.md) is also available.
 
-- [Requirements and installation](#requirements-and-installation)
+## Contents
+
+- [Installation](#installation)
 - [Quick start](#quick-start)
-- [Serialization targets](#serialization-targets)
-  - [Keys and member selection](#keys-and-member-selection)
-  - [Readonly fields, init-only properties, and records](#readonly-fields-init-only-properties-and-records)
-  - [Generated properties and length limits](#generated-properties-and-length-limits)
-- [Object lifecycle](#object-lifecycle)
-  - [Default values and reconstruction](#default-values-and-reconstruction)
-  - [Instance reuse](#instance-reuse)
-  - [Constructors and service providers](#constructors-and-service-providers)
-  - [Callbacks and locking](#callbacks-and-locking)
-  - [Cloning and read-only wrappers](#cloning-and-read-only-wrappers)
-- [Schema and serialization options](#schema-and-serialization-options)
-  - [Versioning and reserved keys](#versioning-and-reserved-keys)
-  - [Unions](#unions)
-  - [Alternate keys and enum names](#alternate-keys-and-enum-names)
-  - [Exclusion and signatures](#exclusion-and-signatures)
-- [Text serialization and syntax trees](#text-serialization-and-syntax-trees)
-- [Buffers, streams, and compression](#buffers-streams-and-compression)
-  - [Buffer ownership and allocations](#buffer-ownership-and-allocations)
+- [Basic rules](#basic-rules)
+- [Choosing an API](#choosing-an-api)
+- [Defining types](#defining-types): [keys and members](#keys-and-members), [versioning](#versioning), [type options](#type-options), [member attributes](#member-attributes), [default values and null](#default-values-and-null), [reading into existing objects](#reading-into-existing-objects), [constructors](#constructors), [generated properties and length limits](#generated-properties-and-length-limits), [unions](#unions), [callbacks and locks](#callbacks-and-locks), [cloning and read-only wrappers](#cloning-and-read-only-wrappers), [exclude mode and signatures](#exclude-mode-and-signatures)
+- [Serializer options](#serializer-options)
+- [Text format](#text-format)
+- [Streams, buffers, and compression](#streams-buffers-and-compression)
 - [Supported types](#supported-types)
-- [Deserialization security](#deserialization-security)
-- [Custom serialization and formatters](#custom-serialization-and-formatters)
+- [Untrusted data](#untrusted-data)
+- [Custom serialization](#custom-serialization)
 - [NativeAOT and type registration](#nativeaot-and-type-registration)
-- [Generated members and localized strings](#generated-members-and-localized-strings)
-- [Structural objects and journaling](#structural-objects-and-journaling)
-- [Tinyhand Processor](#tinyhand-processor)
-- [Building, testing, and benchmarks](#building-testing-and-benchmarks)
-  - [Coverage and performance checks](#coverage-and-performance-checks)
+- [Other features](#other-features)
+- [Cautions](#cautions)
+- [Troubleshooting](#troubleshooting)
+- [Repository](#repository)
 
-## Requirements and installation
+## Installation
 
-Use .NET 11 or later and C# 14 or later. The incremental source generator needs the compiler of the .NET 11 SDK; Visual Studio users need Visual Studio 2026 version 18.12 or later. The repository also builds with the .NET CLI.
+Tinyhand requires .NET 11 and C# 14 or later: use the .NET 11 SDK, or Visual Studio 2026 version 18.12 or later.
 
 ```sh
 dotnet add package Tinyhand
 ```
 
-The NuGet package includes the source generator. When referencing this repository directly, reference both the library and the generator:
-
-```xml
-<ItemGroup>
-  <ProjectReference Include="../Tinyhand/Tinyhand.csproj" />
-  <ProjectReference Include="../TinyhandGenerator/TinyhandGenerator.csproj"
-                    OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-</ItemGroup>
-```
+The package contains the library and the source generator. No initialization code is needed.
 
 ## Quick start
 
-Annotate a partial type with `[TinyhandObject]` and assign a stable key to each serialized member. Formatters are registered automatically.
+Add `[TinyhandObject]` to a `partial` type, give each member a `[Key]`, and call `TinyhandSerializer`.
 
 ```csharp
 using Tinyhand;
 
-var person = new Person { Age = 30, FirstName = "Ada", LastName = "Lovelace" };
+var person = new Person { Id = 1, Name = "Ada", Tags = ["math", "code"] };
+
 byte[] bytes = TinyhandSerializer.Serialize(person);
-Person? restored = TinyhandSerializer.Deserialize<Person>(bytes);
-string text = TinyhandSerializer.SerializeToString(person);
-Person? fromText = TinyhandSerializer.DeserializeFromString<Person>(text);
+Person? copy = TinyhandSerializer.Deserialize<Person>(bytes);
 
 [TinyhandObject]
 public partial class Person
 {
     [Key(0)]
-    public int Age { get; set; }
+    public int Id { get; set; }
 
     [Key(1)]
-    public string FirstName { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
 
     [Key(2)]
-    public string LastName { get; set; } = string.Empty;
+    public List<string> Tags { get; set; } = [];
 
     [IgnoreMember]
-    public string FullName => $"{FirstName} {LastName}";
+    public bool IsSelected { get; set; } // Not serialized.
 }
 ```
 
-`Deserialize<T>` can return null for a reference type. `TryDeserialize<T>` returns false for errors and null results, including a valid nil payload. `Reconstruct<T>()` invokes the type's reconstruction operation, and `Clone(value)` copies supported members without a binary round trip.
-
-See [QuickStart](QuickStart) for additional examples.
-
-## Serialization targets
-
-### Keys and member selection
-
-By default, writable public instance fields and properties are serialization targets and require `[Key]`. Properties with non-public setters and readonly fields require explicit inclusion. Static members and indexers are not targets.
-
-| Setting or attribute | Behavior |
-| --- | --- |
-| `[Key(0)]` | Uses an integer array index; start at zero and avoid large gaps. |
-| `[Key("name")]` | Uses a string map key. |
-| `[MemberNameAsKey]` | Uses the member name as a string key. |
-| `ImplicitMemberNameAsKey = true` | Uses names for eligible members without explicit keys. |
-| `IncludePrivateMembers = true` | Includes eligible private and protected members. |
-| `ExplicitKeysOnly = true` | Includes only explicitly keyed members. |
-| `[IgnoreMember]` | Excludes a member from serialization. |
-
-An explicit key can include a private member or a property with a private setter. Integer and string keys cannot be mixed in a normal layout. `ImplicitMemberNameAsKey` and `ExplicitKeysOnly` cannot be enabled together. Keys must be unique across a type and its base types.
+For text, use the member names as keys. These three options are recommended for settings files:
 
 ```csharp
-[TinyhandObject(ExplicitKeysOnly = true)]
-public partial class Settings
+using Tinyhand;
+
+var settings = new ServerSettings { Host = "example.com" };
+
+string text = TinyhandSerializer.SerializeToString(settings);
+ServerSettings? loaded = TinyhandSerializer.DeserializeFromString<ServerSettings>(text);
+
+[TinyhandObject(ImplicitMemberNameAsKey = true, SkipDefaultValues = false, EnumAsString = true)]
+public partial class ServerSettings
 {
-    [Key(0)]
-    public int Timeout { get; private set; } = 30;
-
-    [Key(1)]
-    private string endpoint = "localhost";
-
-    public int TemporaryCount { get; set; } // Not serialized.
+    public string Host { get; set; } = "localhost";
+    public int Port { get; set; } = 8080;
+    public LogLevel Level { get; set; } = LogLevel.Information;
+    public List<string> Users { get; set; } = ["admin", "guest"];
 }
+
+public enum LogLevel { Debug, Information, Error }
 ```
 
-### Readonly fields, init-only properties, and records
+The value of `text`:
 
-Readonly fields can be explicitly keyed; enable `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>` for the generated access code. Getter-only properties are not supported as serialization targets. Init-only properties, required members, record classes, and record structs are supported.
+```
+Host="example.com"
+Port=8080
+Level=Information
+Users=
+  "admin", "guest"
+```
+
+## Basic rules
+
+1. Add `[TinyhandObject]` to every type to serialize, including derived types and member types. The type and the types that contain it must be `partial`.
+2. Give every settable public field and property a `[Key]`, or exclude it with `[IgnoreMember]`. Otherwise, the build fails with error TG007.
+3. Do not mix integer keys and string keys in one type. Do not change or reuse a key after data has been saved.
+4. Give every non-nullable reference member an initializer, such as `= string.Empty`, `= []`, or `= new()`.
+5. Read data with the same options that were used to write it.
+6. `Deserialize<T>` returns null if the data is nil. It throws `TinyhandException` if the data is invalid.
+7. Use `TinyhandSecurity.UntrustedData` to read [untrusted data](#untrusted-data).
+
+See [Cautions](#cautions) for behavior that is easy to miss.
+
+## Choosing an API
+
+These are static methods of `TinyhandSerializer`:
+
+| Task | API |
+| --- | --- |
+| Write and read bytes | `Serialize(value)`, `Deserialize<T>(bytes)` |
+| Read bytes without exceptions | `TryDeserialize<T>(bytes, out value)`; false means an error or null |
+| Reject extra bytes after the value | `DeserializeExact<T>(bytes)`, `TryDeserializeExact<T>(bytes, out value)` |
+| Read several values from one buffer | `Deserialize<T>(bytes, out bytesRead, options)` |
+| Write to your own buffer | `Serialize(bufferWriter, value)` |
+| Write to pooled memory | `SerializeToRentMemory(value)`; call `Return()` after use |
+| Write to and read from a stream | `Serialize(stream, value)`, `Deserialize<T>(stream)`, `SerializeAsync`, `DeserializeAsync` |
+| Write and read text | `SerializeToString(value)`, `DeserializeFromString<T>(text)` |
+| Write and read UTF-8 text | `SerializeToUtf8(value)`, `DeserializeFromUtf8<T>(utf8)` |
+| Read text without exceptions | `DeserializeFromStringOrDefault<T>(text)` |
+| Read into an existing object | `DeserializeObject(bytes, ref value)` |
+| Create an object with its default values | `Reconstruct<T>()` |
+| Make a deep copy | `Clone(value)` |
+| Get a 64-bit hash of the data | `GetXxHash3(value)` |
+| Write data to be signed or hashed | `SerializeSignature(value, level)` |
+| Check whether a type can be serialized | `IsRegistered<T>()` |
+
+- Namespaces: `Tinyhand` (serializer, options, attributes), `Tinyhand.IO` (`TinyhandReader`, `TinyhandWriter`, `JournalHelper`), `Tinyhand.Tree` (syntax trees), `Tinyhand.Resolvers` (`GeneratedResolver`), and `Arc.IO` (`ByteSequence`, a buffer writer with pooled memory).
+- Most methods accept [options](#serializer-options) as the last argument. The XML documentation comments describe each overload, its exceptions, and who owns the memory.
+- `Serialize`, `Deserialize`, and the text methods wrap every error in `TinyhandException`; `InnerException` has the cause. Only `OperationCanceledException` is not wrapped.
+- `SerializeObject`, `DeserializeObject`, `ReconstructObject`, and `CloneObject` call the generated code of a `[TinyhandObject]` type directly, without looking up a formatter. The data format is the same. `SerializeObject(value)` and `DeserializeObject<T>(bytes)` do not support LZ4.
+
+## Defining types
+
+### Keys and members
+
+| | Integer keys: `[Key(0)]` | String keys: `[Key("name")]` |
+| --- | --- | --- |
+| Binary data | Array; the key is the position | Map of names and values |
+| Text | `1, "Ada"` | `Id=1`, `Name="Ada"` |
+| Use for | Small and fast data | Text, and data that people edit |
+
+- Integer keys are 0 to 5000. Start at 0 and avoid gaps, because every unused number takes one byte.
+- `[MemberNameAsKey]` uses the name of the member as its string key. `ImplicitMemberNameAsKey = true` does this for all members without a key.
+- `AddAlternateKey = true` combines both kinds: integer keys for binary data, and names for text.
+
+The accessibility decides which members need a key:
+
+| Member | Without a key |
+| --- | --- |
+| Public field, or public property with a setter of any accessibility (also `init`) | Error TG007 |
+| Private, protected, or internal member | Not serialized; add `[Key]` or set `IncludePrivateMembers = true` |
+| Readonly field | Not serialized; `[Key]` includes it and needs `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>` |
+| Property without a setter | Not serialized; `[Key]` causes error TG004 |
+| Static member | Never serialized |
+
+Inherited members follow the same rules, also if the base type has no `[TinyhandObject]`. Keys must be unique in the whole inheritance chain.
+
+Records work in the same way. Use `property:` to give a parameter a key:
 
 ```csharp
 [TinyhandObject(ImplicitMemberNameAsKey = true)]
 public partial record Point(int X, int Y);
+
+[TinyhandObject]
+public partial record Size([property: Key(0)] int Width, [property: Key(1)] int Height);
 ```
 
-Generated types and their containing types must be `partial` where the generator needs to add code.
+### Versioning
+
+Readers skip unknown keys, and missing members keep their default values. Old and new versions of a type can therefore read each other's data if you follow these rules:
+
+- Add new members with new keys. For integer keys, use the next number.
+- Do not change the key or the type of an existing member. To rename a member with a string key, keep the old key: `[Key("OldName")]`.
+- Do not change the initializer of an existing member. Values that are equal to the initializer are written as nil, so they would be read as the new initializer. Data that was written with `SkipDefaultValues = false` does not have this problem.
+- Do not reuse the key of a removed member.
+- To replace a member, keep the old one as a private field with its key, and copy its value in a `[TinyhandOnDeserialized]` method.
+- Set `ReservedKeyCount = n` on a base type to reserve the keys 0 to n - 1 for its own members. Derived types that use them cause error TG039.
+
+### Type options
+
+Use these properties in `[TinyhandObject(...)]`. They apply to this type, but not to the types of its members.
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `ImplicitMemberNameAsKey` | `false` | Uses member names as string keys for members without a key. |
+| `ExplicitKeysOnly` | `false` | Serializes only members with a key. Applies to the members that this type declares, not to inherited ones. |
+| `IncludePrivateMembers` | `false` | Also selects private, protected, and internal members. |
+| `SkipDefaultValues` | `true` | Writes members that are equal to their initializer as nil. See [Default values and null](#default-values-and-null). |
+| `EnumAsString` | `false` | Writes and reads enum members, `enum[]`, and `List<enum>` by name, in binary data and in text. Other collections, such as dictionaries, use numbers. |
+| `AddAlternateKey` | `false` | Uses string keys for the text of a type with integer keys. `Key.AlternateKey` changes the name. |
+| `ReuseMembers` | `true` | Reads into the existing instances of members instead of creating new ones. |
+| `ReconstructMembers` | `true` | Lets `Reconstruct<T>()` create the null members of a struct. |
+| `ReservedKeyCount` | `0` | Reserves integer keys for this type. |
+| `LockMemberName` | `""` | Names the lock that is held while the object is read or written. |
+| `UseServiceProvider` | `false` | Gets new instances from `TinyhandSerializer.ServiceProvider`. |
+| `AddImmutable` | `false` | Generates a read-only wrapper class. |
+| `AddSignatureId` | `true` | Writes a type identifier in signature mode. |
+| `Structural` | `false` | Generates support for object trees and change journals. |
+| `UseResolver` | `false` | Uses a registered formatter for members of this type. |
+| `External` | `false` | Declares that another source generator implements this type. |
+
+### Member attributes
+
+| Attribute | Effect |
+| --- | --- |
+| `[Key(0)]`, `[Key("name")]` | Serializes the member. Properties: `PropertyName`, `PropertyAccessibility`, `AlternateKey`, `Exclude`, `Level`, and `IgnoreKeyReservation`. |
+| `[MemberNameAsKey]` | Serializes the member with its name as the string key. |
+| `[IgnoreMember]` | Excludes the member from serialization and cloning. |
+| `[MaxLength(10)]`, `[MaxLength(10, 20)]` | Limits the length of a string, an array, or a list, and the length of its elements. |
+| `[Reuse(false)]` | Always creates a new instance for this member. Overrides `ReuseMembers`. |
+| `[Reconstruct(true)]` | Creates a nullable member if its string key is missing in the data. Overrides `ReconstructMembers`. |
+
+### Default values and null
+
+Use field and property initializers for default values.
+
+- **Writing**: a member that is equal to its constant initializer is written as nil (`null` in text). Constant initializers are numbers, characters, non-empty strings, enum values, and `[]` for arrays. Structs always write all members. Set `SkipDefaultValues = false` to always write the values.
+- **Reading**: nil members keep the value that the constructor or the initializer has set. Missing members do the same, with one exception: with string keys, a missing member is reset to its constant initializer (except `[]`) after reading. Do not set such a member in a constructor or in the setter of another member.
+- **Null**: for the same reason, a null member with a non-null initializer is read back as the initializer value. If null has a meaning, declare the member without an initializer.
+- **Missing non-nullable members**: with string keys, a missing non-nullable reference member that is still null becomes an empty string, an empty collection, or a new object. With integer keys it stays null, so always use initializers.
+- **Structs**: the constructor and the initializers of a struct are not executed when it is read.
+
+A type can implement `ITinyhandDefault` to decide when its values are written as nil.
+
+### Reading into existing objects
+
+`DeserializeObject` can read data into an existing object. Unserialized members, such as caches, are kept.
+
+```csharp
+Person? existing = new Person { IsSelected = true };
+TinyhandSerializer.DeserializeObject(bytes, ref existing);
+```
+
+- Members of a `[TinyhandObject]` type are read in place too, unless `ReuseMembers` or `[Reuse(false)]` disables it. Dictionaries and sets are cleared and filled again. Arrays, lists, and other collections are replaced by new instances.
+- Nil keeps the **current** value. Default values are written as nil, so set `SkipDefaultValues = false` for types that are read in place. A null value never replaces the current value.
+- Missing members also keep their current values, but with string keys, constant initializers are set again as described above.
+- The same applies to a member whose initializer differs from the defaults of its type, for example `public Child Child { get; set; } = new() { Value = 9 };`. Add `[Reuse(false)]` to such a member.
+- To reload settings, read into a new object. Values that are missing in the data are then set to their defaults.
+
+### Constructors
+
+No special constructor is needed for reading. Tinyhand creates an instance in one of these ways, and then sets the members:
+
+1. `UseServiceProvider = true`: the instance comes from `TinyhandSerializer.ServiceProvider`. Set this property at startup.
+2. Types with `required` members, and types that have neither a primary constructor nor a public parameterless constructor: a constructor added by the generator is used. Initializers are executed, but the bodies of your constructors are not.
+3. Types with a primary constructor, including records: the primary constructor is called with default arguments (0, null). The default values in the parameter list are not used, so use properties with initializers for defaults.
+4. Other types: the public parameterless constructor is called.
 
 ### Generated properties and length limits
 
-`Key.PropertyName` generates a property over a field. `Key.PropertyAccessibility` selects a public setter, protected setter, or getter-only wrapper. Tinyhand also implements keyed partial properties.
-
-`[MaxLength]` truncates strings, arrays, and lists during deserialization and in generated setters. Its second argument limits supported child strings or arrays; a negative limit leaves that dimension unrestricted. A generated setter copies an array or a list before shortening its elements, so the assigned collection is not modified. Direct writes to backing fields or ordinary setters do not apply this check.
+`Key.PropertyName` generates a property for a field. Tinyhand also implements `partial` properties that have a key.
 
 ```csharp
 [TinyhandObject]
-public partial class LimitedValues
+public partial class Profile
 {
-    [Key(0, PropertyName = "Name")]
-    [MaxLength(20)]
+    [Key(0, PropertyName = "Name")] // Generates: public string Name { get; set; }
+    [MaxLength(20)] // Up to 20 characters.
     private string name = string.Empty;
 
     [Key(1)]
-    [MaxLength(3, 10)]
+    [MaxLength(3, 10)] // Up to 3 strings of up to 10 characters.
     public partial string[] Tags { get; set; } = [];
 }
 ```
 
-## Object lifecycle
-
-### Default values and reconstruction
-
-Use field and property initializers for defaults. The generator recognizes supported constant initializers and some empty or null values. `SkipDefaultValues` is true by default: recognized defaults can be represented by nil or omitted entries, depending on the layout. Set it to false to write those values explicitly. Implement `ITinyhandDefault.CanSkipSerialization()` when a custom object needs to define its default state.
-
-During deserialization, missing data retains initialized values where applicable. Non-nullable reference members are initialized when needed: strings become empty strings, arrays become empty arrays, and supported object members are created. Nullable members normally remain null. This does not make every collection element non-null; generic collections do not retain element nullability information.
-
-```csharp
-[TinyhandObject(ImplicitMemberNameAsKey = true)]
-public partial class Defaults
-{
-    public int Count { get; set; } = 12;
-    public string Name { get; set; } = "Guest";
-
-    [Reconstruct(true)]
-    public Person? Owner { get; set; }
-
-    public Person? OptionalOwner { get; set; }
-}
-```
-
-`ReconstructMembers` and `[Reconstruct(true/false)]` control member reconstruction eligibility. For example, the missing nullable `Owner` above is reconstructed during deserialization. These settings do not guarantee that missing non-nullable map members remain null; use nullable members when absence should be preserved. Ignored members should be initialized explicitly.
-
-For classes, generated `Reconstruct<T>()` creates the instance if needed and runs its reconstruction callback; member values come from constructors and initializers. It does not fill every null member. Struct reconstruction also initializes eligible members. Use initializers rather than `System.ComponentModel.DefaultValueAttribute` to express defaults in current generated code.
-
-### Instance reuse
-
-`ReuseMembers` is true by default. Existing members of Tinyhand object types can be deserialized in place, preserving state that is not serialized. Override individual members with `[Reuse(false)]` or `[Reuse(true)]`.
-
-To deserialize into an existing root object, use the static object API:
-
-```csharp
-Person? existing = new Person();
-TinyhandSerializer.DeserializeObject(bytes, ref existing);
-```
-
-This overload calls the type's static deserializer directly. Use the regular `Deserialize<T>` APIs when compression handling is required.
-
-Low-level formatter overloads that accept `ref T` may preserve existing values on nil. A reused collection instance is cleared first, so its contents are replaced by the deserialized elements (an initializer's entries never survive a round trip); the instance itself, and for example its comparer, is kept. Use the return-value `Deserialize<T>` APIs, or pass a default value to a formatter, when a fresh result is required.
-
-### Constructors and service providers
-
-The generator uses a public parameterless constructor when available, supports primary constructors, and can generate a construction path for other partial models. A public parameterless constructor is therefore not always required. Constructor arguments may receive defaults; use a service provider when construction requires application services.
-
-```csharp
-[TinyhandObject(UseServiceProvider = true)]
-public partial class ServiceBackedModel
-{
-    public ServiceBackedModel(IServiceProvider services)
-    {
-        Services = services;
-    }
-
-    [IgnoreMember]
-    public IServiceProvider Services { get; }
-
-    [Key(0)]
-    public int Value { get; set; }
-}
-```
-
-Set `TinyhandSerializer.ServiceProvider` before deserialization or reconstruction. The provider must return an instance of the requested model type.
-
-### Callbacks and locking
-
-Annotate parameterless instance methods with `TinyhandOnSerializing`, `TinyhandOnSerialized`, `TinyhandOnDeserializing`, `TinyhandOnDeserialized`, or `TinyhandOnReconstructed`. Callbacks are not inherited by derived classes.
-
-Set `LockMemberName` to the name of a lock member to synchronize serialization and deserialization. Their callbacks execute while that lock is held.
-
-```csharp
-[TinyhandObject(LockMemberName = nameof(syncObject))]
-public partial class Counter
-{
-    private readonly object syncObject = new();
-
-    [Key(0)]
-    public int Value { get; set; }
-
-    [TinyhandOnDeserialized]
-    private void OnDeserialized() => Value = Math.Max(0, Value);
-}
-```
-
-### Cloning and read-only wrappers
-
-`TinyhandSerializer.Clone(value)` uses generated cloning code or a formatter. Supported members can be cloned even when they are not serialization targets, so cloning is not identical to a serialize/deserialize round trip. Unsupported member types are not automatically deep-cloned. Custom types can implement `ITinyhandCloneable<T>`.
-
-For classes, `AddImmutable = true` generates a nested `Immutable` wrapper with getter-only access, plus `ToImmutable()` and `CloneAndToImmutable()`. `ToImmutable()` wraps the original instance; changes to that instance remain visible. `CloneAndToImmutable()` wraps a clone. Neither method makes mutable objects returned by getters intrinsically immutable.
-
-## Schema and serialization options
-
-Create options with a record `with` expression. Binary APIs normally use `TinyhandSerializer.DefaultOptions`, initially `TinyhandSerializerOptions.Standard`. Text APIs default to `TinyhandSerializerOptions.ConvertToString`. Pass options explicitly when different callers need different settings.
-
-### Versioning and reserved keys
-
-Unknown members are skipped, and missing members use their initialized or reconstructed values. Keep existing keys and their value types compatible. Do not renumber integer keys or reuse a removed key for a different meaning.
-
-`ReservedKeyCount` reserves integer keys from zero through `ReservedKeyCount - 1` for a base type. Derived members should use keys above that range. `Key.IgnoreKeyReservation` suppresses reservation diagnostics when explicitly required.
+`[MaxLength]` cuts longer values, without an error, when a generated property is set and when data is read. It supports `string`, one-dimensional arrays, and `List<T>`. It has no effect on ordinary properties, or if you write to the field directly. `Key.PropertyAccessibility` selects a public setter, a protected setter, or no setter.
 
 ### Unions
 
-Declare known subtypes on a partial interface or abstract class with `[TinyhandUnion]`. Keys may be integers or strings, but a union must use one key kind and unique keys. Annotate the union root and concrete models with `[TinyhandObject]`.
+A union serializes different types through a common interface or abstract class. List every type with a unique key:
 
 ```csharp
+IShape shape = new Circle { Radius = 2 };
+byte[] data = TinyhandSerializer.Serialize<IShape>(shape);
+IShape? restored = TinyhandSerializer.Deserialize<IShape>(data);
+
 [TinyhandObject]
 [TinyhandUnion(0, typeof(Circle))]
 [TinyhandUnion(1, typeof(Rectangle))]
@@ -277,67 +306,159 @@ public partial class Rectangle : IShape
 }
 ```
 
-Serialize with the declared union type, for example `TinyhandSerializer.Serialize<IShape>(new Circle { Radius = 2 })`, and deserialize with `Deserialize<IShape>`.
+- Use the interface or abstract class as `T` for both writing and reading. The data of `Serialize<Circle>` has no union key.
+- A type that is not listed is written as nil **without an error**. An unknown key is read as null, or rejected with `UntrustedData`.
+- `Clone` does not support unions, also not as members. Serialize and deserialize the value instead.
 
-### Alternate keys and enum names
+### Callbacks and locks
 
-`AddAlternateKey = true` keeps integer keys for ordinary binary serialization and adds string keys for text serialization. Names default to member names; `Key.AlternateKey` supplies a stable alternative.
+Callbacks are instance methods without parameters. A derived class does not inherit them.
+
+| Attribute | Called |
+| --- | --- |
+| `[TinyhandOnSerializing]`, `[TinyhandOnSerialized]` | Before and after the members are written |
+| `[TinyhandOnDeserializing]`, `[TinyhandOnDeserialized]` | Before and after the members are read |
+| `[TinyhandOnReconstructed]` | After `Reconstruct<T>()` |
+
+`LockMemberName` makes Tinyhand hold a lock while it writes or reads the object and calls the callbacks. The lock is a field or property of type `Lock`, `object`, or `Arc.Threading.SemaphoreLock`.
 
 ```csharp
-[TinyhandObject(AddAlternateKey = true)]
-public partial class NamedValue
+[TinyhandObject(LockMemberName = nameof(lockObject))]
+public partial class Counter
 {
-    [Key(0, AlternateKey = "value")]
+    private readonly Lock lockObject = new();
+
+    [Key(0)]
     public int Value { get; set; }
+
+    [TinyhandOnDeserialized]
+    private void OnDeserialized() => this.Value = Math.Max(0, this.Value);
 }
 ```
 
-Set `EnumAsString = true` on a model to serialize its enum values by name. Renaming enum members then changes their serialized representation.
+### Cloning and read-only wrappers
 
-### Exclusion and signatures
+`Clone(value)` makes a deep copy without creating binary data. It copies the serialized members only; `[IgnoreMember]` members keep their initial values. It does not call callbacks or enter the lock.
 
-`[Key(0, Exclude = true)]` omits a member when using `TinyhandSerializerOptions.Exclude`. Ordinary serialization still includes it.
+`AddImmutable = true` generates the nested class `Immutable`, which has only getters and the same data format. `value.ToImmutable()` wraps the object itself, so later changes are visible. `value.CloneAndToImmutable()` wraps a copy. Mutable objects returned by the getters can still be changed.
 
-`SerializeSignature(value, level)` uses signature mode. `Key.Level` controls inclusion, array headers are omitted, and `AddSignatureId` controls the generated type signature identifier. Signature bytes are intended for hashing or signing and are not ordinary round-trip serialized data. `GetXxHash3` hashes serialized bytes and returns zero if serialization fails; it is not a cryptographic signature.
+### Exclude mode and signatures
 
-`TinyhandSerializerOptions.Special` lets custom serialization code select application-specific behavior.
+- `[Key(1, Exclude = true)]` removes the member when `TinyhandSerializerOptions.Exclude` is used. Read this data with the same option, because integer keys change their positions.
+- `SerializeSignature(value, level)` writes data for a hash or a digital signature. It cannot be deserialized. A member with `[Key(1, Level = n)]` is written only if `level` is `n` or higher.
+- **Set `SkipDefaultValues = false` for all types that you sign or hash in this way.** Otherwise, members that are equal to their initializers are left out, and different objects can give the same data.
+- Use levels up to 16,777,216. This is the level of normal serialization, so members with a higher level are not saved.
+- `GetXxHash3(value)` hashes the binary data. It is not a cryptographic hash, and it returns 0 if serialization fails. Signatures and hashes include members with `Exclude = true`.
 
-## Text serialization and syntax trees
+## Serializer options
 
-Tinyhand text supports values, groups (`{ ... }`), assignments (`name = value`), comments, and binary literals. It is a separate format from JSON.
+`TinyhandSerializerOptions` is an immutable record. Start with one of these values:
+
+| Value | Use |
+| --- | --- |
+| `Standard` | Binary data. The initial value of `TinyhandSerializer.DefaultOptions`. |
+| `Lz4` | Binary data with LZ4 compression. |
+| `Exclude` | Binary data without `Exclude = true` members. |
+| `Special` | Binary data; custom serialization code can check `options.IsSpecialMode`. |
+| `ConvertToString` | Text with line breaks and indentation. The default of the text methods. |
+| `ConvertToSimpleString` | Text on one line. |
+| `ConvertToStrictString` | Text on one line, with braces around the whole value. |
+
+Change individual settings with `with`:
 
 ```csharp
-byte[] utf8 = TinyhandSerializer.SerializeToUtf8(person);
-Person? copy = TinyhandSerializer.DeserializeFromUtf8<Person>(utf8);
-
-var strict = TinyhandSerializerOptions.ConvertToStrictString;
-string strictText = TinyhandSerializer.SerializeToString(person, strict);
-Person? strictCopy = TinyhandSerializer.DeserializeFromString<Person>(strictText, strict);
+var options = TinyhandSerializerOptions.Lz4 with { Security = TinyhandSecurity.UntrustedData };
 ```
 
-`Standard` composition indents groups, `Simple` uses a compact layout, and `Strict` retains explicit outer group delimiters. Use matching composition settings when reading text whose top-level delimiters were omitted. Text options with `ConvertToString` use `Arc.IStringConvertible<T>` where supported.
+Binary methods without an `options` argument use `TinyhandSerializer.DefaultOptions`. This is a global setting, so change it only at startup.
 
-For document editing, parse a syntax tree and compose it again:
+## Text format
+
+```
+// Comments: //, #, and /* */.
+Name = "Ada"
+Age = 36
+Ratio = 1.5
+Enabled = true
+Nickname = null
+Color = Green              // Needs EnumAsString = true. Otherwise, use the number.
+Data = b"AQID"             // byte[] as Base64Url.
+Path = "C:\\temp"          // Escapes: \" \' \\ \/ \b \f \n \r \t \uXXXX
+Note = """Line 1
+Line 2 has "quotes"."""
+Tags = { "a", "b" }        // A group in braces.
+Address =                  // A group by indentation. Same as { City = "London", Zip = "N1" }.
+  City = "London"
+  Zip = "N1"
+Servers =                  // Each "+ " starts one group.
+  + Host = "s1"
+    Port = 80
+  + Host = "s2"
+    Port = 81
+Map = { a = 1, "key 2" = 2 }
+```
+
+- Line breaks, spaces, `,`, and `;` separate items.
+- Write strings in quotation marks. They are optional only for simple strings, such as `localhost` or `C:\temp`. Strings with spaces or one of `" ' # & ( ) , / ; = { }`, strings that look like numbers (`10.0.0.1`, `2025-01-01`), and `true`, `false`, and `null` need them.
+- Objects, arrays, lists, and maps are groups. The braces around the whole text are omitted for `[TinyhandObject]` types only: write `Port = 80`, not `{ Port = 80 }`. Other types need them, such as `{ 1, 2, 3 }` for `List<int>`.
+- If a group contains a `=`, every item in it must be `key = value`.
+- Up to 48 groups can be nested.
+- Empty text is read as an object with default values. A null object is written as `null`, which cannot be read back, so do not write null objects as text.
+- Indent with two spaces per level. Tabs and odd numbers of spaces are errors, also inside braces.
+- Start the first item in the first column. Spaces or a `/* */` comment in front of an item count as indentation: the item becomes a nested group, which is usually an error.
+- Keys are case-sensitive. Enum names are not.
+- Hexadecimal numbers and digit separators are not supported.
+- A member whose type implements `Arc.IStringConvertible<T>` is written as a string in text, and in its usual form in binary data.
+- `DateTime` is a string, such as `"2025-01-02T03:04:05Z"`, and a string without an offset is UTC. `TimeSpan` is a number of ticks. `Guid` and `decimal` are written as binary, not as `"..."` or `1.5`.
+
+Read text with the options that were used to write it. In particular, text written with `ConvertToStrictString` must be read with `ConvertToStrictString`.
+
+**Errors.** Syntax errors, such as a missing `=` or an unclosed brace, have the position in `Message` (`Line: 3, Byte Position: 2, ...`). Values of a wrong type have it in `InnerException.Message` (`... (Line:1 BytePosition:8)`). Some errors, such as numbers that are too large, have no position. These mistakes are **not** reported:
+
+- Unknown keys and duplicate keys. `UntrustedData` rejects duplicate keys.
+- Extra values of an object with integer keys.
+- Missing quotation marks in a list: `{ my tag }` is read as two strings. In an object, `Host = my server` is an error.
+- Unknown enum names, which are read as 0. To reject them, use `ConvertToString with { Security = TinyhandSecurity.TrustedData.WithValidateStringValues(true) }`.
+
+### Syntax trees
+
+Use `Tinyhand.Tree` to inspect or edit text without a model type. `ContextualInformation` keeps comments and line breaks.
 
 ```csharp
-var tree = TinyhandParser.Parse(
-    "name = \"Ada\" // Display name"u8,
+using Tinyhand;
+using Tinyhand.Tree;
+
+var tree = (Group)TinyhandParser.Parse(
+    "Name = \"Ada\" // Display name"u8,
     TinyhandParserOptions.ContextualInformation);
-string document = TinyhandComposer.ComposeToString(
-    tree, TinyhandComposeOption.UseContextualInformation);
+
+foreach (Element element in tree)
+{
+    if (element.TryGetRightStringValue("Name", out var name))
+    {
+        name.Utf16 = "Grace";
+    }
+}
+
+string document = TinyhandComposer.ComposeToString(tree, TinyhandComposeOption.UseContextualInformation);
+// Name="Grace" // Display name
 ```
 
-`TinyhandParserOptions.ContextualInformation` retains comments and line breaks. `Tinyhand.Tree` exposes groups, assignments, identifiers, and scalar nodes; `TinyhandTreeHelper` provides queries. `TinyhandTreeConverter` converts between text, trees, and binary data, and `TinyhandSerializer.DeserializeFromElement<T>` deserializes a tree.
+- Change the value of the existing element, as in this example. If you replace the element, the comment behind it is lost.
+- The layout can change: indented groups are written with braces, and all line breaks become `\n`.
+- A name in quotation marks is a `StringValue`, and other names are `IdentifierValue`. Methods such as `TryGetRightStringValue` find only the latter. To create a name with spaces, use `StringValue`.
+- `TinyhandSerializer.DeserializeFromElement<T>` converts a tree to an object, and `TinyhandTreeConverter` converts between trees, text, and binary data.
+- A tree can also contain groups that mix values and `key = value`, such as `{ "file", path = "a" }`. They cannot be converted to an object or to binary data.
 
-`TinyhandParser.Parse(Stream)` reads from the current position to the end and leaves the stream open. It supports short reads and non-seekable streams. File parsing opens files for reading, and `ParseFileAsync` reads asynchronously before building the tree. Parsing buffers the complete input; apply an input-size limit when needed.
+## Streams, buffers, and compression
 
-## Buffers, streams, and compression
-
-Binary serialization accepts `IBufferWriter<byte>`, `Stream`, and `ref TinyhandWriter`. Deserialization accepts byte spans, streams, and `ref TinyhandReader`; an overload reports consumed bytes. `SerializeAsync` and `DeserializeAsync` support streams.
-
-Stream deserialization reads to the end and returns the first value. Seekable streams are repositioned after that value; non-seekable streams need application-level framing if multiple messages share a stream.
-
-`SerializeToRentMemory` returns pooled bytes. Return the memory after use:
+| API | Memory |
+| --- | --- |
+| `Serialize(value)` | Returns a new array. |
+| `Serialize(IBufferWriter<byte>, value)` | Writes to your buffer. Reuse it to avoid allocations. |
+| `Serialize(Stream, value)` | Uses pooled buffers and leaves the stream open. |
+| `SerializeToRentMemory(value)` | Returns pooled memory (`Arc.Collections.BytePool.RentedMemory`). You must call `Return()`. |
+| `Deserialize<T>(Stream)` | Buffers the rest of the stream. |
 
 ```csharp
 var rented = TinyhandSerializer.SerializeToRentMemory(person);
@@ -351,118 +472,118 @@ finally
 }
 ```
 
-Dispose manually created writers to release their owned buffers. Spans and sequences that refer to writer storage must not outlive its reuse or disposal.
+**Streams.** Reading starts at the current position and returns the first value. A seekable stream is then positioned after this value, so repeated calls read a sequence of values. However, each call reads the whole rest of the stream, and the input limit applies to the rest too. For many values, read the data into one array and use `out bytesRead`, or write the length before each value. For a stream that cannot seek, such as a network stream, always send the length first and read each message separately.
 
-Enable LZ4 on both sides:
+**LZ4.** Use `TinyhandSerializerOptions.Lz4` for both writing and reading. These options can also read uncompressed data, but compressed data cannot be read without them. Single numbers and `bool` values are not compressed. Text methods ignore compression.
 
-```csharp
-byte[] compressed = TinyhandSerializer.Serialize(person, TinyhandSerializerOptions.Lz4);
-Person? copy = TinyhandSerializer.Deserialize<Person>(compressed, TinyhandSerializerOptions.Lz4);
-```
-
-LZ4 options can also read uncompressed data. Small payloads may be emitted without compression. To combine settings, use `with`, such as `TinyhandSerializerOptions.Lz4 with { Security = TinyhandSecurity.UntrustedData }`.
-
-Binary overloads without explicit options use `TinyhandSerializer.DefaultOptions`, including its compression setting. Text APIs default to `TinyhandSerializerOptions.ConvertToString`. Configure global defaults at startup; pass explicit options when callers need different settings.
-
-### Buffer ownership and allocations
-
-| API | Storage and lifetime |
-| --- | --- |
-| `Serialize(value)` | Returns a new owned byte array. |
-| `Serialize(IBufferWriter<byte>, value)` | Writes to caller-owned storage; reuse its capacity to avoid output allocations. |
-| `Serialize(Stream, value)` | Uses temporary buffers and leaves the stream open. |
-| `SerializeToRentMemory(value)` | Transfers pooled memory to the caller, which must call `Return()`. |
-| `writer.FlushAndGetReadOnlySequence()` | Borrows writer storage without copying; consume before reuse or disposal. |
-
-Thread-local writer buffers are reserved until disposal. Nested serialization uses separate pooled storage, so callbacks and custom formatters can serialize other values without overwriting the outer operation. Dispose a writer on its creating thread before an `await`, and do not copy active writers. Use caller-owned buffers or pool-backed writers when a longer lifetime is required.
-
-Primitive array reconstruction and empty-array cloning reuse `Array.Empty<T>()`. `List<byte>` uses binary encoding and copies directly between list storage and the input or output buffer. These optimizations preserve the binary format; a deserialized mutable collection still requires its own storage.
+**Writers and readers.** `TinyhandWriter` and `TinyhandReader` are `ref struct` types for custom serialization. Dispose every writer that you create, on the same thread, and do not copy it. Memory from `FlushAndGetReadOnlySequence()` is valid only until the writer is used again or disposed.
 
 ## Supported types
 
-The standard resolver supports these families when the required closed generic types are registered:
-
-| Family | Types |
+| Group | Types |
 | --- | --- |
-| Values | Primitive numeric types, `Int128`, `UInt128`, `bool`, `char`, `string`, enums, nullable values, `Nil` |
-| Time and identifiers | `DateTime`, `DateTimeOffset`, `TimeSpan`, `Guid` |
-| Other values | `decimal`, `BigInteger`, `Complex`, `Uri`, `Version`, `StringBuilder`, `IPAddress`, `IPEndPoint` |
-| Buffers and arrays | Arrays of rank 1–4, `ArraySegment<T>`, `Memory<T>`, `ReadOnlyMemory<T>`, `ReadOnlySequence<T>`, `BitArray` |
-| Tuples | `KeyValuePair<TKey, TValue>`, `Tuple<...>`, `ValueTuple<...>` |
-| Collections | Lists, linked lists, queues, stacks, sets, sorted collections, dictionaries, read-only wrappers, observable collections, concurrent collections, and supported generic interfaces |
-| Collection interfaces | `IEnumerable<T>`, `ICollection<T>`, `IList<T>`, `IReadOnlyCollection<T>`, `IReadOnlyList<T>`, `ISet<T>`, `IDictionary<TKey, TValue>`, `IReadOnlyDictionary<TKey, TValue>`, `ILookup<TKey, TElement>`, `IGrouping<TKey, TElement>` |
-| Immutable collections | Immutable arrays, lists, dictionaries, sets, queues, stacks, and their supported interfaces |
-| Additional types | `Lazy<T>`, `Utf8String`, `KeyValueList<TKey, TValue>`, `Arc.Struct128` / `Arc.Struct256`, and supported Arc.Collections types |
+| Values | Numeric types, `Int128`, `UInt128`, `bool`, `char`, `string`, `decimal`, enums, `Nullable<T>`, `BigInteger`, `Complex` |
+| Time and identifiers | `DateTime`, `DateTimeOffset`, `TimeSpan`, `Guid`, `Uri`, `Version`, `IPAddress`, `IPEndPoint` |
+| Arrays and buffers | Arrays of rank 1 to 4, `Memory<T>`, `ReadOnlyMemory<T>`, `ArraySegment<T>`, `ReadOnlySequence<T>`, `BitArray`, `StringBuilder` |
+| Collections | `List`, `LinkedList`, `Queue`, `Stack`, `HashSet`, `SortedSet`, `Dictionary`, `SortedDictionary`, `SortedList`, `ObservableCollection`, `ReadOnlyCollection`, `ReadOnlyObservableCollection`, `ReadOnlyDictionary`, `ConcurrentBag`, `ConcurrentQueue`, `ConcurrentStack`, `ConcurrentDictionary`, and all immutable collections (`ImmutableArray`, `ImmutableList`, ...) |
+| Interfaces | `IEnumerable`, `ICollection`, `IList`, `IReadOnlyCollection`, `IReadOnlyList`, `ISet`, `IDictionary`, `IReadOnlyDictionary`, `ILookup`, `IGrouping` (generic versions only), and the interfaces of immutable collections |
+| Tuples | `KeyValuePair<TKey, TValue>`, `Tuple<...>`, `ValueTuple<...>` (a member can have up to 7 elements) |
+| Others | `Lazy<T>`, `Utf8String`, `KeyValueList<TKey, TValue>`, `Arc.Struct128`, `Arc.Struct256`, and collections of Arc.Collections |
 
-Arc.Collections support includes ordered and unordered maps, sets, and lists, ordered multimaps and multisets, unordered linked lists, and `Utf16Hashtable<T>`.
+- Your own `ICollection<T>` or `IDictionary<TKey, TValue>` types with a public parameterless constructor are supported as the root value, but not as members (error TG016).
+- `object` is supported for simple values and collections of them, as the root value or as an element (`object[]`, `List<object>`). A member cannot be declared as `object`, and `object` does not support your own types. Use a union.
+- Non-generic collections (`ArrayList`, `Hashtable`, `IList`), `Type`, delegates, and `ExpandoObject` are not supported.
 
-Custom `ICollection<T>` and `IDictionary<TKey, TValue>` implementations can use generated factories. A dictionary's public `(int capacity, IEqualityComparer<TKey> comparer)` constructor is preferred; otherwise, a public parameterless constructor is used. Collection factories require a public parameterless constructor.
+**Compatibility with MessagePack.** All data is valid MessagePack, and numbers, strings, `byte[]`, arrays, and maps are standard. Some types have their own encoding, so they are not compatible with MessagePack for C#: `DateTime` (extension type 99), large `Int128` and `UInt128` values (96 and 95), `Guid` and `decimal` (16 bytes), and unions (a map with one entry).
 
-With standard options, `object` uses primitive encoding for supported scalar values, enums, and `System.Collections.ICollection` / `System.Collections.IDictionary` instances containing supported values. It does not automatically dispatch to an arbitrary runtime model's formatter. Use the concrete model type or a declared union. Members of generated types can be declared as `object[]` or `List<object>`, but not as `object` itself. When reading primitive objects, integer types are determined by the encoded bytes.
+## Untrusted data
 
-Non-generic collection types such as `IEnumerable`, `IList`, `IDictionary`, `ArrayList`, and `Hashtable` are not supported as declared serialization types. Use generic collections. `System.Type` and `ExpandoObject` do not have built-in formatters.
-
-## Deserialization security
-
-The default security policy is `TrustedData`. It validates native values such as decimal flags and applies finite depth and size limits, including to stream buffering and LZ4 output. It retains ordinary collection comparers and support for custom and `object` keys. For adversarial input, select `UntrustedData`, which also requires collision-resistant collection comparers:
+The default policy, `TinyhandSecurity.TrustedData`, limits sizes and nesting, but it is not intended for data from attackers. For data from a network or a user, use `UntrustedData`:
 
 ```csharp
-var options = TinyhandSerializerOptions.Standard with
-{
-    Security = TinyhandSecurity.UntrustedData,
-};
-Person? copy = TinyhandSerializer.Deserialize<Person>(bytes, options);
+var options = TinyhandSerializerOptions.Standard with { Security = TinyhandSecurity.UntrustedData };
+Person? received = TinyhandSerializer.Deserialize<Person>(bytes, options);
 ```
 
-This policy rejects hash-based collections with `object` keys, including `Dictionary<object, ...>`, `HashSet<object>`, `ILookup<object, ...>`, and maps read through `object`, even when their keys happen to be strings. Use supported concrete keys such as `string` or `int`. Object scalars and arrays without nested maps remain supported.
+For text, start with `TinyhandSerializerOptions.ConvertToString` instead of `Standard`.
 
-| Limit | TrustedData | UntrustedData |
+The limits apply to **reading only**. Larger data is written without an error, but it cannot be read until you raise the limits.
+
+| Limit | `TrustedData` | `UntrustedData` |
 | --- | ---: | ---: |
-| Object-graph depth | 256 | 500 |
-| Input bytes | 64 MiB | 16 MiB |
-| Cumulative LZ4 output | 128 MiB | 64 MiB |
-| Elements per array / pairs per map | 2,097,152 | 65,536 |
-| Cumulative elements (two per map pair) | 4,194,304 | 1,048,576 |
-| Bytes per string / identifier | 16 MiB | 16 MiB |
-| Bytes per binary / extension value | 64 MiB | 16 MiB |
-| Cumulative payload bytes | 128 MiB | 64 MiB |
-| Cumulative collection element storage | Unrestricted | 64 MiB |
+| Nesting depth | 256 | 500 |
+| Input size | 64 MiB | 16 MiB |
+| Total LZ4 output | 128 MiB | 64 MiB |
+| Elements of one array, or pairs of one map | 2,097,152 | 65,536 |
+| Total elements (a map pair counts as two) | 4,194,304 | 1,048,576 |
+| Size of one string | 16 MiB | 16 MiB |
+| Size of one binary value | 64 MiB | 16 MiB |
+| Total size of strings and binary values | 128 MiB | 64 MiB |
+| Total memory for collection elements | Unlimited | 64 MiB |
 
-`TrustedData` previously omitted these protections. Data exceeding the defaults now throws; applications with larger valid datasets can supply explicit limits:
+`UntrustedData` also enables these checks. Each has a `With...` method, such as `WithRejectDuplicateKeys(false)`:
+
+| Setting | Effect |
+| --- | --- |
+| `HashCollisionResistant` | Uses hash codes that attackers cannot predict. Dictionaries and sets with `object` keys, or with other key types that have no such hash, are rejected. |
+| `ValidateStringValues` | Rejects invalid UTF-8, invalid enum names, and strings that cannot be converted completely. |
+| `RejectDuplicateKeys` | Rejects duplicate keys of maps and objects. |
+| `RejectUnknownUnionTypes` | Rejects unknown union keys instead of returning null. |
+| `RequireCompleteInput` | Rejects extra bytes after the value. Streams, readers, and `out bytesRead` still allow them. Text after a value is always rejected. |
+| `CheckAvailableStack` | Checks the free stack space before reading a nested value. |
+| `SortBeforeInsertion` | Sorts the input before filling a sorted collection, to avoid slow insertions. |
+
+Change the limits if your valid data is larger:
 
 ```csharp
-var limits = TinyhandDeserializationLimits.TrustedData with
-{
-    MaximumCollectionLength = 3_000_000,
-};
-var options = TinyhandSerializerOptions.Standard with
-{
-    Security = TinyhandSecurity.TrustedData.WithLimits(limits),
-};
+var limits = TinyhandDeserializationLimits.UntrustedData with { MaximumCollectionLength = 200_000 };
+var security = TinyhandSecurity.UntrustedData.WithLimits(limits).WithMaximumObjectGraphDepth(100);
 ```
 
-`WithMaximumObjectGraphDepth` adjusts depth separately. `WithLimits(TinyhandDeserializationLimits.Unrestricted)` explicitly disables size limits; it does not disable value validation or depth/stack checks. `MaximumTotalCollectionBytes` charges element count times in-memory element size before allocating or modifying standard and generated collections, including reused storage. Maps charge key/value pairs; temporary sorting buffers also consume this budget. Binary payloads use the separate payload limits.
+The checks do not replace your own validation. Constructors, setters, and callbacks run while the data is read, and enum numbers and value ranges are not checked. Read into a new object, validate it, and then use it. Limit the number of requests and the reading time of streams in your application.
 
-`UntrustedData` now enables the following independent checks. Existing data relying on permissive behavior may be rejected:
+## Custom serialization
 
-- `ValidateStringValues`: strict UTF-8, successful full string conversions, and rejection of invalid enum names. Numeric enum values and valid flags remain supported; applications must validate their allowed values.
-- `RejectDuplicateKeys`: reject duplicate unique-map keys and repeated known members of generated objects. Explicit multimaps and unknown object members retain their compatibility semantics.
-- `RejectUnknownUnionTypes`: reject unknown and nil union discriminators. A nil union value remains valid.
-- `RequireCompleteInput`: buffer APIs without a consumed-byte count require one complete value, including inside LZ4 envelopes. `DeserializeExact<T>` / `TryDeserializeExact<T>` provide this behavior explicitly with either policy. Reader and consumed-byte-count APIs retain sequential reading. Stream APIs retain first-value reading, rewinding unused bytes when seekable; a compressed envelope must still contain exactly one value.
-- `CheckAvailableStack`: check the runtime's remaining stack before entering a nested value, in addition to the graph-depth limit.
-- `SortBeforeInsertion`: buffer and sort input for array-backed sorted collections to avoid quadratic shifts on reverse-ordered input. Comparers and equal-key ordering are preserved, and temporary storage is charged to the budget.
+### Your own type
 
-Each switch has a corresponding `With...` method for explicit compatibility settings; disabling one removes its protection. Complete-input APIs validate the binary structure before object construction. They do not make schema validation, member setters, constructors, or callbacks transactional. Deserialize into a fresh DTO, validate required members and domain rules, and authorize it before changing shared application state. Serialization hashes and signature-mode bytes do not authenticate data on their own.
+Implement `ITinyhandSerializable<T>`. The generator adds the parts that you do not implement (`ITinyhandReconstructable<T>`, `ITinyhandCloneable<T>`).
 
-Custom formatters should call `reader.ApplySecurity(options.Security)` before reading or allocating and `reader.ReserveCollectionStorage<T>(count)` before allocating or reusing collection storage (use the key/value pair type for maps). Before constructing a nested value, call `options.Security.IncrementDepth(ref reader)` and decrement `reader.Depth` in a `finally` block. Reader copies and sub-readers share cumulative budgets. A raw `new TinyhandReader(span)` has no policy until one is applied. When constructing a reader with explicit security, pass matching options to `Deserialize(ref reader, options)`; applying different finite limits to an active reader throws instead of replacing its budget. Custom formatters must implement schema-specific duplicate/value checks themselves.
+```csharp
+using Tinyhand;
+using Tinyhand.IO;
 
-These limits are not a total heap-byte or execution-time budget. Collection overhead, referenced objects, constructors, callbacks, and custom formatters can allocate additional memory; choose limits for your schema. `TrustedData` retains ordinary hashing and is not a hash-flooding defense. Bound concurrent requests and stream timeouts in the calling application; the stream overloads also accept cancellation tokens. Built-in deserialization selects schema-declared types, but application-supplied formatters and callbacks run application code and must be trusted.
+[TinyhandObject]
+public partial class Temperature : ITinyhandSerializable<Temperature>
+{
+    public double Celsius { get; set; }
 
-## Custom serialization and formatters
+    static void ITinyhandSerializable<Temperature>.Serialize(ref TinyhandWriter writer, scoped ref Temperature? value, TinyhandSerializerOptions options)
+    {
+        if (value is null)
+        {
+            writer.WriteNil();
+            return;
+        }
 
-For an annotated model, implement the static methods of `ITinyhandSerializable<T>` to customize serialization. `ITinyhandReconstructable<T>` and `ITinyhandCloneable<T>` customize reconstruction and cloning. The generator supplies operations that are not implemented manually.
+        writer.Write(value.Celsius);
+    }
 
-For a separate formatter, implement `ITinyhandFormatter<T>` and register it before use with `Tinyhand.Resolvers.GeneratedResolver.Instance.SetFormatter<T>()`. A formatter must encode exactly one value: wrap multiple values in an array or map and handle nil consistently.
+    static void ITinyhandSerializable<Temperature>.Deserialize(ref TinyhandReader reader, scoped ref Temperature? value, TinyhandSerializerOptions options)
+    {
+        if (reader.TryReadNil())
+        {
+            return;
+        }
+
+        value ??= new();
+        value.Celsius = reader.ReadDouble();
+    }
+}
+```
+
+### A type that you cannot change
+
+Implement `ITinyhandFormatter<T>` and register it at startup:
 
 ```csharp
 using System.Diagnostics.CodeAnalysis;
@@ -470,124 +591,226 @@ using Tinyhand;
 using Tinyhand.IO;
 using Tinyhand.Resolvers;
 
-GeneratedResolver.Instance.SetFormatter<Label>(new LabelFormatter());
-byte[] data = TinyhandSerializer.Serialize(new Label { Value = "example" });
-Label? label = TinyhandSerializer.Deserialize<Label>(data);
+GeneratedResolver.Instance.SetFormatter<DirectoryInfo>(new DirectoryInfoFormatter());
+byte[] data = TinyhandSerializer.Serialize(new DirectoryInfo("logs"));
 
-[TinyhandObject(UseResolver = true)]
-public partial class Label
+public sealed class DirectoryInfoFormatter : ITinyhandFormatter<DirectoryInfo>
 {
-    [Key(0)]
-    public string Value { get; set; } = string.Empty;
-}
+    public void Serialize(ref TinyhandWriter writer, DirectoryInfo? value, TinyhandSerializerOptions options)
+        => writer.Write(value?.ToString()); // A null string is written as nil.
 
-public sealed class LabelFormatter : ITinyhandFormatter<Label>
-{
-    public void Serialize(ref TinyhandWriter writer, Label? value, TinyhandSerializerOptions options)
-    {
-        if (value is null)
-            writer.WriteNil();
-        else
-            writer.Write(value.Value);
-    }
+    public void Deserialize(ref TinyhandReader reader, ref DirectoryInfo? value, TinyhandSerializerOptions options)
+        => value = reader.ReadString() is { } path ? new(path) : null;
 
-    public void Deserialize(ref TinyhandReader reader, ref Label? value, TinyhandSerializerOptions options)
-    {
-        if (reader.TryReadNil())
-        {
-            value = null;
-            return;
-        }
-
-        value ??= new Label();
-        value.Value = reader.ReadString() ?? string.Empty;
-    }
-
-    public Label Reconstruct(TinyhandSerializerOptions options) => new();
+    public DirectoryInfo Reconstruct(TinyhandSerializerOptions options) => new(".");
 
     [return: NotNullIfNotNull(nameof(value))]
-    public Label? Clone(Label? value, TinyhandSerializerOptions options)
-        => value is null ? null : new Label { Value = value.Value };
+    public DirectoryInfo? Clone(DirectoryInfo? value, TinyhandSerializerOptions options)
+        => value is null ? null : new(value.ToString());
 }
 ```
 
-`UseResolver = true` makes generated callers resolve the annotated type through a formatter. Registration alone does not teach the generator how to handle an otherwise unsupported member type; use an annotated wrapper or a custom containing serializer.
+The formatter works for the root value, and for collections that are serialized directly, such as `List<DirectoryInfo>`. The generator does not accept such a type, or a collection of it, as a member (error TG016). Exclude the member and add a private member that converts it:
 
-Built-in formatters take precedence over `GeneratedResolver`. To override a built-in type, implement `IFormatterResolver`, return your formatter first, and delegate other requests to `TinyhandSerializerOptions.Standard.Resolver`. Set it with `Standard with { Resolver = yourResolver }`. Built-in resolver classes are internal.
+```csharp
+[TinyhandObject]
+public partial class Job
+{
+    [IgnoreMember]
+    public DirectoryInfo Folder { get; set; } = new(".");
 
-The `SerializeObject`, `DeserializeObject`, `ReconstructObject`, and `CloneObject` APIs call static type operations directly. They are useful for generated models but do not substitute for resolver-based custom formatter dispatch.
+    [Key(0)]
+    private string FolderPath
+    {
+        get => this.Folder.ToString();
+        set => this.Folder = new(value);
+    }
+}
+```
+
+### Rules for custom code
+
+- Write exactly one value. To write several values, start with `WriteArrayHeader(count)` or `WriteMapHeader(count)`.
+- Handle null when writing and nil when reading.
+- To allow later versions, read the number of elements and call `reader.Skip()` for the elements that you do not know.
+- Before you read a nested value or a collection, call `options.Security.IncrementDepth(ref reader)`, and decrement `reader.Depth` in a `finally` block. Call `reader.ReserveCollectionStorage<T>(count)` before you allocate a collection.
+- Built-in formatters take precedence over registered ones. To replace a built-in formatter, implement `IFormatterResolver`, pass other types on to `TinyhandSerializerOptions.Standard.Resolver`, and use `Standard with { Resolver = yourResolver }`. Generated code reads and writes simple members, such as `int`, `string`, `DateTime`, and enums, directly and does not ask the resolver for them.
 
 ## NativeAOT and type registration
 
-Enable `<PublishAot>true</PublishAot>` in a .NET 11 application and publish for its runtime identifier. Generated module initializers register models, enums, and supported closed collection types automatically.
+Set `<PublishAot>true</PublishAot>` and publish the application. No other setup is needed: the generator registers your types and the generic types that your code uses, such as `List<Person>`.
 
-Use assembly-level registration for closed types that cannot be discovered from the caller's source, such as types used only inside another assembly's generic helpers:
+A generic type that is only used inside a method of another assembly cannot be found. If `FormatterNotRegisteredException` is thrown for such a type, register it:
 
 ```csharp
 [assembly: TinyhandRegister(typeof(Dictionary<string, Person>))]
 ```
 
-Place assembly attributes after `using` directives and before type declarations or top-level statements. Open generic types such as `Dictionary<,>` cannot be registered. There is no runtime factory for arbitrary closed generic types.
+Only closed types can be registered, not `Dictionary<,>`. See [NativeAOT notes](doc/NativeAOT.md) (Japanese) for details, and for types that are implemented by another generator (`External = true`).
 
-`[TinyhandObject(External = true)]` delegates implementation to another provider. Tinyhand registers it only when all three interfaces—`ITinyhandSerializable<T>`, `ITinyhandReconstructable<T>`, and `ITinyhandCloneable<T>`—are visible with the matching self type. Otherwise, the provider must register the type or supply a custom formatter; ValueLink registers its own generated owners. Dependency discovery continues even when the external type itself is skipped.
+## Other features
 
-An explicit `TinyhandRegister` for an unverified external type reports informational diagnostic `THAOT004`. It does not force Tinyhand to generate an implementation. `THAOT001` reports inaccessible registration scopes, `THAOT002` reports recursively expanding type graphs, and `THAOT003` reports open registration roots.
+### Type identifiers
 
-`TinyhandTypeIdentifier` dispatches operations for registered types by a 32-bit identifier. Generated and built-in types register automatically; manual registrations use `Register<T>()`. Use `RegisterStringConvertible<T>()` for manually registered types needing their static string parser. Identifiers derive from the names of the type and its type arguments, including namespaces but not assemblies. They are therefore the same on every .NET version, but renaming a type affects identifier-based persistence. Up to version 0.150.0, identifiers of closed generic types such as `List<int>` or `int?` also depended on assembly versions, so persisted identifiers of these types differ from the current ones.
+`TinyhandTypeIdentifier` serializes values whose type is known only at run time, by a 32-bit identifier of the type:
 
-See [NativeAOT setup and migration notes](doc/NativeAOT.md) for diagnostics, publishing commands, and verification details.
+```csharp
+object value = person;
+uint id = TinyhandTypeIdentifier.GetTypeIdentifier(value.GetType());
+var (_, body) = TinyhandTypeIdentifier.TrySerialize(id, value); // The body is null if it fails.
+object? restored = TinyhandTypeIdentifier.TryDeserialize(id, body);
+```
 
-## Generated members and localized strings
+`TrySerialize(value)` without an identifier uses the static type of the variable, not the type of the object.
 
-`[TinyhandGenerateMember("data.tinyhand")]` generates initialized members and nested classes from a text file. `[TinyhandGenerateHash("strings.tinyhand")]` generates identifier hash constants. Apply these attributes to partial types; relative paths are resolved from the declaring source file.
+The identifier is calculated from the names of the type and its type arguments, including namespaces. It does not depend on assemblies or .NET versions, but it changes if the type is renamed. Up to version 0.150.0, the identifiers of generic types such as `List<int>` and `int?` also depended on assembly versions.
 
-`HashedString` loads localized strings from files, streams, or embedded resources and retrieves them by identifier or hash. Use `SetDefaultCulture` and `TrySetCurrentCulture` to select tables; lookups fall back to the default culture. `GetOrEmpty` and `GetOrAlternative` control missing-string behavior.
+An identifier can select every registered type. If it comes from an untrusted source, accept only the identifiers that you expect.
 
-## Structural objects and journaling
+### Localized strings and generated members
 
-`[TinyhandObject(Structural = true)]` generates `IStructuralObject` support for parent-child links and journal operations. Generated setters can record changes through an attached `IStructuralRoot`; direct backing-field writes bypass those setters. A structural child must be a member with an integer key: a child under a string key is serialized, but it is not linked to its parent, so its changes are not recorded.
+`HashedString` loads strings from Tinyhand text files and finds them by name or hash. If a string is missing in the current culture, the default culture (`en-US`) is used.
 
-When a generated setter replaces a structural child, the previous child is unlinked from the parent. Replaying a record sets the backing storage without recording it again, and creates a new child instead of modifying the existing one.
+```csharp
+HashedString.LoadFile("en-US", "strings-en.tinyhand"); // Dialog = { Ok = "OK" }
+HashedString.LoadFile("ja-JP", "strings-ja.tinyhand");
+HashedString.TrySetCurrentCulture("ja-JP");
+string ok = HashedString.Get("Dialog.Ok");
+```
 
-The host supplies journal storage and save scheduling through `IStructuralRoot`. `ITinyhandCustomJournal` handles custom records, `JournalHelper.ReplayJournal` replays records, and `JournalTester` provides an in-memory root for tests. See [journal examples](XUnitTest/Tests/JournalTest.cs).
+Two attributes generate members of a partial class from a text file. The path is relative to the source file.
 
-## Tinyhand Processor
+- `[TinyhandGenerateHash("strings-en.tinyhand")]` generates a static property with the hash of each string, so the compiler checks the names in `HashedString.Get(Strings.Dialog.Ok)`.
+- `[TinyhandGenerateMember("data.tinyhand")]` generates static properties with the values of the file.
 
-The separate `TinyhandProcessor` project executes Tinyhand process scripts. Built-in cores include text-line conversion, language-file updates, an example logger, and executable startup measurements.
+### Structural objects and journals
+
+`[TinyhandObject(Structural = true)]` connects objects to a tree and records changes. When a generated property is set, the change is written to the journal of the root. `JournalHelper.ReplayJournal` applies a journal to an object.
+
+```csharp
+using Tinyhand.IO;
+
+var root = new JournalTester();
+var counter = new ScoreCounter();
+((IStructuralObject)counter).SetupStructure(root); // Connects the object and its children to the root.
+counter.Score = 5; // Written to the journal.
+
+var copy = new ScoreCounter();
+bool success = JournalHelper.ReplayJournal(copy, root.GetJournal()); // copy.Score is 5.
+
+[TinyhandObject(Structural = true)]
+public partial class ScoreCounter
+{
+    [Key(0)]
+    public partial int Score { get; set; }
+}
+```
+
+- `JournalTester` keeps the journal in memory, for tests. To store it, implement `IStructuralRoot` and `IStructuralObject` in one class. The comments of `IStructuralRoot` contain an example.
+- Only generated properties (`Key.PropertyName` or `partial` properties) record changes.
+- Child objects need `Structural = true` and an integer key.
+- Objects in a collection are not connected, and `Add` or `Remove` is not recorded. Assign a new collection to a generated property to record it.
+- `ITinyhandCustomJournal` adds your own records.
+
+See [the journal tests](XUnitTest/Tests/JournalTest.cs) for more examples.
+
+### Tinyhand Processor
+
+[TinyhandProcessor](TinyhandProcessor) is a separate tool that executes scripts written in Tinyhand text, such as updating language files. See [the examples](TinyhandProcessor/Example) and [TestPlugin](TestPlugin).
 
 ```sh
 dotnet run --project TinyhandProcessor/TinyhandProcessor.csproj -- script.tinyhand
 ```
 
-Plugins implement `IProcessCore`. Reference the plugin assembly and call `TinyhandProcess.RegisterPlugin<MyProcessCore>("my process")` before processing. Plugins are registered statically; runtime DLL discovery is not supported. See [TestPlugin](TestPlugin) and the [NativeAOT notes](doc/NativeAOT.md) for hosting details.
+## Cautions
 
-## Building, testing, and benchmarks
+**Data that changes or gets lost**
+
+- A null member with a non-null initializer comes back as the initializer value.
+- Null elements of `string[]` and `List<string>` come back as empty strings.
+- Default values are written as nil. In [existing objects](#reading-into-existing-objects), nil keeps the current value.
+- `Serialize<Base>(derived)` writes only the members of `Base`. Use a union to keep the derived type.
+- A union type that is not listed is written as nil without an error.
+- `[MaxLength]` cuts values without an error.
+- Unknown keys and a few other mistakes in text are not reported. See [Text format](#text-format).
+- The limits of `TinyhandSecurity` apply to reading only, so data can be written that is too large to be read.
+- References are not tracked. An object that is referenced twice is written twice. A **circular reference overflows the stack** and terminates the process.
+- After reading, a member of an interface type can have another concrete type. For example, `IEnumerable<int>` returns an array.
+- `UntrustedData` replaces the comparer of a dictionary or a set. A case-insensitive dictionary becomes case-sensitive.
+
+**Changes that break existing data**
+
+- Changing or reusing keys, and changing the types of members.
+- Changing initializers, because default values are written as nil.
+- Renaming members if their names are the keys, and renaming enum members with `EnumAsString`.
+- Switching between integer and string keys, and changing `EnumAsString`.
+- Renaming types if `TinyhandTypeIdentifier` is used.
+- Changing the options, such as `Lz4` or `Exclude`.
+
+**Threads and memory**
+
+- The static methods can be used from several threads. An object must not be changed while it is serialized; use `LockMemberName` if this can happen.
+- `TinyhandSerializer.DefaultOptions` and `ServiceProvider` are global. Set them at startup.
+- Call `Return()` once for each result of `SerializeToRentMemory`, and do not use the memory after that.
+
+## Troubleshooting
+
+Compiler messages:
+
+| ID | Cause and solution |
+| --- | --- |
+| TG001, TG002 | The type or a containing type is not `partial`. |
+| TG004 | A property without a setter has a key. Add a setter, or use a readonly field. |
+| TG007 | A public member has no key. Add `[Key]` or `[IgnoreMember]`, or set `ImplicitMemberNameAsKey` or `ExplicitKeysOnly`. |
+| TG008, TG010, TG012 | Integer and string keys are mixed, or a key is used twice (also in base types). |
+| TG013, TG014 | There are large gaps between integer keys, or a key is not between 0 and 5000. |
+| TG016 | The type of a member is not supported. Add `[TinyhandObject]` to it, or see [Custom serialization](#custom-serialization). |
+| TG029 to TG034 | A union is not an interface or an abstract class, or a listed type is invalid or has no `[TinyhandObject]`. |
+| TG039 | A key is reserved by the base type. |
+| TG041 to TG044 | The text file of `TinyhandGenerateMember` or `TinyhandGenerateHash` is missing or invalid. |
+| TG045, TG048 | `[MaxLength]` has no effect: the type is not supported, or the property is not generated. |
+| TG049 to TG051 | The member in `LockMemberName` does not exist, is not accessible, or is a value type. |
+| TG053, TG054 | A callback has parameters or is static, or has two callback attributes. |
+| TG059 | A readonly field has a key. Set `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. |
+| THAOT001 to THAOT004 | A type cannot be registered. See [NativeAOT notes](doc/NativeAOT.md). |
+
+Exceptions, usually as the `InnerException` of `TinyhandException`:
+
+| Exception or message | Cause and solution |
+| --- | --- |
+| `FormatterNotRegisteredException` | The type has no `[TinyhandObject]`, or it is a generic type that needs `[assembly: TinyhandRegister]`. |
+| `TinyhandUnexpectedCodeException` | The data does not match the type: a wrong type, other keys (integer or string), or LZ4 data that is read without `Lz4`. In text, the whole object is in braces, or it has no `=`. |
+| `Unexpected element type` | A value in the text has a wrong type, or the braces of a group are missing. |
+| `Every item of this group must be "key = value"`, `The text has more than one value` | Quotation marks, a `=`, or braces are missing in the text, or there are spaces in front of the first item. |
+| `The indent must be even` | The text uses tabs or an odd number of spaces. |
+| `The maximum indentation depth (48) has been reached` | The text has too many nested groups. Use binary data. |
+| `... exceeds the ... limit`, `... exceeds the maximum ... length` | The data is larger than the [limits](#untrusted-data). |
+| `InsufficientExecutionStackException` | The data is nested too deeply. |
+
+## Repository
+
+| Folder | Content |
+| --- | --- |
+| [Tinyhand](Tinyhand), [TinyhandGenerator](TinyhandGenerator) | The library and the source generator |
+| [QuickStart](QuickStart) | Small examples |
+| [XUnitTest](XUnitTest) | Tests, which also show how each feature is used |
+| [NativeAotTest](NativeAotTest) | NativeAOT test; see [NativeAOT notes](doc/NativeAOT.md) |
+| [Benchmark](Benchmark) | Benchmarks, with [saved results](Benchmark/ChampionData) |
 
 ```sh
 dotnet build Tinyhand.slnx
 dotnet test --project XUnitTest/XUnitTest.csproj
-dotnet run --project QuickStart/QuickStart.csproj
+dotnet run --project Benchmark/Benchmark.csproj -c Release -- --filter '*H2HBenchmark*' --job short
 ```
 
-NativeAOT smoke tests must be published and run as native executables; see the [NativeAOT guide](doc/NativeAOT.md).
+To use the projects instead of the package, reference both of them:
 
-### Coverage and performance checks
-
-Collect line and branch coverage for the library, processor, and generator with the Microsoft Testing Platform coverage extension:
-
-```sh
-dotnet test --project XUnitTest/XUnitTest.csproj --coverage --coverage-settings XUnitTest/coverage.config --coverage-output-format cobertura --coverage-output coverage.cobertura.xml --filter-not-trait Category=Allocation
+```xml
+<ItemGroup>
+  <ProjectReference Include="../Tinyhand/Tinyhand/Tinyhand.csproj" />
+  <ProjectReference Include="../Tinyhand/TinyhandGenerator/TinyhandGenerator.csproj"
+                    OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+</ItemGroup>
 ```
 
-The report is written to the test application's `TestResults` directory. Exact-allocation tests run separately without coverage instrumentation. Generator coverage measures generator calls made inside tests; source generation performed during the build is outside this measurement. Final-compilation tests exercise primitive, nullable, array, list, enum, callback, locking, and static-registration paths.
-
-```sh
-dotnet test --project XUnitTest/XUnitTest.csproj -c Release --filter-trait Category=Allocation
-dotnet run --project ExternalRegistrationTest/ExternalRegistrationTest.csproj -p:PublishAot=false
-dotnet run --project Benchmark/Benchmark.csproj -c Release -- --filter '*AllocationAuditBenchmark*' --job short
-```
-
-The ValueLink integration executable checks external registration in ordinary execution and NativeAOT. BenchmarkDotNet reports throughput and managed allocations for byte lists, streams, LZ4, borrowed sequences, and empty arrays. Run benchmarks without coverage instrumentation and compare the same runtime and machine. See [the runtime audit](doc/RuntimeAudit.md) for measured results and coverage limits.
-
-The [Benchmark project](Benchmark) compares binary serialization, text conversion, and cloning. [Saved benchmark reports](Benchmark/ChampionData) are historical measurements, not results for every current runtime or version. Run Release benchmarks on the target hardware before drawing performance conclusions.
-
+Tinyhand is licensed under the [MIT license](LICENSE).

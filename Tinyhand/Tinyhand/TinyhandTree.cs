@@ -14,73 +14,125 @@ using System.Text;
 
 namespace Tinyhand.Tree;
 
+/// <summary>
+/// Specifies the type of an <see cref="Element"/>.
+/// </summary>
 public enum ElementType
 {
     /// <summary>
-    /// None.
+    /// The element has no type.
     /// </summary>
     None,
 
     /// <summary>
-    /// Value type. Identifier, String, Long...
+    /// A <see cref="Tree.Value"/>: an identifier, a string, a number, and so on.
     /// </summary>
     Value,
 
     /// <summary>
-    /// Assignment A = B.  A should be a value type.
+    /// An <see cref="Tree.Assignment"/>: <c>left = right</c>.
     /// </summary>
     Assignment,
 
     /// <summary>
-    /// A collection of multiple elements.
+    /// A <see cref="Tree.Group"/>: <c>{ ... }</c>.
     /// </summary>
     Group,
 
     /// <summary>
-    /// Modifier.
+    /// A <see cref="Tree.Modifier"/>, such as <c>&amp;i32</c>.
     /// </summary>
     Modifier,
 
     /// <summary>
-    /// Line Feed. Used for contextual information.
+    /// A <see cref="Tree.LineFeed"/>. It is contextual information.
     /// </summary>
     LineFeed,
 
     /// <summary>
-    /// Comment. Used for contextual information.
+    /// A <see cref="Tree.Comment"/>. It is contextual information.
     /// </summary>
     Comment,
 }
 
+/// <summary>
+/// Specifies the type of a <see cref="Value"/>.
+/// </summary>
 public enum ValueElementType
 {
+    /// <summary>
+    /// An <see cref="IdentifierValue"/>, such as <c>name</c>.
+    /// </summary>
     Identifier, // objectA
+
+    /// <summary>
+    /// An <see cref="IdentifierValue"/> that starts with <c>@</c>.
+    /// </summary>
     SpecialIdentifier, // @mode
+
+    /// <summary>
+    /// A <see cref="BinaryValue"/>, such as <c>b"AQID"</c>.
+    /// </summary>
     Binary, // b"Base64"
+
+    /// <summary>
+    /// A <see cref="StringValue"/>, such as <c>"text"</c>.
+    /// </summary>
     String, // "text"
+
+    /// <summary>
+    /// A <see cref="LongValue"/>, such as <c>-123</c>.
+    /// </summary>
     Long, // -123(long)
+
+    /// <summary>
+    /// A <see cref="ULongValue"/>: an integer that is too large for a <see cref="long"/>.
+    /// </summary>
     ULong, // 123(ulong)
+
+    /// <summary>
+    /// A <see cref="DoubleValue"/>, such as <c>1.23</c>.
+    /// </summary>
     Double, // 1.23(double)
+
+    /// <summary>
+    /// A <see cref="NullValue"/>: <c>null</c>.
+    /// </summary>
     Null, // null
+
+    /// <summary>
+    /// A <see cref="BoolValue"/>: <c>true</c> or <c>false</c>.
+    /// </summary>
     Bool, // true/false
 }
 
 /// <summary>
-/// Represents a type, key, or presence modifier in Tinyhand text.
+/// A modifier, such as <c>&amp;i32</c>. Modifiers are parsed and written, but they have no effect when text is converted to a value.
 /// </summary>
 public class Modifier : Element
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Modifier"/> class without a name.
+    /// </summary>
     public Modifier()
         : this(Array.Empty<byte>())
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Modifier"/> class.
+    /// </summary>
+    /// <param name="modifierUtf8">The name without <c>&amp;</c>, as UTF-8 text. The array is not copied.</param>
     public Modifier(byte[] modifierUtf8)
         : base(ElementType.Modifier)
     {
         this.utf8 = modifierUtf8;
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Modifier"/> class.
+    /// </summary>
+    /// <param name="valueStringUtf16">The name without <c>&amp;</c>.</param>
     public Modifier(string valueStringUtf16)
         : base(ElementType.Modifier)
     {
@@ -98,6 +150,9 @@ public class Modifier : Element
 
     private byte[]? utf8;
 
+    /// <summary>
+    /// Gets or sets the name without <c>&amp;</c>, as UTF-8 text. Setting it also changes <see cref="Utf16"/>.
+    /// </summary>
     public byte[] Utf8
     {
         get
@@ -114,6 +169,9 @@ public class Modifier : Element
 
     private string? utf16;
 
+    /// <summary>
+    /// Gets or sets the name without <c>&amp;</c>. Setting it also changes <see cref="Utf8"/>.
+    /// </summary>
     public string Utf16
     {
         get
@@ -130,22 +188,37 @@ public class Modifier : Element
 }
 
 /// <summary>
-/// Represents a Tinyhand syntax node with parent and source-position information.
+/// The base class of the nodes of a syntax tree. Create a tree with <see cref="TinyhandParser"/>, and convert it to text with <see cref="TinyhandComposer"/>.
 /// </summary>
+/// <remarks>
+/// An element has at most one parent. If it is added to another element, it is removed from its former parent.
+/// </remarks>
 public class Element
 {
     internal Element? parent;
     internal Element? contextualChain;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Element"/> class.
+    /// </summary>
+    /// <param name="type">The type of the element.</param>
     public Element(ElementType type)
     {
         this.Type = type;
     }
 
+    /// <summary>
+    /// Removes a child from this element.
+    /// </summary>
+    /// <param name="child">The child. Nothing happens if it does not belong to this element.</param>
     public virtual void RemoveChild(Element child)
     {
     }
 
+    /// <summary>
+    /// Copies this element, its children, and their comments and line breaks. The copy has no parent.
+    /// </summary>
+    /// <returns>The copy. It has the same type as this element.</returns>
     public virtual object DeepCopy()
     {
         var instance = (Element)this.MemberwiseClone();
@@ -163,6 +236,11 @@ public class Element
         return instance;
     }
 
+    /// <summary>
+    /// Moves the comments and line breaks that follow this element to another element.
+    /// </summary>
+    /// <param name="destination">The element that receives them.</param>
+    /// <param name="prepend"><see langword="true"/> to put them before those of the destination; <see langword="false"/> to put them after.</param>
     public void MoveContextualChainTo(Element destination, bool prepend = false)
     {
         if (this.contextualChain == null || destination == this)
@@ -202,14 +280,30 @@ public class Element
         }
     }
 
+    /// <summary>
+    /// Gets the position of the element for messages.
+    /// </summary>
+    /// <returns>The text, such as <c>Line:2 BytePosition:5</c>.</returns>
     public string GetLinePositionString() => $"Line:{this.LineNumber} BytePosition:{this.BytePositionInLine}";
 
+    /// <summary>
+    /// Gets the parent, or null if the element does not belong to another element.
+    /// </summary>
     public Element? Parent => this.parent;
 
+    /// <summary>
+    /// Gets the type of the element.
+    /// </summary>
     public ElementType Type { get; }
 
+    /// <summary>
+    /// Gets or sets the number of the line where the element starts. The first line is 1. The value is 0 if the position is unknown, as for elements that you create.
+    /// </summary>
     public int LineNumber { get; set; }
 
+    /// <summary>
+    /// Gets or sets the position in the line where the element starts, in UTF-8 bytes. The first byte is 1. For an assignment, it is the position of the equals sign.
+    /// </summary>
     public int BytePositionInLine { get; set; }
 
     /// <summary>
@@ -226,25 +320,28 @@ public class Element
 }
 
 /// <summary>
-/// Provides the base node for Tinyhand scalar values.
+/// The base class of identifiers, strings, numbers, and other single values.
 /// </summary>
 public class Value : Element
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="Value"/> class.
     /// </summary>
-    /// <param name="valueType">Value.</param>
+    /// <param name="valueType">The type of the value.</param>
     public Value(ValueElementType valueType)
         : base(ElementType.Value)
     {
         this.ValueType = valueType;
     }
 
+    /// <summary>
+    /// Gets or sets the type of the value.
+    /// </summary>
     public ValueElementType ValueType { get; set; }
 }
 
 /// <summary>
-/// Preserves a line break in a Tinyhand syntax tree.
+/// A line break. The parser keeps line breaks only with <see cref="TinyhandParserOptions.ContextualInformation"/>.
 /// </summary>
 public class LineFeed : Element
 {
@@ -260,14 +357,14 @@ public class LineFeed : Element
 }
 
 /// <summary>
-/// Preserves a comment in a Tinyhand syntax tree.
+/// A comment. The parser keeps comments only with <see cref="TinyhandParserOptions.ContextualInformation"/>.
 /// </summary>
 public class Comment : Element
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="Comment"/> class.
     /// </summary>
-    /// <param name="commentUtf8">Comment string.</param>
+    /// <param name="commentUtf8">The comment as UTF-8 text, including <c>//</c>, <c>#</c>, or <c>/* */</c>. The array is not copied.</param>
     public Comment(byte[] commentUtf8)
         : base(ElementType.Comment)
     {
@@ -283,6 +380,9 @@ public class Comment : Element
 
     private byte[]? commentUtf8;
 
+    /// <summary>
+    /// Gets or sets the comment as UTF-8 text, including <c>//</c>, <c>#</c>, or <c>/* */</c>. Setting it also changes <see cref="Utf16"/>.
+    /// </summary>
     public byte[] Utf8
     {
         get
@@ -301,6 +401,9 @@ public class Comment : Element
 
     private string? commentUtf16;
 
+    /// <summary>
+    /// Gets or sets the comment, including <c>//</c>, <c>#</c>, or <c>/* */</c>. Setting it also changes <see cref="Utf8"/>.
+    /// </summary>
     public string Utf16
     {
         get
@@ -324,10 +427,18 @@ public class Comment : Element
 }
 
 /// <summary>
-/// Represents a regular or special identifier in Tinyhand text.
+/// An identifier. It is a name on the left side of an assignment, and otherwise a string without quotation marks.
 /// </summary>
+/// <remarks>
+/// The text is written without a check and without quotation marks. Use a <see cref="StringValue"/> for a name with spaces or special characters.
+/// </remarks>
 public class IdentifierValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="IdentifierValue"/> class.
+    /// </summary>
+    /// <param name="isSpecial"><see langword="true"/> for an identifier that starts with <c>@</c>.</param>
+    /// <param name="identifierUtf8">The identifier without <c>@</c>, as UTF-8 text. The array is not copied.</param>
     public IdentifierValue(bool isSpecial, byte[] identifierUtf8)
         : base(isSpecial ? ValueElementType.SpecialIdentifier : ValueElementType.Identifier)
     {
@@ -342,10 +453,16 @@ public class IdentifierValue : Value
         return instance;
     }
 
+    /// <summary>
+    /// Gets a value indicating whether the identifier starts with <c>@</c>.
+    /// </summary>
     public bool IsSpecial { get; }
 
     private byte[]? utf8;
 
+    /// <summary>
+    /// Gets or sets the identifier without <c>@</c>, as UTF-8 text. Setting it also changes <see cref="Utf16"/>.
+    /// </summary>
     public byte[] Utf8
     {
         get
@@ -362,6 +479,9 @@ public class IdentifierValue : Value
 
     private string? utf16;
 
+    /// <summary>
+    /// Gets or sets the identifier without <c>@</c>. Setting it also changes <see cref="Utf8"/>.
+    /// </summary>
     public string Utf16
     {
         get
@@ -380,36 +500,53 @@ public class IdentifierValue : Value
 }
 
 /// <summary>
-/// Represents a Boolean value in a Tinyhand syntax tree.
+/// A Boolean value.
 /// </summary>
 public class BoolValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BoolValue"/> class with the value <see langword="false"/>.
+    /// </summary>
     public BoolValue()
         : base(ValueElementType.Bool)
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BoolValue"/> class.
+    /// </summary>
+    /// <param name="valueBool">The value.</param>
     public BoolValue(bool valueBool)
         : this()
     {
         this.ValueBool = valueBool;
     }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the element is <c>true</c>.
+    /// </summary>
     public bool ValueBool { get; set; }
 
     public override string ToString() => "Bool: " + this.ValueBool.ToString();
 }
 
 /// <summary>
-/// Represents a null value in a Tinyhand syntax tree.
+/// The value <c>null</c>.
 /// </summary>
 public class NullValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="NullValue"/> class.
+    /// </summary>
     public NullValue()
         : base(ValueElementType.Null)
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="NullValue"/> class that replaces another element.
+    /// </summary>
+    /// <param name="original">The element whose comments and line breaks are copied, or null.</param>
     public NullValue(Element? original)
         : base(ValueElementType.Null)
     {
@@ -420,15 +557,22 @@ public class NullValue : Value
 }
 
 /// <summary>
-/// Represents a signed 64-bit integer in a Tinyhand syntax tree.
+/// An integer.
 /// </summary>
 public class LongValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="LongValue"/> class with the value 0.
+    /// </summary>
     public LongValue()
         : base(ValueElementType.Long)
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="LongValue"/> class.
+    /// </summary>
+    /// <param name="valueLong">The value.</param>
     public LongValue(long valueLong)
         : this()
     {
@@ -437,19 +581,29 @@ public class LongValue : Value
 
     public override string ToString() => "Long: " + this.ValueLong.ToString();
 
+    /// <summary>
+    /// Gets or sets the value.
+    /// </summary>
     public long ValueLong { get; set; }
 }
 
 /// <summary>
-/// Represents an unsigned 64-bit integer in a Tinyhand syntax tree.
+/// An integer that is too large for a <see cref="long"/>.
 /// </summary>
 public class ULongValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ULongValue"/> class with the value 0.
+    /// </summary>
     public ULongValue()
         : base(ValueElementType.ULong)
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ULongValue"/> class.
+    /// </summary>
+    /// <param name="valueULong">The value.</param>
     public ULongValue(ulong valueULong)
         : this()
     {
@@ -458,19 +612,29 @@ public class ULongValue : Value
 
     public override string ToString() => "ULong: " + this.ValueULong.ToString();
 
+    /// <summary>
+    /// Gets or sets the value.
+    /// </summary>
     public ulong ValueULong { get; set; }
 }
 
 /// <summary>
-/// Represents a double-precision floating-point value in a Tinyhand syntax tree.
+/// A floating-point number.
 /// </summary>
 public class DoubleValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DoubleValue"/> class with the value 0.
+    /// </summary>
     public DoubleValue()
         : base(ValueElementType.Double)
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DoubleValue"/> class.
+    /// </summary>
+    /// <param name="valueDouble">The value.</param>
     public DoubleValue(double valueDouble)
         : this()
     {
@@ -479,25 +643,40 @@ public class DoubleValue : Value
 
     public override string ToString() => "Double: " + this.ValueDouble.ToString(CultureInfo.InvariantCulture) + "d";
 
+    /// <summary>
+    /// Gets or sets the value.
+    /// </summary>
     public double ValueDouble { get; set; }
 }
 
 /// <summary>
-/// Represents a string with UTF-8 and UTF-16 accessors in a Tinyhand syntax tree.
+/// A string in quotation marks. It can also be a name on the left side of an assignment, such as <c>"key 2" = 2</c>.
 /// </summary>
 public class StringValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StringValue"/> class with an empty string.
+    /// </summary>
     public StringValue()
         : this(Array.Empty<byte>())
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StringValue"/> class.
+    /// </summary>
+    /// <param name="valueStringUtf8">The string as UTF-8 text, without quotation marks and escape sequences. The array is not copied.</param>
     public StringValue(byte[] valueStringUtf8)
         : base(ValueElementType.String)
     {
         this.utf8 = valueStringUtf8;
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StringValue"/> class that replaces another element.
+    /// </summary>
+    /// <param name="original">The element whose comments and line breaks are copied.</param>
+    /// <param name="valueStringUtf8">The string as UTF-8 text, without quotation marks and escape sequences. The array is not copied.</param>
     public StringValue(Element original, byte[] valueStringUtf8)
         : base(ValueElementType.String)
     {
@@ -505,6 +684,10 @@ public class StringValue : Value
         this.utf8 = valueStringUtf8;
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StringValue"/> class.
+    /// </summary>
+    /// <param name="valueStringUtf16">The string without quotation marks and escape sequences.</param>
     public StringValue(string valueStringUtf16)
         : base(ValueElementType.String)
     {
@@ -520,10 +703,16 @@ public class StringValue : Value
 
     public override string ToString() => "String: " + this.Utf16;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the string is written as <c>"""text"""</c>. A normal string is written if the text cannot be written this way.
+    /// </summary>
     public bool IsTripleQuoted { get; set; }
 
     private byte[]? utf8;
 
+    /// <summary>
+    /// Gets or sets the string as UTF-8 text, without quotation marks and escape sequences. Setting it also changes <see cref="Utf16"/>.
+    /// </summary>
     public byte[] Utf8
     {
         get
@@ -540,6 +729,9 @@ public class StringValue : Value
 
     private string? utf16;
 
+    /// <summary>
+    /// Gets or sets the string without quotation marks and escape sequences. Setting it also changes <see cref="Utf8"/>.
+    /// </summary>
     public string Utf16
     {
         get
@@ -554,19 +746,30 @@ public class StringValue : Value
         }
     }
 
+    /// <summary>
+    /// Determines whether the string contains three quotation marks in a row. Such a string cannot be written with triple quotation marks.
+    /// </summary>
+    /// <returns><see langword="true"/> if it does; otherwise, <see langword="false"/>.</returns>
     public bool HasTripleQuote() => this.Utf8.AsSpan().IndexOf("\"\"\""u8) >= 0;
 }
 
 /// <summary>
-/// Represents binary data in a Tinyhand syntax tree.
+/// Binary data. It is written as Base64Url text: <c>b"AQID"</c>.
 /// </summary>
 public class BinaryValue : Value
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BinaryValue"/> class without data.
+    /// </summary>
     public BinaryValue()
         : this(null)
     {
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BinaryValue"/> class.
+    /// </summary>
+    /// <param name="valueBinary">The data. Null is the same as an empty array. The array is not copied.</param>
     public BinaryValue(byte[]? valueBinary)
         : base(ValueElementType.Binary)
     {
@@ -582,16 +785,19 @@ public class BinaryValue : Value
 
     public override string ToString() => "Binary";
 
+    /// <summary>
+    /// Gets or sets the data.
+    /// </summary>
     public byte[] ValueBinary { get; set; }
 }
 
 /// <summary>
-/// Associates a left-hand syntax node with a right-hand value or group.
+/// An assignment: <c>left = right</c>. A member of an object has its name on the left side and its value on the right side.
 /// </summary>
 public class Assignment : Element
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="Assignment"/> class.
+    /// Initializes a new instance of the <see cref="Assignment"/> class without elements.
     /// </summary>
     public Assignment()
         : this(null, null)
@@ -601,8 +807,8 @@ public class Assignment : Element
     /// <summary>
     /// Initializes a new instance of the <see cref="Assignment"/> class.
     /// </summary>
-    /// <param name="leftElement">The left part of an assignment.</param>
-    /// <param name="rightElement">The right part of an assignment.</param>
+    /// <param name="leftElement">The left side, usually an <see cref="IdentifierValue"/>.</param>
+    /// <param name="rightElement">The right side: a <see cref="Value"/> or a <see cref="Group"/>.</param>
     public Assignment(Element? leftElement, Element? rightElement)
         : base(ElementType.Assignment)
     {
@@ -659,6 +865,9 @@ public class Assignment : Element
 
     private Element? leftElement;
 
+    /// <summary>
+    /// Gets or sets the left side, usually an <see cref="IdentifierValue"/>. A new element is removed from its former parent.
+    /// </summary>
     public Element? LeftElement
     {
         get
@@ -684,6 +893,9 @@ public class Assignment : Element
 
     private Element? rightElement;
 
+    /// <summary>
+    /// Gets or sets the right side: a <see cref="Value"/> or a <see cref="Group"/>. A new element is removed from its former parent.
+    /// </summary>
     public Element? RightElement
     {
         get
@@ -709,17 +921,30 @@ public class Assignment : Element
 }
 
 /// <summary>
-/// Contains an ordered collection of Tinyhand syntax nodes.
+/// A list of elements: <c>{ ... }</c>. A group with assignments represents an object or a map, and a group with other elements represents an array.
 /// </summary>
+/// <remarks>
+/// A group can contain both, such as <c>{ "file", path = "a" }</c>, but then it cannot be converted to a value or to binary data.
+/// </remarks>
+/// <example>
+/// <code>
+/// var group = new Group();
+/// group.Add(new Assignment(new IdentifierValue(false, "Name"u8.ToArray()), new StringValue("Ada")));
+/// string text = TinyhandComposer.ComposeToString(group); // Name="Ada"
+/// </code>
+/// </example>
 public class Group : Element, IEnumerable<Element>
 {
+    /// <summary>
+    /// A shared group without elements. Do not add elements to it.
+    /// </summary>
     public static Group Empty = new Group();
 
     // { <-forwardContextual  } <-contextualChain
     internal Element? forwardContextual; // Created on demand, because it is only needed for comments and line feeds.
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="Group"/> class.
+    /// Initializes a new instance of the <see cref="Group"/> class without elements.
     /// </summary>
     public Group()
         : base(ElementType.Group)
@@ -730,9 +955,9 @@ public class Group : Element, IEnumerable<Element>
     public override string ToString() => "Group(" + this.ElementList.Count + ")";
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="Group"/> class.
+    /// Initializes a new instance of the <see cref="Group"/> class without elements.
     /// </summary>
-    /// <param name="capacity">The number of elements that the new group can initially store.</param>
+    /// <param name="capacity">The number of elements that can be added without allocating memory again.</param>
     public Group(int capacity)
         : base(ElementType.Group)
     {
@@ -763,8 +988,15 @@ public class Group : Element, IEnumerable<Element>
         return instance;
     }
 
+    /// <summary>
+    /// Gets the elements. Use <see cref="Add(Element)"/> and <see cref="RemoveChild(Element)"/> to change them, so that the parents are also updated.
+    /// </summary>
     public List<Element> ElementList { get; private set; }
 
+    /// <summary>
+    /// Adds an element to the end of the group. It is removed from its former parent.
+    /// </summary>
+    /// <param name="element">The element.</param>
     public virtual void Add(Element element)
     {
         element.parent?.RemoveChild(element);
@@ -772,6 +1004,10 @@ public class Group : Element, IEnumerable<Element>
         element.parent = this;
     }
 
+    /// <summary>
+    /// Gets an enumerator for the elements. Do not change the group during the enumeration.
+    /// </summary>
+    /// <returns>The enumerator.</returns>
     public IEnumerator<Element> GetEnumerator() => ((IEnumerable<Element>)this.ElementList).GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable)this.ElementList).GetEnumerator();

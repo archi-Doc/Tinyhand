@@ -14,8 +14,24 @@ using Tinyhand.Tree;
 namespace Tinyhand;
 
 /// <summary>
-/// Parses Tinyhand text into a syntax tree.
+/// Converts Tinyhand text to a syntax tree, to inspect or edit it without a model type. To convert text to an object, use <see cref="TinyhandSerializer.DeserializeFromUtf8{T}(ReadOnlySpan{byte}, TinyhandSerializerOptions?)"/>.
 /// </summary>
+/// <remarks>
+/// The result is always a <see cref="Group"/> with the top-level elements. If the text is one group in braces, the result is that group.<br/>
+/// Unclosed braces and text with more than 48 nested groups are rejected.
+/// </remarks>
+/// <example>
+/// <code>
+/// var tree = (Group)TinyhandParser.Parse("Name = \"Ada\""u8);
+/// foreach (Element element in tree)
+/// {
+///     if (element.TryGetRightStringValue("Name", out var name))
+///     {
+///         Console.WriteLine(name.Utf16); // Ada
+///     }
+/// }
+/// </code>
+/// </example>
 public static class TinyhandParser
 {
     private const int MaxNestedAssignments = TinyhandGroupStack.MaxDepth;
@@ -156,8 +172,9 @@ public static class TinyhandParser
             ProcessPreviousElement();
 
             if (this.ElementStack.Count != 1)
-            {
-                reader.ThrowException("Group depth should be 0 at the end of the data.");
+            {// The groups that are opened by the indentation have been closed, so the innermost group has the open brace.
+                var group = this.ElementStack.Peek();
+                throw new TinyhandException($"Line: {group.LineNumber}, Byte Position: {group.BytePositionInLine}, Open brace without a matching close brace.");
             }
 
             return this.ElementStack.Peek();
@@ -297,10 +314,13 @@ public static class TinyhandParser
             => this.Options.ParseContextualInformation ? group.GetOrCreateForwardContextual() : null;
     }
 
-    /// <summary>Reads a UTF-8 file and parses its complete contents.</summary>
-    /// <param name="fileName">The file to open for reading.</param>
-    /// <param name="options">The parser options, or null for standard options.</param>
-    /// <returns>The parsed syntax tree.</returns>
+    /// <summary>
+    /// Parses a UTF-8 text file.
+    /// </summary>
+    /// <param name="fileName">The path of the file.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandParserOptions.Standard"/>.</param>
+    /// <returns>The syntax tree. It is always a <see cref="Group"/>.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static Element ParseFile(string fileName, TinyhandParserOptions? options = null)
     {
         options ??= TinyhandParserOptions.Standard;
@@ -308,10 +328,13 @@ public static class TinyhandParser
         return Parse(fs, options);
     }
 
-    /// <summary>Asynchronously reads a UTF-8 file, then parses its complete contents.</summary>
-    /// <param name="fileName">The file to open for reading.</param>
-    /// <param name="options">The parser options, or null for standard options.</param>
-    /// <returns>A task containing the parsed syntax tree.</returns>
+    /// <summary>
+    /// Parses a UTF-8 text file. The file is read asynchronously.
+    /// </summary>
+    /// <param name="fileName">The path of the file.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandParserOptions.Standard"/>.</param>
+    /// <returns>A task that returns the syntax tree. It is always a <see cref="Group"/>.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static async Task<Element> ParseFileAsync(string fileName, TinyhandParserOptions? options = null)
     {
         options ??= TinyhandParserOptions.Standard;
@@ -329,10 +352,13 @@ public static class TinyhandParser
         }
     }
 
-    /// <summary>Parses UTF-8 text into an independent syntax tree.</summary>
-    /// <param name="utf8">The UTF-8 text.</param>
-    /// <param name="options">The parser options, or null for standard options.</param>
-    /// <returns>The parsed syntax tree.</returns>
+    /// <summary>
+    /// Parses UTF-8 text.
+    /// </summary>
+    /// <param name="utf8">The text. The syntax tree does not refer to it.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandParserOptions.Standard"/>.</param>
+    /// <returns>The syntax tree. It is always a <see cref="Group"/>.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static Element Parse(ReadOnlySpan<byte> utf8, TinyhandParserOptions? options = null)
     {
         options ??= TinyhandParserOptions.Standard;
@@ -342,11 +368,13 @@ public static class TinyhandParser
         return core.Parse(ref reader);
     }
 
-    /// <summary>Parses UTF-8 text from the current position to the end, leaving the stream open.</summary>
-    /// <remarks>Supports non-seekable streams and short reads. The complete text must fit in memory.</remarks>
-    /// <param name="stream">The readable stream, positioned at the first byte to parse.</param>
-    /// <param name="options">The parser options, or null for standard options.</param>
-    /// <returns>The parsed syntax tree.</returns>
+    /// <summary>
+    /// Parses UTF-8 text from the current position to the end of a stream. The stream stays open.
+    /// </summary>
+    /// <param name="stream">The stream. It does not need to support seeking.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandParserOptions.Standard"/>.</param>
+    /// <returns>The syntax tree. It is always a <see cref="Group"/>.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static Element Parse(Stream stream, TinyhandParserOptions? options = null)
     {
         options ??= TinyhandParserOptions.Standard;
@@ -383,10 +411,13 @@ public static class TinyhandParser
         return Parse(sequence.ToReadOnlySpan(), options);
     }
 
-    /// <summary>Parses UTF-16 text into an independent syntax tree.</summary>
-    /// <param name="text">The UTF-16 text.</param>
-    /// <param name="options">The parser options, or null for standard options.</param>
-    /// <returns>The parsed syntax tree.</returns>
+    /// <summary>
+    /// Parses text.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandParserOptions.Standard"/>.</param>
+    /// <returns>The syntax tree. It is always a <see cref="Group"/>.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static Element Parse(string text, TinyhandParserOptions? options = null)
     {
         options ??= TinyhandParserOptions.Standard;

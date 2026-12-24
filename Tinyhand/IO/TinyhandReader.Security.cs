@@ -9,15 +9,13 @@ namespace Tinyhand.IO;
 public ref partial struct TinyhandReader
 {
     /// <summary>
-    /// Attaches size limits before reading. A restricted reader and all its copies share one cumulative budget;
-    /// subsequent calls never reset that budget. Custom formatters should call this before reading or allocating.
+    /// Applies the limits and checks of a security policy to this reader. Methods of <see cref="TinyhandSerializer"/> call it automatically.
     /// </summary>
-    /// <param name="security">The security policy for this deserialization.</param>
+    /// <param name="security">The security policy.</param>
+    /// <exception cref="TinyhandException">The data is larger than <see cref="TinyhandDeserializationLimits.MaximumInputBytes"/>, or the reader already has different limits.</exception>
     /// <remarks>
-    /// Reapplying the same limits or an unrestricted policy preserves the existing limits and consumed budget.
-    /// Different finite limits cannot be applied to an active restricted reader; create a new reader for a new operation.
+    /// Custom code that creates a reader calls this method before it reads data. All copies of the reader share the limits, and repeated calls with the same policy do not reset them.
     /// </remarks>
-    /// <exception cref="TinyhandException">The input exceeds its limit, or different finite limits are already attached.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ApplySecurity(TinyhandSecurity security)
     {
@@ -38,10 +36,12 @@ public ref partial struct TinyhandReader
         }
     }
 
-    /// <summary>Charges the logical storage for a collection before allocating or modifying it.</summary>
-    /// <typeparam name="T">The stored element type. For a map, use its key/value pair type.</typeparam>
-    /// <param name="count">The declared element or pair count.</param>
-    /// <remarks>Copies and sub-readers share this cumulative budget. The charge includes reused storage, but not collection overhead or referenced objects.</remarks>
+    /// <summary>
+    /// Checks the memory for a collection against <see cref="TinyhandDeserializationLimits.MaximumTotalCollectionBytes"/>. Custom formatters call it after reading the header, and before allocating the collection.
+    /// </summary>
+    /// <typeparam name="T">The type of the elements. For a dictionary, use the type of the key/value pair.</typeparam>
+    /// <param name="count">The number of elements.</param>
+    /// <exception cref="TinyhandException">The limit is exceeded.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ReserveCollectionStorage<T>(int count)
     {

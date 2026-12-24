@@ -7,10 +7,23 @@ using System.Runtime.CompilerServices;
 namespace Tinyhand.IO;
 
 /// <summary>
-/// Reads and writes journal headers, record markers, and structural updates.
+/// Applies journals to objects, and provides extension methods that read and write journal records.
 /// </summary>
+/// <remarks>
+/// A journal is a sequence of entries. An entry has a header of 4 bytes, and a record: the length of the record (3 bytes, big-endian), a <see cref="JournalType"/> (1 byte), and the record.<br/>
+/// The record of a changed property contains <see cref="JournalRecordType.Key"/> and the key for each level of the tree, and then <see cref="JournalRecordType.Value"/> and the new value.
+/// </remarks>
 public static class JournalHelper
 {
+    /// <summary>
+    /// Applies the records of a journal to an object, in order.
+    /// </summary>
+    /// <param name="target">The object, usually with the state at the start of the journal.</param>
+    /// <param name="data">The journal.</param>
+    /// <returns><see langword="true"/> if all records were applied; <see langword="false"/> if the journal is incomplete, or if a record could not be applied.</returns>
+    /// <remarks>
+    /// No exception is thrown for a record that cannot be applied, and the following records are still applied. An incomplete entry at the end is ignored. Entries other than <see cref="JournalType.Record"/> are skipped.
+    /// </remarks>
     public static bool ReplayJournal(IStructuralObject target, ReadOnlyMemory<byte> data)
     {
         var reader = new TinyhandReader(data.Span);
@@ -48,6 +61,13 @@ public static class JournalHelper
         return success;
     }
 
+    /// <summary>
+    /// Reads the header of a journal entry.
+    /// </summary>
+    /// <param name="reader">The reader at the start of an entry.</param>
+    /// <param name="length">The length of the record after the header, in bytes. It is not checked against the size of the data.</param>
+    /// <param name="journalType">The type of the entry.</param>
+    /// <returns><see langword="true"/> if the header was read; <see langword="false"/> if fewer than 4 bytes are left.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryReadJournalHeader(this ref TinyhandReader reader, out int length, out JournalType journalType)
     {
@@ -67,22 +87,45 @@ public static class JournalHelper
         return true;
     }
 
+    /// <summary>
+    /// Writes the type of a journal record (1 byte).
+    /// </summary>
+    /// <param name="writer">The writer of the record.</param>
+    /// <param name="journalRecord">The type of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Write(ref this TinyhandWriter writer, JournalRecordType journalRecord)
         => writer.Write((byte)journalRecord);
 
+    /// <summary>
+    /// Writes <see cref="JournalRecordType.Locator"/>.
+    /// </summary>
+    /// <param name="writer">The writer of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void WriteLocatorRecord(ref this TinyhandWriter writer)
         => writer.Write((byte)JournalRecordType.Locator);
 
+    /// <summary>
+    /// Writes <see cref="JournalRecordType.Key"/>.
+    /// </summary>
+    /// <param name="writer">The writer of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void WriteKeyRecord(ref this TinyhandWriter writer)
         => writer.Write((byte)JournalRecordType.Key);
 
+    /// <summary>
+    /// Writes <see cref="JournalRecordType.Value"/>.
+    /// </summary>
+    /// <param name="writer">The writer of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void WriteValueRecord(ref this TinyhandWriter writer)
         => writer.Write((byte)JournalRecordType.Value);
 
+    /// <summary>
+    /// Reads the type of a journal record (1 byte).
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <param name="journalRecord">The type of the record.</param>
+    /// <returns><see langword="true"/> if it was read; <see langword="false"/> at the end of the record.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryReadJournalRecord(ref this TinyhandReader reader, out JournalRecordType journalRecord)
     {
@@ -124,6 +167,12 @@ public static class JournalHelper
         return false;
     }*/
 
+    /// <summary>
+    /// Gets the type of the next journal record without reading it.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <param name="journalRecord">The type of the record, or <see cref="JournalRecordType.Invalid"/> at the end of the record.</param>
+    /// <returns><see langword="true"/> if there is a next type; <see langword="false"/> at the end of the record.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryPeekJournalRecord(ref this TinyhandReader reader, out JournalRecordType journalRecord)
     {
@@ -139,6 +188,11 @@ public static class JournalHelper
         }
     }
 
+    /// <summary>
+    /// Reads <see cref="JournalRecordType.Locator"/>, and throws an exception for other types.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <exception cref="InvalidDataException">The next type is not <see cref="JournalRecordType.Locator"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ReadLocatorRecord(ref this TinyhandReader reader)
     {
@@ -148,6 +202,11 @@ public static class JournalHelper
         }
     }
 
+    /// <summary>
+    /// Reads <see cref="JournalRecordType.Key"/>, and throws an exception for other types.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <exception cref="InvalidDataException">The next type is not <see cref="JournalRecordType.Key"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ReadKeyRecord(ref this TinyhandReader reader)
     {
@@ -157,6 +216,11 @@ public static class JournalHelper
         }
     }
 
+    /// <summary>
+    /// Reads <see cref="JournalRecordType.Value"/>, and throws an exception for other types.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <exception cref="InvalidDataException">The next type is not <see cref="JournalRecordType.Value"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ReadValueRecord(ref this TinyhandReader reader)
     {
@@ -166,12 +230,22 @@ public static class JournalHelper
         }
     }
 
+    /// <summary>
+    /// Determines whether the next type is <see cref="JournalRecordType.Key"/>.
+    /// </summary>
+    /// <param name="reader">The reader. Its position does not change.</param>
+    /// <returns><see langword="true"/> if it is; <see langword="false"/> if it is another type, or at the end of the record.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsNextKeyRecord(ref this TinyhandReader reader)
     {
         return reader.Remaining > 0 && reader.NextCode == (byte)JournalRecordType.Key;
     }
 
+    /// <summary>
+    /// Determines whether there is a next type that is not <see cref="JournalRecordType.Value"/>.
+    /// </summary>
+    /// <param name="reader">The reader. Its position does not change.</param>
+    /// <returns><see langword="true"/> if there is; <see langword="false"/> if the next type is <see cref="JournalRecordType.Value"/>, or at the end of the record.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsNextNonValueRecord(ref this TinyhandReader reader)
     {

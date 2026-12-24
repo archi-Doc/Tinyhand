@@ -9,12 +9,17 @@ namespace Tinyhand;
 
 public static partial class TinyhandSerializer
 {
-    /// <summary>Deserializes exactly one complete value, rejecting trailing bytes both outside and inside an LZ4 envelope.</summary>
-    /// <typeparam name="T">The target type.</typeparam>
-    /// <param name="buffer">One complete application frame.</param>
-    /// <param name="options">The deserialization policy; defaults to <see cref="DefaultOptions"/>.</param>
-    /// <returns>The deserialized value.</returns>
-    /// <remarks>Structural validation precedes object construction. Schema validation and application callbacks are not transactional.</remarks>
+    /// <summary>
+    /// Deserializes a value from binary data that contains exactly one value. Bytes after the value cause an exception.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="buffer">The complete data of one value, such as one message.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="TinyhandException">The data is not valid, has extra bytes, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// The structure of the data is checked before an object is created. Extra bytes inside compressed data are rejected too.
+    /// </remarks>
     public static T? DeserializeExact<T>(ReadOnlySpan<byte> buffer, TinyhandSerializerOptions? options = null)
     {
         options ??= DefaultOptions;
@@ -49,12 +54,14 @@ public static partial class TinyhandSerializer
         }
     }
 
-    /// <summary>Attempts to deserialize exactly one complete, non-null value.</summary>
-    /// <typeparam name="T">The target type.</typeparam>
-    /// <param name="buffer">One complete application frame.</param>
-    /// <param name="value">The value on success, or the default value on failure.</param>
-    /// <param name="options">The deserialization policy.</param>
-    /// <returns>Whether a complete non-null value was deserialized.</returns>
+    /// <summary>
+    /// Attempts to deserialize a value from binary data that contains exactly one value, without throwing exceptions.
+    /// </summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="buffer">The complete data of one value, such as one message.</param>
+    /// <param name="value">The value, or the default value if the method returns false.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <returns><see langword="true"/> if a value was read; <see langword="false"/> if an error occurred, the data has extra bytes, or the value is null.</returns>
     public static bool TryDeserializeExact<T>(ReadOnlySpan<byte> buffer, [MaybeNullWhen(false)] out T value, TinyhandSerializerOptions? options = null)
     {
         try

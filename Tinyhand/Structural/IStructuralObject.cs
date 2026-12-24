@@ -11,30 +11,46 @@ using Tinyhand.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Defines parent-child relationships, journal replay, and persistence operations for a structural object.
+/// An object in a tree whose changes are recorded in a journal. Set <see cref="TinyhandObjectAttribute.Structural"/> to generate the implementation.
 /// </summary>
+/// <remarks>
+/// Connect the top object to a root with <see cref="SetupStructure(IStructuralObject?, int)"/>. After that, setting a generated property adds a record to the journal of the root. <see cref="JournalHelper.ReplayJournal(IStructuralObject, ReadOnlyMemory{byte})"/> applies a journal to an object.<br/>
+/// Child objects are connected if they are members with an integer key. Objects in a collection are not connected, and adding or removing elements is not recorded:
+/// assign a new collection to a generated property instead.
+/// </remarks>
+/// <example>
+/// <code>
+/// var root = new JournalTester();
+/// var node = new Node(); // [TinyhandObject(Structural = true)]
+/// ((IStructuralObject)node).SetupStructure(root);
+/// node.Number = 5; // [Key(0)] public partial int Number { get; set; }
+///
+/// var copy = new Node();
+/// bool success = JournalHelper.ReplayJournal(copy, root.GetJournal());
+/// </code>
+/// </example>
 public interface IStructuralObject // TinyhandGenerator, ValueLinkGenerator
 {
     /// <summary>
-    /// Gets or sets the root of the structure to which this object belongs.
+    /// Gets or sets the root that stores the journal. The root of the top object is used for all objects of the tree.
     /// </summary>
     IStructuralRoot? StructuralRoot { get; set; }
 
     /// <summary>
-    /// Gets or sets the parent structural object.
+    /// Gets or sets the parent, or null for the top object.
     /// </summary>
     IStructuralObject? StructuralParent { get; set; }
 
     /// <summary>
-    /// Gets or sets the key that identifies this object within its parent.
+    /// Gets or sets the integer key of the member of the parent that contains this object. If it is negative, <see cref="WriteLocator(ref TinyhandWriter)"/> identifies the object instead.
     /// </summary>
     int StructuralKey { get; set; }
 
     /// <summary>
-    /// Sets up the structure by assigning the parent and key, and propagating the root.
+    /// Connects this object to a parent or a root. Generated code also connects the child objects.
     /// </summary>
-    /// <param name="parent">The parent structural object.</param>
-    /// <param name="key">The key for this object within its parent. Default is -1.</param>
+    /// <param name="parent">The parent, or null to disconnect the object. A root that implements <see cref="IStructuralObject"/> can also be the parent.</param>
+    /// <param name="key">The integer key of the member that contains this object, or -1 if there is no such member.</param>
     public void SetupStructure(IStructuralObject? parent, int key = -1)
     {
         this.StructuralRoot = parent?.StructuralRoot;
@@ -43,10 +59,10 @@ public interface IStructuralObject // TinyhandGenerator, ValueLinkGenerator
     }
 
     /// <summary>
-    /// Sets the parent and key for this object, and updates the root reference.
+    /// Sets the parent, the key, and the root of this object only. Use <see cref="SetupStructure(IStructuralObject?, int)"/> to connect also the child objects.
     /// </summary>
-    /// <param name="parent">The parent structural object.</param>
-    /// <param name="key">The key for this object within its parent. Default is -1.</param>
+    /// <param name="parent">The parent, or null to disconnect the object.</param>
+    /// <param name="key">The integer key of the member that contains this object, or -1 if there is no such member.</param>
     public sealed void SetParentAndKey(IStructuralObject? parent, int key = -1)
     {
         this.StructuralRoot = parent?.StructuralRoot;
@@ -55,47 +71,49 @@ public interface IStructuralObject // TinyhandGenerator, ValueLinkGenerator
     }
 
     /// <summary>
-    /// Stores the data of the current object according to the specified <see cref="StoreMode"/>.
+    /// Stores the data of this object.
     /// </summary>
-    /// <param name="storeMode">The mode that determines how the data should be stored.</param>
-    /// <returns>A <see cref="Task{Boolean}"/> representing the asynchronous save operation. Returns <c>true</c> if the save was successful; otherwise, <c>false</c>.</returns>
-    /// <remarks>The default implementation completes successfully without storing data.</remarks>
+    /// <param name="storeMode">The value that specifies whether the data stays in memory.</param>
+    /// <returns>A task that returns <see langword="true"/> if the data was stored; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// Tinyhand itself does not store data. Generated code calls this method of the child objects, and the default implementation returns <see langword="true"/>.
+    /// </remarks>
     Task<bool> StoreData(StoreMode storeMode)
         => Task.FromResult(true);
 
     /// <summary>
-    /// Requests deletion of this object's stored data, with an optional deadline for forced deletion.
+    /// Deletes the stored data of this object.
     /// </summary>
-    /// <param name="forceDeleteAfter">The UTC <see cref="DateTime"/> after which the object will be forcibly deleted if not already deleted.<br/>
-    /// <see langword="default"/>: Do not forcibly delete; wait until all operations are finished.<br/>
-    /// <see cref="DateTime.UtcNow"/> or earlier: forcibly delete data without waiting.</param>
-    /// <param name="writeJournal">Indicates whether to write the deletion operation to the journal.</param>
-    /// <returns>A <see cref="Task"/> representing the asynchronous delete operation.</returns>
-    /// <remarks>The default implementation does nothing. Implementations provide deletion and deadline handling.</remarks>
+    /// <param name="forceDeleteAfter">The UTC time after which the data is deleted even if it is in use. With the default value, the method waits until the data is no longer used.</param>
+    /// <param name="writeJournal"><see langword="true"/> to record the deletion in the journal.</param>
+    /// <returns>A task that represents the operation.</returns>
+    /// <remarks>
+    /// Tinyhand itself does not store data. Generated code calls this method of the child objects, and the default implementation does nothing.
+    /// </remarks>
     Task DeleteData(DateTime forceDeleteAfter = default, bool writeJournal = true)
         => Task.CompletedTask;
 
     /// <summary>
-    /// Reads and processes the journal record using <see cref="TinyhandReader"/>.
+    /// Applies one record of a journal to this object or to one of its children. <see cref="JournalHelper.ReplayJournal(IStructuralObject, ReadOnlyMemory{byte})"/> calls this method.
     /// </summary>
-    /// <param name="reader">The reader to read from.</param>
-    /// <returns>True if a journal was read successfully; otherwise, false.</returns>
+    /// <param name="reader">The reader at the start of the record, without the header.</param>
+    /// <returns><see langword="true"/> if the record was applied; otherwise, <see langword="false"/>.</returns>
     bool ProcessJournalRecord(ref TinyhandReader reader)
         => false;
 
     /// <summary>
-    /// Writes a locator for this object to the specified <see cref="TinyhandWriter"/>.
+    /// Writes the data that identifies this object in its parent. It is called if <see cref="StructuralKey"/> is negative, as for an item of a collection. The default implementation writes nothing.
     /// </summary>
-    /// <param name="writer">The writer to write to.</param>
+    /// <param name="writer">The writer of the record.</param>
     public void WriteLocator(ref TinyhandWriter writer)
     {
     }
 
     /// <summary>
-    /// Adds a journal record for this object, optionally including the current object in the locator path.
+    /// Adds a record without a value, such as <see cref="JournalRecordType.Delete"/>, to the journal. Nothing happens if there is no root.
     /// </summary>
-    /// <param name="record">The journal record to add.</param>
-    /// <param name="includeCurrent">Whether to include the current object in the locator path.</param>
+    /// <param name="record">The type of the record.</param>
+    /// <param name="includeCurrent"><see langword="true"/> if the record belongs to this object; <see langword="false"/> if it belongs to the parent.</param>
     public void AddJournalRecord(JournalRecordType record, bool includeCurrent = true)
     {
         if (this.TryGetJournalWriter(out var root, out var writer, includeCurrent))
@@ -129,14 +147,12 @@ public interface IStructuralObject // TinyhandGenerator, ValueLinkGenerator
     }
 
     /// <summary>
-    /// Attempts to get a journal writer for this object, constructing the locator path as needed.<br/>
-    /// The writer instance is released when a journal is added through <see cref="IStructuralRoot.AddJournalAndDispose"/>.
+    /// Gets a writer for a record of this object. The keys that lead from the top object to this object are already written.
     /// </summary>
-    /// <param name="root">When this method returns, contains the root object if successful; otherwise, null.</param>
-    /// <param name="writer">When this method returns, contains the journal writer if successful; otherwise, the default value.<br/>
-    /// The Writer instance is released when a journal is added through <see cref="IStructuralRoot.AddJournalAndDispose"/>.</param>
-    /// <param name="includeCurrent">Whether to include the current object in the locator path.</param>
-    /// <returns>True if a journal writer was successfully obtained; otherwise, false.</returns>
+    /// <param name="root">The root. Call <see cref="IStructuralRoot.AddJournalAndDispose(ref TinyhandWriter)"/> of it after writing the record.</param>
+    /// <param name="writer">The writer.</param>
+    /// <param name="includeCurrent"><see langword="true"/> if the record belongs to this object; <see langword="false"/> if it belongs to the parent.</param>
+    /// <returns><see langword="true"/> if the journal is available; <see langword="false"/> if there is no root, or if the root does not record a journal.</returns>
     public bool TryGetJournalWriter([NotNullWhen(true)] out IStructuralRoot? root, out TinyhandWriter writer, bool includeCurrent = true)
     {
         // The top object (the one without a parent) belongs to the root, and the objects below it are located by their keys from the top down.

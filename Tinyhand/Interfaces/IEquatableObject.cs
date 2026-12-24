@@ -3,14 +3,14 @@
 namespace Tinyhand;
 
 /// <summary>
-/// Defines object equality for values whose serialized bytes may differ, such as unordered collections.
+/// Compares the content of two objects. Implement it for types whose equal objects can have different binary data, such as collections without a fixed order.
 /// </summary>
 public interface IEquatableObject
 {
     /// <summary>
-    /// Determines whether the current object is equal to another object.
+    /// Determines whether this object and another object have the same content.
     /// </summary>
-    /// <param name="otherObject">The object to compare with the current object.</param>
-    /// <returns><c>true</c> if the objects are considered equal; otherwise, <c>false</c>.</returns>
+    /// <param name="otherObject">The object to compare.</param>
+    /// <returns><see langword="true"/> if the objects are equal; otherwise, <see langword="false"/>.</returns>
     bool ObjectEquals(object? otherObject);
 }

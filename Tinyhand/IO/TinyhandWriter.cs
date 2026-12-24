@@ -18,65 +18,85 @@ using Arc.IO;
 namespace Tinyhand.IO;
 
 /// <summary>
-/// Writes Tinyhand values to a reusable or pooled byte buffer.
+/// Writes values as binary data. Use it in custom serialization code, or to create data without a model type.
 /// </summary>
+/// <remarks>
+/// Each method writes one value. After an array header or a map header, write exactly the announced number of elements, or of keys and values.<br/>
+/// Dispose every writer that you create, on the same thread and before an <c>await</c>. Do not copy a writer, and pass it by reference.
+/// Do not dispose a writer that is passed to your method.
+/// </remarks>
+/// <example>
+/// <code>
+/// var writer = TinyhandWriter.CreateFromBytePool();
+/// try
+/// {
+///     writer.WriteArrayHeader(2);
+///     writer.Write(1);
+///     writer.Write("Ada");
+///     byte[] bytes = writer.FlushAndGetArray();
+/// }
+/// finally
+/// {
+///     writer.Dispose();
+/// }
+/// </code>
+/// </example>
 public ref struct TinyhandWriter
 {
     /// <summary>
-    /// The default serialization level.
+    /// The default value of <see cref="Level"/>. Members with a higher <see cref="KeyAttribute.Level"/> are not written.
     /// </summary>
     public const int DefaultLevel = 0x0100_0000;
 
     /// <summary>
-    /// The default signature serialization level.
+    /// A common level for <see cref="TinyhandSerializer.SerializeSignature{T}(T, int)"/>. The library itself does not use it.
     /// </summary>
     public const int DefaultSignatureLevel = 0x0000_1000;
 
     /// <summary>
-    /// Creates a new instance of <see cref="TinyhandWriter"/> from a <see cref="BytePool"/>.
+    /// Creates a writer that uses pooled memory. Dispose it after use.
     /// </summary>
-    /// <param name="initialBufferSize">The initial buffer size.</param>
-    /// <returns>A new instance of <see cref="TinyhandWriter"/>.</returns>
+    /// <param name="initialBufferSize">The initial size of the buffer, in bytes. More memory is rented if necessary.</param>
+    /// <returns>The new writer.</returns>
     public static TinyhandWriter CreateFromBytePool(int initialBufferSize = TinyhandSerializer.InitialBufferSize)
         => new(BytePool.Default.Rent(initialBufferSize));
 
     /// <summary>
-    /// Borrows a thread-local buffer, or rents a separate buffer when another writer is active.
+    /// Creates a writer that uses the buffer of the current thread. This is the fastest way to write small data. Dispose the writer on the same thread, and before an <c>await</c>.
     /// </summary>
-    /// <remarks>Dispose on the creating thread before reuse or an await. Do not copy an active writer.</remarks>
-    /// <returns>A new instance of <see cref="TinyhandWriter"/>.</returns>
+    /// <returns>The new writer. If the buffer is already in use, the writer uses pooled memory.</returns>
     public static TinyhandWriter CreateFromThreadStaticBuffer()
         => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(), Level = DefaultLevel };
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct over an external writer.
+    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct that writes to a buffer writer. Call <see cref="Flush"/> after the last value.
     /// </summary>
-    /// <param name="writer">The destination for encoded bytes.</param>
+    /// <param name="writer">The buffer writer that receives the data.</param>
     public TinyhandWriter(IBufferWriter<byte> writer)
     {
         this.writer = new ByteBufferWriter(writer);
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct with a reusable buffer.
+    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct that writes to your array first, and to pooled memory if the array is too small.
     /// </summary>
-    /// <param name="initialBuffer">The initial buffer.</param>
+    /// <param name="initialBuffer">The array.</param>
     public TinyhandWriter(byte[] initialBuffer)
     {
         this.writer = new ByteBufferWriter(initialBuffer);
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct with a rented buffer.
+    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct that writes to a rented array first, and to more pooled memory if the array is too small.
     /// </summary>
-    /// <param name="array">The rented buffer managed by this writer.</param>
+    /// <param name="array">The rented array. The writer returns it to the pool.</param>
     public TinyhandWriter(BytePool.RentedArray array)
     {
         this.writer = new ByteBufferWriter(array);
     }
 
     /// <summary>
-    /// Releases buffers owned by this writer.
+    /// Returns the buffers of the writer. Spans, memory, and sequences of the writer are then not valid.
     /// </summary>
     public void Dispose()
     {
@@ -88,22 +108,21 @@ public ref struct TinyhandWriter
     private ByteBufferWriter writer;
 
     /// <summary>
-    /// Gets or sets the level for serialization (members with this level or lower will be serialized).
+    /// Gets or sets the level of the data. Members with a higher <see cref="KeyAttribute.Level"/> are not written. The default is <see cref="DefaultLevel"/>.
     /// </summary>
     public int Level { get; set; } = DefaultLevel;
 
     /// <summary>
-    /// Gets the total number of bytes written by the writer.
+    /// Gets the number of bytes that have been written.
     /// </summary>
     public long Written => this.writer.Written;
 
     #endregion
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct,
-    /// with the same settings as this one, but with its own buffer writer.
+    /// Creates a writer with the same <see cref="Level"/> that writes to a buffer writer.
     /// </summary>
-    /// <param name="writer">The writer to use for the new instance.</param>
+    /// <param name="writer">The buffer writer that receives the data.</param>
     /// <returns>The new writer.</returns>
     public TinyhandWriter CreateWithSameSettings(IBufferWriter<byte> writer) => new TinyhandWriter(writer)
     {
@@ -111,10 +130,9 @@ public ref struct TinyhandWriter
     };
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct,
-    /// with the same settings as this one, but with its own buffer writer.
+    /// Creates a writer with the same <see cref="Level"/> that writes to your array first, and to pooled memory if the array is too small.
     /// </summary>
-    /// <param name="initialBuffer">The buffer to use for the new instance.</param>
+    /// <param name="initialBuffer">The array.</param>
     /// <returns>The new writer.</returns>
     public TinyhandWriter CreateWithSameSettings(byte[] initialBuffer) => new TinyhandWriter(initialBuffer)
     {
@@ -122,8 +140,7 @@ public ref struct TinyhandWriter
     };
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct,
-    /// with the same settings as this one, but with its own buffer writer.
+    /// Creates a writer with the same <see cref="Level"/> that uses pooled memory.
     /// </summary>
     /// <returns>The new writer.</returns>
     public TinyhandWriter CreateWithSameSettings() => new TinyhandWriter()
@@ -132,78 +149,84 @@ public ref struct TinyhandWriter
     };
 
     /// <summary>
-    /// Flushes and copies the written bytes into an array.
+    /// Gets a copy of the written data.
     /// </summary>
-    /// <returns>An array containing the encoded data.</returns>
+    /// <returns>A new array with the exact size.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public byte[] FlushAndGetArray() => this.writer.FlushAndGetArray();
 
     /// <summary>
-    /// Flushes and exposes the written bytes as a sequence.
+    /// Gets the written data without copying it.
     /// </summary>
-    /// <returns>The buffered data; consume it before reusing or disposing the writer.</returns>
+    /// <returns>The data. It is valid until the writer is used again or disposed.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public ReadOnlySequence<byte> FlushAndGetReadOnlySequence() => this.writer.FlushAndGetReadOnlySequence();
 
     /// <summary>
-    /// Flushes and exposes the buffered array.
+    /// Gets the written data. It is not copied if it fits in the initial buffer.
     /// </summary>
-    /// <param name="array">The array containing the encoded data.</param>
-    /// <param name="written">The number of valid bytes.</param>
-    /// <param name="isInitialBuffer">Whether the array is the initial buffer.</param>
+    /// <param name="array">The array that contains the data. It can be larger than the data.</param>
+    /// <param name="written">The number of bytes that are valid.</param>
+    /// <param name="isInitialBuffer"><see langword="true"/> if the array is the initial buffer, which is valid until the writer is used again or disposed; <see langword="false"/> if it is a new array.</param>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public void FlushAndGetArray(out byte[] array, out int written, out bool isInitialBuffer)
         => this.writer.FlushAndGetArray(out array, out written, out isInitialBuffer);
 
     /// <summary>
-    /// Flushes and exposes the written memory.
+    /// Gets the written data. It is not copied if it fits in the initial buffer.
     /// </summary>
-    /// <param name="memory">The encoded data, valid until the buffer is reused or returned.</param>
-    /// <param name="isInitialBuffer">Whether the memory uses the initial buffer.</param>
+    /// <param name="memory">The data.</param>
+    /// <param name="isInitialBuffer"><see langword="true"/> if the memory is a part of the initial buffer, which is valid until the writer is used again or disposed; <see langword="false"/> if it is a new array.</param>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public void FlushAndGetMemory(out Memory<byte> memory, out bool isInitialBuffer)
         => this.writer.FlushAndGetMemory(out memory, out isInitialBuffer);
 
     /// <summary>
-    /// Flushes and exposes the written span.
+    /// Gets the written data. It is not copied if it is in one buffer.
     /// </summary>
-    /// <param name="span">The encoded data, valid until the buffer is reused or returned.</param>
-    /// <param name="isInitialBuffer">Whether the span uses the initial buffer.</param>
+    /// <param name="span">The data. It is valid until the writer is used again or disposed.</param>
+    /// <param name="isInitialBuffer"><see langword="true"/> if the data is in the initial buffer.</param>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public void FlushAndGetReadOnlySpan(out ReadOnlySpan<byte> span, out bool isInitialBuffer)
         => this.writer.FlushAndGetReadOnlySpan(out span, out isInitialBuffer);
 
     /// <summary>
-    /// Flushes and obtains the written data as rented memory.
+    /// Gets the written data as pooled memory that you own. Do not write to the writer after this call, but dispose it.
     /// </summary>
-    /// <returns>The memory, which the caller must return.</returns>
+    /// <returns>The data. It stays valid after the writer is disposed. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public BytePool.RentedMemory FlushAndGetRentMemory()
         => this.writer.FlushAndGetRentMemory();
 
     /// <summary>
-    /// Commits buffered bytes to the destination.
+    /// Commits the data to the <see cref="IBufferWriter{T}"/> of the writer. Call it after the last value. The <c>FlushAndGet...</c> methods call it automatically.
     /// </summary>
     public void Flush() => this.writer.Flush();
 
     /// <summary>
-    /// Gets writable space without advancing the writer.
+    /// Gets memory to write to directly. Call <see cref="Advance(int)"/> after writing.
     /// </summary>
-    /// <param name="length">The minimum required byte count.</param>
-    /// <returns>The writable buffer; call Advance after writing.</returns>
+    /// <param name="length">The minimum size, in bytes.</param>
+    /// <returns>The memory. It can be larger than requested.</returns>
     public Span<byte> GetSpan(int length) => this.writer.GetSpan(length);
 
     /// <summary>
-    /// Commits bytes written to the current buffer.
+    /// Adds bytes that were written to the memory of <see cref="GetSpan(int)"/>.
     /// </summary>
-    /// <param name="count">The number of bytes written.</param>
+    /// <param name="count">The number of bytes.</param>
     public void Advance(int count) => this.writer.Advance(count);
 
     /// <summary>
-    /// Ensures sufficient writable space.
+    /// Makes sure that the next bytes can be written to one buffer.
     /// </summary>
-    /// <param name="sizeHint">The minimum required byte count.</param>
+    /// <param name="sizeHint">The number of bytes.</param>
     public void Ensure(int sizeHint) => this.writer.Ensure(sizeHint);
 
     /// <summary>
-    /// Writes an unmanaged value in native byte order without a format header.
+    /// Writes the memory of an unmanaged value without a header, in the byte order of the computer. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.ReadUnsafe{T}"/>.
     /// </summary>
-    /// <typeparam name="T">The unmanaged value type.</typeparam>
-    /// <param name="value">The raw value.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe void WriteUnsafe<T>(T value)
         where T : unmanaged
@@ -214,15 +237,15 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Copies bytes directly into the message pack writer.
+    /// Writes bytes without a header, such as a value that is already encoded, or the content after <see cref="WriteBinHeader(int)"/>.
     /// </summary>
-    /// <param name="span">The span of bytes to copy from.</param>
+    /// <param name="span">The bytes.</param>
     public void WriteRaw(scoped ReadOnlySpan<byte> span) => this.writer.Write(span);
 
     /// <summary>
-    /// Copies bytes directly into the message pack writer.
+    /// Writes bytes without a header, such as a value that is already encoded, or the content after <see cref="WriteBinHeader(int)"/>.
     /// </summary>
-    /// <param name="sequence">The span of bytes to copy from.</param>
+    /// <param name="sequence">The bytes.</param>
     public void WriteRaw(scoped in ReadOnlySequence<byte> sequence)
     {
         foreach (ReadOnlyMemory<byte> segment in sequence)
@@ -232,9 +255,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw byte without a format header.
+    /// Writes one byte without a header. The data is not valid MessagePack.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The byte.</param>
     public void WriteRawInt8(sbyte value)
     {
         Span<byte> span = this.writer.GetSpan(1);
@@ -243,9 +266,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw byte without a format header.
+    /// Writes one byte without a header. The data is not valid MessagePack.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The byte.</param>
     public void WriteRawUInt8(byte value)
     {
         Span<byte> span = this.writer.GetSpan(1);
@@ -254,9 +277,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes a <see cref="short"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out short)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawInt16(short value)
     {
         Span<byte> span = this.writer.GetSpan(2);
@@ -265,9 +288,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes a <see cref="ushort"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out ushort)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawUInt16(ushort value)
     {
         Span<byte> span = this.writer.GetSpan(2);
@@ -276,9 +299,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes an <see cref="int"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out int)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawInt32(int value)
     {
         Span<byte> span = this.writer.GetSpan(4);
@@ -287,9 +310,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes a <see cref="uint"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out uint)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawUInt32(uint value)
     {
         Span<byte> span = this.writer.GetSpan(4);
@@ -298,9 +321,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes a <see cref="long"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out long)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawInt64(long value)
     {
         Span<byte> span = this.writer.GetSpan(8);
@@ -309,9 +332,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes a <see cref="ulong"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out ulong)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawUInt64(ulong value)
     {
         Span<byte> span = this.writer.GetSpan(8);
@@ -320,9 +343,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes an <see cref="Int128"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out Int128)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawInt128(Int128 value)
     {
         Span<byte> span = this.writer.GetSpan(16);
@@ -331,9 +354,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a raw integer in big-endian byte order without a format header.
+    /// Writes a <see cref="UInt128"/> without a header, in big-endian byte order. The data is not valid MessagePack. Read it with <see cref="TinyhandReader.TryReadBigEndian(out UInt128)"/>.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteRawUInt128(UInt128 value)
     {
         Span<byte> span = this.writer.GetSpan(16);
@@ -342,7 +365,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="MessagePackCode.Nil"/> value.
+    /// Writes nil, which represents null.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe void WriteNil()
@@ -358,12 +381,10 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Write the length of the next array to be written in the most compact form of
-    /// <see cref="MessagePackCode.MinFixArray"/>,
-    /// <see cref="MessagePackCode.Array16"/>, or
-    /// <see cref="MessagePackCode.Array32"/>.
+    /// Writes the header of an array. Write exactly this number of elements after it.
     /// </summary>
-    /// <param name="count">The number of elements that will be written in the array.</param>
+    /// <param name="count">The number of elements.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative.</exception>
     public void WriteArrayHeader(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
@@ -371,12 +392,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Write the length of the next array to be written in the most compact form of
-    /// <see cref="MessagePackCode.MinFixArray"/>,
-    /// <see cref="MessagePackCode.Array16"/>, or
-    /// <see cref="MessagePackCode.Array32"/>.
+    /// Writes the header of an array. Write exactly this number of elements after it.
     /// </summary>
-    /// <param name="count">The number of elements that will be written in the array.</param>
+    /// <param name="count">The number of elements.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteArrayHeader(uint count)
     {
@@ -403,12 +421,10 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Write the length of the next map to be written in the most compact form of
-    /// <see cref="MessagePackCode.MinFixMap"/>,
-    /// <see cref="MessagePackCode.Map16"/>, or
-    /// <see cref="MessagePackCode.Map32"/>.
+    /// Writes the header of a map. Write a key and a value for each pair after it.
     /// </summary>
-    /// <param name="count">The number of key=value pairs that will be written in the map.</param>
+    /// <param name="count">The number of pairs.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative.</exception>
     public void WriteMapHeader(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
@@ -416,12 +432,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Write the length of the next map to be written in the most compact form of
-    /// <see cref="MessagePackCode.MinFixMap"/>,
-    /// <see cref="MessagePackCode.Map16"/>, or
-    /// <see cref="MessagePackCode.Map32"/>.
+    /// Writes the header of a map. Write a key and a value for each pair after it.
     /// </summary>
-    /// <param name="count">The number of key=value pairs that will be written in the map.</param>
+    /// <param name="count">The number of pairs.</param>
     public void WriteMapHeader(uint count)
     {
         if (count <= MessagePackRange.MaxFixMapCount)
@@ -447,7 +460,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="byte"/> value using a 1-byte code when possible, otherwise as <see cref="MessagePackCode.UInt8"/>.
+    /// Writes an integer in the smallest format (1 to 2 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(byte value)
@@ -465,7 +478,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="byte"/> value using <see cref="MessagePackCode.UInt8"/>.
+    /// Writes an integer in a format with a fixed size of 2 bytes.
     /// </summary>
     /// <param name="value">The value.</param>
     public void WriteUInt8(byte value)
@@ -477,7 +490,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an 8-bit value using a 1-byte code when possible, otherwise as <see cref="MessagePackCode.Int8"/>.
+    /// Writes an integer in the smallest format (1 to 2 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(sbyte value)
@@ -495,7 +508,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an 8-bit value using <see cref="MessagePackCode.Int8"/>.
+    /// Writes an integer in a format with a fixed size of 2 bytes.
     /// </summary>
     /// <param name="value">The value.</param>
     public void WriteInt8(sbyte value)
@@ -507,7 +520,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="ushort"/> value using a 1-byte code when possible, otherwise as <see cref="MessagePackCode.UInt8"/> or <see cref="MessagePackCode.UInt16"/>.
+    /// Writes an integer in the smallest format (1 to 3 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(ushort value)
@@ -532,7 +545,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="ushort"/> value using <see cref="MessagePackCode.UInt16"/>.
+    /// Writes an integer in a format with a fixed size of 3 bytes.
     /// </summary>
     /// <param name="value">The value.</param>
     public void WriteUInt16(ushort value)
@@ -544,14 +557,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="short"/> using a built-in 1-byte code when within specific MessagePack-supported ranges,
-    /// or the most compact of
-    /// <see cref="MessagePackCode.UInt8"/>,
-    /// <see cref="MessagePackCode.UInt16"/>,
-    /// <see cref="MessagePackCode.Int8"/>, or
-    /// <see cref="MessagePackCode.Int16"/>.
+    /// Writes an integer in the smallest format (1 to 3 bytes).
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void Write(short value)
     {
         if (value >= 0)
@@ -582,9 +590,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="short"/> using <see cref="MessagePackCode.Int16"/>.
+    /// Writes an integer in a format with a fixed size of 3 bytes.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteInt16(short value)
     {
         Span<byte> span = this.writer.GetSpan(3);
@@ -594,13 +602,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an <see cref="uint"/> using a built-in 1-byte code when within specific MessagePack-supported ranges,
-    /// or the most compact of
-    /// <see cref="MessagePackCode.UInt8"/>,
-    /// <see cref="MessagePackCode.UInt16"/>, or
-    /// <see cref="MessagePackCode.UInt32"/>.
+    /// Writes an integer in the smallest format (1 to 5 bytes).
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe void Write(uint value)
     {
@@ -631,9 +635,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an <see cref="uint"/> using <see cref="MessagePackCode.UInt32"/>.
+    /// Writes an integer in a format with a fixed size of 5 bytes.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteUInt32(uint value)
     {
         Span<byte> span = this.writer.GetSpan(5);
@@ -643,16 +647,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an <see cref="int"/> using a built-in 1-byte code when within specific MessagePack-supported ranges,
-    /// or the most compact of
-    /// <see cref="MessagePackCode.UInt8"/>,
-    /// <see cref="MessagePackCode.UInt16"/>,
-    /// <see cref="MessagePackCode.UInt32"/>,
-    /// <see cref="MessagePackCode.Int8"/>,
-    /// <see cref="MessagePackCode.Int16"/>,
-    /// <see cref="MessagePackCode.Int32"/>.
+    /// Writes an integer in the smallest format (1 to 5 bytes).
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(int value)
     {
@@ -691,9 +688,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an <see cref="int"/> using <see cref="MessagePackCode.Int32"/>.
+    /// Writes an integer in a format with a fixed size of 5 bytes.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteInt32(int value)
     {
         Span<byte> span = this.writer.GetSpan(5);
@@ -703,9 +700,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an unsigned integer using the smallest fitting MessagePack encoding.
+    /// Writes an integer in the smallest format (1 to 9 bytes).
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void Write(ulong value)
     {
         if (value <= MessagePackRange.MaxFixPositiveInt)
@@ -742,9 +739,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="ulong"/> using <see cref="MessagePackCode.UInt64"/>.
+    /// Writes an integer in a format with a fixed size of 9 bytes.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteUInt64(ulong value)
     {
         Span<byte> span = this.writer.GetSpan(9);
@@ -754,18 +751,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an <see cref="long"/> using a built-in 1-byte code when within specific MessagePack-supported ranges,
-    /// or the most compact of
-    /// <see cref="MessagePackCode.UInt8"/>,
-    /// <see cref="MessagePackCode.UInt16"/>,
-    /// <see cref="MessagePackCode.UInt32"/>,
-    /// <see cref="MessagePackCode.UInt64"/>,
-    /// <see cref="MessagePackCode.Int8"/>,
-    /// <see cref="MessagePackCode.Int16"/>,
-    /// <see cref="MessagePackCode.Int32"/>,
-    /// <see cref="MessagePackCode.Int64"/>.
+    /// Writes an integer in the smallest format (1 to 9 bytes).
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void Write(long value)
     {
         if (value >= 0)
@@ -810,9 +798,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="long"/> using <see cref="MessagePackCode.Int64"/>.
+    /// Writes an integer in a format with a fixed size of 9 bytes.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteInt64(long value)
     {
         Span<byte> span = this.writer.GetSpan(9);
@@ -822,9 +810,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an integer as a signed 64-bit value when it fits, or as a 128-bit extension.
+    /// Writes an integer in the smallest format. A value that does not fit in 64 bits is written as an extension value, which is specific to Tinyhand.
     /// </summary>
-    /// <param name="value">The integer to write.</param>
+    /// <param name="value">The value.</param>
     public void Write(Int128 value)
     {
         var ripper = Unsafe.As<Int128, Int128Ripper>(ref value);
@@ -842,9 +830,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an integer using the smallest supported encoding.
+    /// Writes an integer in the smallest format. A value that does not fit in 64 bits is written as an extension value, which is specific to Tinyhand.
     /// </summary>
-    /// <param name="value">The integer to write.</param>
+    /// <param name="value">The value.</param>
     public void Write(UInt128 value)
     {
         var ripper = Unsafe.As<UInt128, Int128Ripper>(ref value);
@@ -859,9 +847,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an integer using a fixed 128-bit extension.
+    /// Writes an integer as an extension value with a fixed size of 18 bytes, which is specific to Tinyhand.
     /// </summary>
-    /// <param name="value">The integer to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteInt128(Int128 value)
     {
         Span<byte> span = this.writer.GetSpan(18);
@@ -872,9 +860,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an integer using a fixed 128-bit extension.
+    /// Writes an integer as an extension value with a fixed size of 18 bytes, which is specific to Tinyhand.
     /// </summary>
-    /// <param name="value">The integer to write.</param>
+    /// <param name="value">The value.</param>
     public void WriteUInt128(UInt128 value)
     {
         Span<byte> span = this.writer.GetSpan(18);
@@ -885,7 +873,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="bool"/> value using either <see cref="MessagePackCode.True"/> or <see cref="MessagePackCode.False"/>.
+    /// Writes a boolean.
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(bool value)
@@ -896,13 +884,13 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="char"/> value using a 1-byte code when possible, otherwise as <see cref="MessagePackCode.UInt8"/> or <see cref="MessagePackCode.UInt16"/>.
+    /// Writes a character as an integer.
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(char value) => this.Write((ushort)value);
 
     /// <summary>
-    /// Writes a <see cref="MessagePackCode.Float32"/> value.
+    /// Writes a 32-bit floating-point number.
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(float value)
@@ -914,7 +902,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="MessagePackCode.Float64"/> value.
+    /// Writes a 64-bit floating-point number.
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(double value)
@@ -926,9 +914,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="DateTime"/> using the message code <see cref="MessagePackExtensionCodes.DateTime"/>.
+    /// Writes a date and time as an extension value, which is specific to Tinyhand. <see cref="DateTime.Kind"/> is preserved.
     /// </summary>
-    /// <param name="dateTime">The value to write.</param>
+    /// <param name="dateTime">The value.</param>
     public void Write(DateTime dateTime)
     {
         Span<byte> span = this.writer.GetSpan(10);
@@ -996,13 +984,9 @@ public ref struct TinyhandWriter
     }*/
 
     /// <summary>
-    /// Writes a <see cref="byte"/>[], prefixed with a length encoded as the smallest fitting from:
-    /// <see cref="MessagePackCode.Bin8"/>,
-    /// <see cref="MessagePackCode.Bin16"/>,
-    /// <see cref="MessagePackCode.Bin32"/>,
-    /// or <see cref="MessagePackCode.Nil"/> if <paramref name="src"/> is <c>null</c>.
+    /// Writes binary data with its header.
     /// </summary>
-    /// <param name="src">The array of bytes to write. May be <c>null</c>.</param>
+    /// <param name="src">The bytes, or null to write nil.</param>
     public void Write(byte[]? src)
     {
         if (src == null)
@@ -1016,12 +1000,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a span of bytes, prefixed with a length encoded as the smallest fitting from:
-    /// <see cref="MessagePackCode.Bin8"/>,
-    /// <see cref="MessagePackCode.Bin16"/>, or
-    /// <see cref="MessagePackCode.Bin32"/>.
+    /// Writes binary data with its header. To write UTF-8 text, use <see cref="WriteString(ReadOnlySpan{byte})"/>.
     /// </summary>
-    /// <param name="src">The span of bytes to write.</param>
+    /// <param name="src">The bytes.</param>
     public void Write(scoped ReadOnlySpan<byte> src)
     {
         int length = src.Length;
@@ -1032,12 +1013,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a sequence of bytes, prefixed with a length encoded as the smallest fitting from:
-    /// <see cref="MessagePackCode.Bin8"/>,
-    /// <see cref="MessagePackCode.Bin16"/>, or
-    /// <see cref="MessagePackCode.Bin32"/>.
+    /// Writes binary data with its header.
     /// </summary>
-    /// <param name="src">The span of bytes to write.</param>
+    /// <param name="src">The bytes.</param>
     public void Write(in ReadOnlySequence<byte> src)
     {
         int length = checked((int)src.Length);
@@ -1048,19 +1026,10 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes the header that precedes a raw binary sequence with a length encoded as the smallest fitting from:
-    /// <see cref="MessagePackCode.Bin8"/>,
-    /// <see cref="MessagePackCode.Bin16"/>, or
-    /// <see cref="MessagePackCode.Bin32"/>.
+    /// Writes the header of binary data. Write exactly this number of bytes after it with <see cref="WriteRaw(ReadOnlySpan{byte})"/>.
     /// </summary>
-    /// <param name="length">The length of bytes that will be written next.</param>
-    /// <remarks>
-    /// <para>
-    /// The caller should use <see cref="WriteRaw(in ReadOnlySequence{byte})"/> or <see cref="WriteRaw(ReadOnlySpan{byte})"/>
-    /// after calling this method to actually write the content.
-    /// Alternatively a single call to <see cref="Write(ReadOnlySpan{byte})"/> or <see cref="Write(in ReadOnlySequence{byte})"/> will take care of the header and content in one call.
-    /// </para>
-    /// </remarks>
+    /// <param name="length">The number of bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative.</exception>
     public void WriteBinHeader(int length)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
@@ -1099,13 +1068,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes out an array of bytes that (may) represent a UTF-8 encoded string, prefixed with the length using one of these message codes:
-    /// <see cref="MessagePackCode.MinFixStr"/>,
-    /// <see cref="MessagePackCode.Str8"/>,
-    /// <see cref="MessagePackCode.Str16"/>, or
-    /// <see cref="MessagePackCode.Str32"/>.
+    /// Writes a string from UTF-8 text.
     /// </summary>
-    /// <param name="utf8Bytes">The bytes to write.</param>
+    /// <param name="utf8Bytes">The UTF-8 text. It is not validated.</param>
     public void WriteString(in ReadOnlySequence<byte> utf8Bytes)
     {
         var length = checked((int)utf8Bytes.Length);
@@ -1116,13 +1081,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes out an array of bytes that (may) represent a UTF-8 encoded string, prefixed with the length using one of these message codes:
-    /// <see cref="MessagePackCode.MinFixStr"/>,
-    /// <see cref="MessagePackCode.Str8"/>,
-    /// <see cref="MessagePackCode.Str16"/>, or
-    /// <see cref="MessagePackCode.Str32"/>.
+    /// Writes a string from UTF-8 text.
     /// </summary>
-    /// <param name="utf8Bytes">The bytes to write.</param>
+    /// <param name="utf8Bytes">The UTF-8 text. It is not validated.</param>
     public void WriteString(ReadOnlySpan<byte> utf8Bytes)
     {
         var length = utf8Bytes.Length;
@@ -1133,18 +1094,10 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes out the header that may precede a UTF-8 encoded string, prefixed with the length using one of these message codes:
-    /// <see cref="MessagePackCode.MinFixStr"/>,
-    /// <see cref="MessagePackCode.Str8"/>,
-    /// <see cref="MessagePackCode.Str16"/>, or
-    /// <see cref="MessagePackCode.Str32"/>.
+    /// Writes the header of a string. Write exactly this number of UTF-8 bytes after it with <see cref="WriteRaw(ReadOnlySpan{byte})"/>.
     /// </summary>
-    /// <param name="byteCount">The number of bytes in the string that will follow this header.</param>
-    /// <remarks>
-    /// The caller should use <see cref="WriteRaw(in ReadOnlySequence{byte})"/> or <see cref="WriteRaw(ReadOnlySpan{byte})"/>
-    /// after calling this method to actually write the content.
-    /// Alternatively a single call to <see cref="WriteString(ReadOnlySpan{byte})"/> or <see cref="WriteString(in ReadOnlySequence{byte})"/> will take care of the header and content in one call.
-    /// </remarks>
+    /// <param name="byteCount">The number of bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative.</exception>
     public void WriteStringHeader(int byteCount)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(byteCount);
@@ -1180,14 +1133,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes out a <see cref="string"/>, prefixed with the length using one of these message codes:
-    /// <see cref="MessagePackCode.MinFixStr"/>,
-    /// <see cref="MessagePackCode.Str8"/>,
-    /// <see cref="MessagePackCode.Str16"/>,
-    /// <see cref="MessagePackCode.Str32"/>,
-    /// or <see cref="MessagePackCode.Nil"/> if the <paramref name="value"/> is <c>null</c>.
+    /// Writes a string.
     /// </summary>
-    /// <param name="value">The value to write. May be null.</param>
+    /// <param name="value">The string, or null to write nil.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe void Write(string? value)
     {
@@ -1209,13 +1157,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes out a <see cref="string"/>, prefixed with the length using one of these message codes:
-    /// <see cref="MessagePackCode.MinFixStr"/>,
-    /// <see cref="MessagePackCode.Str8"/>,
-    /// <see cref="MessagePackCode.Str16"/>,
-    /// <see cref="MessagePackCode.Str32"/>.
+    /// Writes a string.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The characters.</param>
     public unsafe void Write(scoped ReadOnlySpan<char> value)
     {
         ref byte buffer = ref this.WriteString_PrepareSpan(value.Length, out int bufferSize, out int useOffset);
@@ -1227,17 +1171,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes the extension format header, using the smallest one of these codes:
-    /// <see cref="MessagePackCode.FixExt1"/>,
-    /// <see cref="MessagePackCode.FixExt2"/>,
-    /// <see cref="MessagePackCode.FixExt4"/>,
-    /// <see cref="MessagePackCode.FixExt8"/>,
-    /// <see cref="MessagePackCode.FixExt16"/>,
-    /// <see cref="MessagePackCode.Ext8"/>,
-    /// <see cref="MessagePackCode.Ext16"/>, or
-    /// <see cref="MessagePackCode.Ext32"/>.
+    /// Writes the header of an extension value. Write exactly the announced number of bytes after it with <see cref="WriteRaw(ReadOnlySpan{byte})"/>.
     /// </summary>
-    /// <param name="extensionHeader">The extension header.</param>
+    /// <param name="extensionHeader">The type code and the length of the content.</param>
     public void WriteExtensionFormatHeader(ExtensionHeader extensionHeader)
     {
         uint dataLength = extensionHeader.Length;
@@ -1308,17 +1244,9 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes an extension format, using the smallest one of these codes:
-    /// <see cref="MessagePackCode.FixExt1"/>,
-    /// <see cref="MessagePackCode.FixExt2"/>,
-    /// <see cref="MessagePackCode.FixExt4"/>,
-    /// <see cref="MessagePackCode.FixExt8"/>,
-    /// <see cref="MessagePackCode.FixExt16"/>,
-    /// <see cref="MessagePackCode.Ext8"/>,
-    /// <see cref="MessagePackCode.Ext16"/>, or
-    /// <see cref="MessagePackCode.Ext32"/>.
+    /// Writes an extension value.
     /// </summary>
-    /// <param name="extensionData">The extension data.</param>
+    /// <param name="extensionData">The type code and the content.</param>
     public void WriteExtensionFormat(ExtensionResult extensionData)
     {
         this.WriteExtensionFormatHeader(extensionData.Header);
@@ -1326,9 +1254,12 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes UTF-8 bytes as an identifier extension.
+    /// Writes an identifier, which is converted to text without quotation marks. It is an extension value, which is specific to Tinyhand.
     /// </summary>
-    /// <param name="utf8">The UTF-8 identifier bytes.</param>
+    /// <param name="utf8">The identifier as UTF-8 text.</param>
+    /// <remarks>
+    /// It can be read as a string. Types with string keys do not accept it as a key, so write a string for the key of a member.
+    /// </remarks>
     public void WriteIdentifier(ReadOnlySpan<byte> utf8)
     {// code[1], length[4], extcode[1], utf8
         var spanLength = checked(6 + utf8.Length);
@@ -1343,9 +1274,12 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Writes a UTF-16 identifier as a UTF-8 extension.
+    /// Writes an identifier, which is converted to text without quotation marks. It is an extension value, which is specific to Tinyhand.
     /// </summary>
-    /// <param name="utf16">The identifier; invalid UTF-16 sequences are replaced.</param>
+    /// <param name="utf16">The identifier.</param>
+    /// <remarks>
+    /// It can be read as a string. Types with string keys do not accept it as a key, so write a string for the key of a member.
+    /// </remarks>
     public void WriteIdentifier(string utf16)
     {// code[1], length[4], extcode[1], utf8
         var source = utf16.AsSpan();
@@ -1365,10 +1299,10 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Formats a value into a temporary character buffer and writes it as a string.
+    /// Converts a value to a string and writes it. Read it with <see cref="TinyhandReader.ReadStringConvertible{T}(ref T)"/>.
     /// </summary>
-    /// <typeparam name="T">The string-convertible type.</typeparam>
-    /// <param name="obj">The value, or null to write nil.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="obj">The value. Nil is written if it is null, and an empty string is written if <c>TryFormat</c> fails.</param>
     [SkipLocalsInit]
     public void WriteStringConvertible<T>(T? obj)
         where T : IStringConvertible<T>

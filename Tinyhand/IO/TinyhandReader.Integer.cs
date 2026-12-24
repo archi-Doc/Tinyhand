@@ -12,10 +12,10 @@ namespace Tinyhand.IO;
 public ref partial struct TinyhandReader
 {
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="byte"/>.
+    /// Reads an integer of any size as a <see cref="byte"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte ReadUInt8()
     {
@@ -29,10 +29,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="sbyte"/>.
+    /// Reads an integer of any size as an <see cref="sbyte"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public sbyte ReadInt8()
     {
@@ -48,10 +48,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="ushort"/>.
+    /// Reads an integer of any size as a <see cref="ushort"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ushort ReadUInt16()
     {
@@ -65,10 +65,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="short"/>.
+    /// Reads an integer of any size as a <see cref="short"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public short ReadInt16()
     {
@@ -84,10 +84,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="uint"/>.
+    /// Reads an integer of any size as a <see cref="uint"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint ReadUInt32()
     {
@@ -101,10 +101,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="int"/>.
+    /// Reads an integer of any size as an <see cref="int"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadInt32()
     {
@@ -120,10 +120,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="ulong"/>.
+    /// Reads an integer of any size as a <see cref="ulong"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ulong ReadUInt64()
     {
@@ -137,10 +137,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a MessagePack integer as a <see cref="long"/>.
+    /// Reads an integer of any size as a <see cref="long"/>.
     /// </summary>
-    /// <returns>The decoded value.</returns>
-    /// <exception cref="OverflowException">The value is outside the target type's range.</exception>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long ReadInt64()
     {
@@ -156,10 +156,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read an unsigned integer without advancing on failure.
+    /// Reads the next value if it is an integer that is not negative.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether a complete, nonnegative integer was read.</returns>
+    /// <param name="value">The value, or zero if the method returns false.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if the next value is not such an integer, or the data ends too early. The reader does not move in this case.</returns>
     public bool TryReadUInt64(out ulong value)
     {
         var reader = this;

@@ -26,8 +26,12 @@ using Tinyhand.Tree;
 namespace Tinyhand;
 
 /// <summary>
-/// Converts between Tinyhand binary data, UTF-8 text, and syntax trees.
+/// Converts between binary data, UTF-8 text, and syntax trees without a model type.
 /// </summary>
+/// <remarks>
+/// To convert between text and binary data of a known type, <see cref="TinyhandSerializer"/> is easier to use.<br/>
+/// Exceptions are not wrapped: invalid binary data causes a <see cref="TinyhandException"/>, an <see cref="System.IO.EndOfStreamException"/>, or an <see cref="MessagePack.LZ4.LZ4Exception"/>.
+/// </remarks>
 public static partial class TinyhandTreeConverter
 {
     private const int InitialBufferSize = 32 * 1024;
@@ -75,16 +79,14 @@ public static partial class TinyhandTreeConverter
     #region BinaryToUtf8
 
     /// <summary>
-    /// Converts Tinyhand binary data to UTF-8 text.
+    /// Converts binary data to UTF-8 text. LZ4-compressed data is decompressed automatically.
     /// </summary>
-    /// <param name="span">A byte span to convert.</param>
-    /// <param name="writer">TinyhandRawWriter.</param>
-    /// <param name="options">The options, or <see langword="null"/> to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the top level bracket.</param>
+    /// <param name="span">The binary data.</param>
+    /// <param name="writer">The writer that receives the text.</param>
+    /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>. The layout and the security limits are used.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the whole text.</param>
     /// <remarks>
-    /// Applies the input-size and LZ4 output-size limits in the security policy. The iterative text renderer
-    /// does not apply object-graph depth, collection, or payload limits to the rendered content.
-    /// Use <see cref="FromBinaryToElement"/> when those additional deserialization limits are required.
+    /// Only the limits for the size of the input and of the decompressed data are applied. To apply also the limits for nested values, collections, and strings, use <see cref="FromBinaryToElement"/>.
     /// </remarks>
     public static void FromBinaryToUtf8(ReadOnlySpan<byte> span, ref TinyhandRawWriter writer, TinyhandSerializerOptions? options, bool omitTopLevelBracket = false)
     {
@@ -119,14 +121,14 @@ public static partial class TinyhandTreeConverter
     }
 
     /// <summary>
-    /// Reads one binary value and writes its Tinyhand text representation.
+    /// Reads one value from a reader, and writes it as UTF-8 text.
     /// </summary>
-    /// <param name="reader">TinyhandReader which has a sequence of byte.</param>
-    /// <param name="writer">TinyhandRawWriter.</param>
-    /// <param name="groupWriter">TinyhandGroupWriter.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the top level bracket.</param>
-    /// <param name="convertToIdentifier">Convert a string to an identifier if possible.</param>
-    /// <returns>Returns <see langword="true"/> if the content is primitive type; otherwise, <see langword="false"/>.</returns>
+    /// <param name="reader">The reader at the start of the value.</param>
+    /// <param name="writer">The writer that receives the text.</param>
+    /// <param name="groupWriter">The writer for braces and indentation. Use the same instance for all values of the text.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the whole text.</param>
+    /// <param name="convertToIdentifier"><see langword="true"/> to write a string without quotation marks if possible, as for the keys of a map.</param>
+    /// <returns><see langword="true"/> if the value is a single value; <see langword="false"/> if it is an array or a map.</returns>
     public static bool FromReaderToUtf8(scoped ref TinyhandReader reader, ref TinyhandRawWriter writer, scoped ref TinyhandGroupWriter groupWriter, bool omitTopLevelBracket = false, bool convertToIdentifier = false)
     {
         var fork = reader.Fork();
@@ -1143,11 +1145,6 @@ AfterElement:
 
         public int Length { get; set; }
 
-        /// <summary>
-        /// Gets or sets a value indicating whether a group has assignments but is not a list of "key = value", so its binary is not valid.
-        /// </summary>
-        public bool IsIrregular { get; set; }
-
         public ReadOnlySpan<byte> Span => this.array.AsSpan(0, this.Length);
 
         public void Release()
@@ -1188,6 +1185,26 @@ AfterElement:
     }
 
     /// <summary>
+    /// A group of the text that has not been closed yet.
+    /// </summary>
+    private struct OpenGroup
+    {
+        public int HeaderPosition; // The position of its header in the binary.
+        public int ItemCount; // The number of keys and values.
+        public int AssignmentCount; // The number of equals signs.
+
+        /// <summary>
+        /// Gets a value indicating whether an equals sign can follow: there is exactly one item that does not belong to another assignment.
+        /// </summary>
+        public readonly bool HasKey => this.ItemCount == (this.AssignmentCount * 2) + 1;
+
+        /// <summary>
+        /// Gets a value indicating whether the group has no equals signs, or every item is "key = value".
+        /// </summary>
+        public readonly bool IsRegular => this.AssignmentCount == 0 || this.ItemCount == this.AssignmentCount * 2;
+    }
+
+    /// <summary>
     /// The binary position of an atom and its position in the text (used to report errors).
     /// </summary>
     internal struct AtomPosition
@@ -1205,40 +1222,28 @@ AfterElement:
     }
 
     /// <summary>
-    /// Get the Line/BytePosition from binary position.
+    /// Finds the position in UTF-8 text that belongs to a position in the binary data that was created from the text. Use it to report the location of an error.
     /// </summary>
-    /// <param name="utf8">UTF-8 text.</param>
-    /// <param name="position">The byte position.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> if the binary was created with the top level bracket omitted.</param>
-    /// <returns>Returns a <see cref="TinyhandUtf8LinePosition"/> representing the line and byte position in the UTF-8 text of the atom that starts at or before <paramref name="position"/>.</returns>
+    /// <param name="utf8">The UTF-8 text.</param>
+    /// <param name="position">The position in the binary data, in bytes.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
+    /// <returns>The position of the value that contains the byte, or the default value if there is none.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static TinyhandUtf8LinePosition GetTextPositionFromBinaryPosition(ReadOnlySpan<byte> utf8, long position, bool omitTopLevelBracket = false)
     {
         var positions = new List<AtomPosition>();
-        bool isIrregular;
         var buffer = BinaryBuffer.Acquire();
         try
         {
             FromUtf8ToBinaryWithReader(utf8, omitTopLevelBracket, ref buffer, positions);
-            isIrregular = buffer.IsIrregular;
         }
         finally
         {
             buffer.Release();
         }
 
-        var result = default(TinyhandUtf8LinePosition);
-        if (isIrregular)
-        {// The binary has been created from the syntax tree.
-            if (GetElementFromRoot(TinyhandParser.ParseRoot(utf8), position + 1, omitTopLevelBracket) is { } element)
-            {
-                result.LineNumber = element.LineNumber;
-                result.BytePositionInLine = element.BytePositionInLine;
-            }
-
-            return result;
-        }
-
         // The positions are sorted, so the last atom that starts at or before the position is wanted.
+        var result = default(TinyhandUtf8LinePosition);
         var span = CollectionsMarshal.AsSpan(positions);
         for (var i = 0; i < span.Length; i++)
         {
@@ -1255,11 +1260,12 @@ AfterElement:
     }
 
     /// <summary>
-    /// Converts UTF-8 text to a sequence of byte.
+    /// Converts UTF-8 text to binary data.
     /// </summary>
-    /// <param name="utf8">UTF-8 text.</param>
-    /// <param name="writer">TinyhandRawWriter.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> if the input omits its outer group delimiters.</param>
+    /// <param name="utf8">The UTF-8 text.</param>
+    /// <param name="writer">The writer that receives the binary data.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, ref TinyhandWriter writer, bool omitTopLevelBracket = false)
     {
         var buffer = BinaryBuffer.Acquire();
@@ -1282,9 +1288,10 @@ AfterElement:
     /// <param name="buffer">The buffer that receives the binary.</param>
     internal static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
     {
+        bool isRegular;
         try
         {
-            FromUtf8ToBinaryFast(utf8, omitTopLevelBracket, ref buffer);
+            isRegular = FromUtf8ToBinaryFast(utf8, omitTopLevelBracket, ref buffer);
         }
         catch (Exception ex) when (ex is TinyhandException or FormatException)
         {// The specialized lexer does not track positions,
@@ -1294,33 +1301,23 @@ AfterElement:
             throw;
         }
 
-        if (buffer.IsIrregular)
+        if (!isRegular)
         {
-            FromUtf8ToBinaryWithTree(utf8, omitTopLevelBracket, ref buffer);
+            ThrowIrregularGroup(utf8);
         }
     }
 
     /// <summary>
-    /// Converts text in which a key or a value is missing, such as { "file", path = "a", format = }.<br/>
-    /// The syntax tree tells the elements apart, and the missing keys and values become nil.<br/>
-    /// Items that can still be paired are not irregular: a forgotten equals sign or value, as in { path "a", format = 1 }, does not change the keys of the other items.
+    /// Reports the brace that is not closed, or the first item that is not "key = value" in a group with equals signs.<br/>
+    /// The text would lose values if such items were paired or skipped, as in { Host = my server, Port : 80 }.<br/>
+    /// The converters count the items only. The syntax tree tells the elements apart, and it knows their positions.
     /// </summary>
-    internal static void FromUtf8ToBinaryWithTree(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowIrregularGroup(ReadOnlySpan<byte> utf8)
     {
-        var root = TinyhandParser.ParseRoot(utf8);
-        var writer = TinyhandWriter.CreateFromBytePool();
-        try
-        {
-            FromRootToBinary(root, omitTopLevelBracket, ref writer, null);
-            writer.FlushAndGetReadOnlySpan(out var span, out _);
-            var array = EnsureCapacity(ref buffer, buffer.Array, 0, span.Length);
-            span.CopyTo(array);
-            buffer.Length = span.Length;
-        }
-        finally
-        {
-            writer.Dispose();
-        }
+        FromElementToBinary(TinyhandParser.ParseRoot(utf8), out _, TinyhandSerializerOptions.Standard);
+        throw new TinyhandException("Invalid Tinyhand syntax."); // Not reached: the tree has the same groups and items.
     }
 
     /// <summary>
@@ -1337,10 +1334,9 @@ AfterElement:
         var array = buffer.Array;
         var position = 0;
 
-        // Stack entry: (header position << 32) | (item count << 1) | (assignment found ? 1 : 0).
         // The first entry is the top level group, whose brackets are omitted or do not exist. The group stack of the text limits the depth.
-        Span<long> stack = stackalloc long[TinyhandGroupStack.MaxDepth + 1];
-        stack[0] = 0;
+        Span<OpenGroup> stack = stackalloc OpenGroup[TinyhandGroupStack.MaxDepth + 1];
+        stack[0] = default;
         var depth = 0;
 
         if (omitTopLevelBracket)
@@ -1356,13 +1352,18 @@ AfterElement:
                 case TinyhandAtomType.StartGroup: // {
                     positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
                     array = EnsureCapacity(ref buffer, array, position, 1);
-                    stack[++depth] = (long)position << 32;
+                    stack[++depth] = new OpenGroup { HeaderPosition = position };
                     position++;
                     break;
 
                 case TinyhandAtomType.EndGroup: // }
-                    array = FinalizeGroup(stack[depth--], ref buffer, array, ref position, positions);
-                    stack[depth] += 2;
+                    if (!stack[depth].IsRegular)
+                    {
+                        ThrowIrregularGroup(utf8);
+                    }
+
+                    array = FinalizeGroup(in stack[depth--], ref buffer, array, ref position, positions);
+                    stack[depth].ItemCount++;
                     break;
 
                 case TinyhandAtomType.Identifier: // objectA
@@ -1374,7 +1375,7 @@ AfterElement:
                         position = WriteStringHeader(array, position, value.Length);
                         value.CopyTo(array.AsSpan(position));
                         position += value.Length;
-                        stack[depth] += 2;
+                        stack[depth].ItemCount++;
                         break;
                     }
 
@@ -1387,12 +1388,17 @@ AfterElement:
                         array[position++] = TinyhandConstants.IdentifierPrefix;
                         value.CopyTo(array.AsSpan(position));
                         position += value.Length;
-                        stack[depth] += 2;
+                        stack[depth].ItemCount++;
                         break;
                     }
 
                 case TinyhandAtomType.Assignment: // =
-                    stack[depth] = AddAssignment(stack[depth]);
+                    if (!stack[depth].HasKey)
+                    {
+                        ThrowIrregularGroup(utf8);
+                    }
+
+                    stack[depth].AssignmentCount++;
                     break;
 
                 case TinyhandAtomType.Binary: // b"Base64"
@@ -1409,7 +1415,7 @@ AfterElement:
                         }
 
                         position += decodedLength;
-                        stack[depth] += 2;
+                        stack[depth].ItemCount++;
                         break;
                     }
 
@@ -1417,14 +1423,14 @@ AfterElement:
                     positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
                     array = EnsureCapacity(ref buffer, array, position, 9);
                     position = WriteInt64(array, position, reader.ValueLong);
-                    stack[depth] += 2;
+                    stack[depth].ItemCount++;
                     break;
 
                 case TinyhandAtomType.ULong: // 123(ulong)
                     positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
                     array = EnsureCapacity(ref buffer, array, position, 9);
                     position = WriteUInt64(array, position, reader.ValueULong);
-                    stack[depth] += 2;
+                    stack[depth].ItemCount++;
                     break;
 
                 case TinyhandAtomType.Double: // 1.23(double)
@@ -1433,28 +1439,28 @@ AfterElement:
                     array[position] = MessagePackCode.Float64;
                     BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), reader.ValueDouble);
                     position += 9;
-                    stack[depth] += 2;
+                    stack[depth].ItemCount++;
                     break;
 
                 case TinyhandAtomType.Null: // null
                     positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
                     array = EnsureCapacity(ref buffer, array, position, 1);
                     array[position++] = MessagePackCode.Nil;
-                    stack[depth] += 2;
+                    stack[depth].ItemCount++;
                     break;
 
                 case TinyhandAtomType.True: // true
                     positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
                     array = EnsureCapacity(ref buffer, array, position, 1);
                     array[position++] = MessagePackCode.True;
-                    stack[depth] += 2;
+                    stack[depth].ItemCount++;
                     break;
 
                 case TinyhandAtomType.False: // false
                     positions?.Add(new(position, reader.AtomLineNumber, reader.AtomBytePositionInLine));
                     array = EnsureCapacity(ref buffer, array, position, 1);
                     array[position++] = MessagePackCode.False;
-                    stack[depth] += 2;
+                    stack[depth].ItemCount++;
                     break;
 
                 default: // Separator, LineFeed, Modifier, Comment
@@ -1462,44 +1468,27 @@ AfterElement:
             }
         }
 
-        // Unclosed groups are closed at the end of the data.
-        while (depth > 0)
-        {
-            array = FinalizeGroup(stack[depth--], ref buffer, array, ref position, positions);
-            stack[depth] += 2;
+        if (depth > 0 || !stack[0].IsRegular)
+        {// The groups that are opened by the indentation have been closed, so a brace is open.
+            ThrowIrregularGroup(utf8);
         }
 
         if (omitTopLevelBracket)
         {
-            array = FinalizeGroup(stack[0], ref buffer, array, ref position, positions);
+            array = FinalizeGroup(in stack[0], ref buffer, array, ref position, positions);
         }
 
         buffer.Length = position;
     }
 
     /// <summary>
-    /// Adds an equals sign to the stack entry of a group. The last item is only its key if the number of items is odd; otherwise the sign bit marks the group as irregular.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static long AddAssignment(long entry) => entry | 1 | ((~entry & 2) << 62);
-
-    /// <summary>
     /// Writes the header of a completed group. The header was reserved as one byte; a larger header shifts the content of the group.
     /// </summary>
-    private static byte[] FinalizeGroup(long entry, ref BinaryBuffer buffer, byte[] array, ref int position, List<AtomPosition>? positions)
+    private static byte[] FinalizeGroup(ref readonly OpenGroup group, ref BinaryBuffer buffer, byte[] array, ref int position, List<AtomPosition>? positions)
     {
-        if (entry < 0 || (entry & 3) == 3)
-        {// An equals sign without a key of its own, or a map with an odd number of items.
-            buffer.IsIrregular = true;
-            entry &= long.MaxValue;
-        }
-
-        var headerPosition = (int)(entry >> 32);
-        var count = (int)((entry >> 1) & 0x7FFF_FFFF);
-        var isMap = (entry & 1) != 0;
-
-        var n = isMap ? count >> 1 : count;
-
+        var headerPosition = group.HeaderPosition;
+        var isMap = group.AssignmentCount != 0;
+        var n = isMap ? group.AssignmentCount : group.ItemCount;
         if (n <= MessagePackRange.MaxFixMapCount)
         {// MaxFixMapCount == MaxFixArrayCount
             array[headerPosition] = (byte)((isMap ? MessagePackCode.MinFixMap : MessagePackCode.MinFixArray) | n);
@@ -1673,11 +1662,12 @@ AfterElement:
     #region Element
 
     /// <summary>
-    /// Converts a Tinyhand syntax tree to binary data.
+    /// Converts a syntax tree to binary data.
     /// </summary>
-    /// <param name="element">Element to convert.</param>
-    /// <param name="byteArray">A byte array converted from an element.</param>
-    /// <param name="options">The serialization options.</param>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="byteArray">The binary data in a new array.</param>
+    /// <param name="options">The options. They have no effect at present, and the data is never compressed.</param>
+    /// <exception cref="TinyhandException">An assignment has no key or no value, or a group with assignments has other elements. The message contains the line and the byte position.</exception>
     public static void FromElementToBinary(Element element, out byte[] byteArray, TinyhandSerializerOptions options)
     {
         if (initialBuffer == null)
@@ -1698,12 +1688,13 @@ AfterElement:
     }
 
     /// <summary>
-    /// Finds the syntax node corresponding to a serialized byte position.
+    /// Finds the element that belongs to a position in the binary data that was created from a syntax tree.
     /// </summary>
-    /// <param name="element">Element to search.</param>
-    /// <param name="position">The byte position.</param>
-    /// <param name="options">The serialization options.</param>
-    /// <returns>The matching node, or null if no node matches.</returns>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="position">The number of bytes that were read, including at least the first byte of the value. See <see cref="TinyhandReader.Consumed"/>.</param>
+    /// <param name="options">The options. They have no effect at present.</param>
+    /// <returns>The element, or null if there is none.</returns>
+    /// <exception cref="TinyhandException">The syntax tree cannot be converted to binary data.</exception>
     public static Element? GetElementFromPosition(Element element, long position, TinyhandSerializerOptions options)
     {
         if (initialBuffer == null)
@@ -1769,80 +1760,41 @@ AfterElement:
         }
     }
 
-    /// <summary>
-    /// Finds the element of the text that corresponds to a position in the binary created by <see cref="FromUtf8ToBinaryWithTree"/>.
-    /// </summary>
-    private static Element? GetElementFromRoot(Group root, long position, bool omitTopLevelBracket)
-    {
-        var writer = TinyhandWriter.CreateFromBytePool();
-        try
-        {
-            var state = new ToBinaryCoreState(position);
-            FromRootToBinary(root, omitTopLevelBracket, ref writer, state);
-            return state.GetResult(writer.Written);
-        }
-        finally
-        {
-            writer.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// Writes the elements of a text. Without an omitted top level bracket, they are written one after another.
-    /// </summary>
-    private static void FromRootToBinary(Group root, bool omitTopLevelBracket, ref TinyhandWriter writer, ToBinaryCoreState? state)
-    {
-        if (omitTopLevelBracket)
-        {
-            FromElementToBinary_Core(root, ref writer, state);
-            return;
-        }
-
-        foreach (var x in root.ElementList)
-        {
-            FromElementToBinary_Core(x, ref writer, state);
-        }
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void FromAssignmentToBinary(Assignment assignment, ref TinyhandWriter writer, ToBinaryCoreState? state)
     {
-        FromOperandToBinary(assignment, assignment.LeftElement, ref writer, state);
-        FromOperandToBinary(assignment, assignment.RightElement, ref writer, state);
+        if (assignment.LeftElement is not { Type: ElementType.Value or ElementType.Group } left ||
+            assignment.RightElement is not { Type: ElementType.Value or ElementType.Group } right)
+        {
+            throw CreateAssignmentException(assignment);
+        }
+
+        FromElementToBinary_Core(left, ref writer, state);
+        FromElementToBinary_Core(right, ref writer, state);
     }
 
     /// <summary>
-    /// Writes the left or right side of an assignment, or nil if there is none.
+    /// Creates the exception for an assignment without a key or a value. A modifier is neither of them, and an assignment as a key or a value has no binary representation.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void FromOperandToBinary(Assignment assignment, Element? operand, ref TinyhandWriter writer, ToBinaryCoreState? state)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static TinyhandException CreateAssignmentException(Assignment assignment)
     {
-        if (operand is not null && operand.Type is ElementType.Value or ElementType.Group)
-        {
-            FromElementToBinary_Core(operand, ref writer, state);
-        }
-        else
-        {
-            if (operand is not null && operand.Type == ElementType.Assignment)
-            {// a = b = c
-                ThrowNestedAssignment(assignment);
+        if (assignment.LeftElement is Assignment || assignment.RightElement is Assignment)
+        {// a = b = c
+            while (assignment.LeftElement is Assignment { LeftElement: Assignment } left)
+            {// Report the first equals sign without a key of its own.
+                assignment = left;
             }
 
-            writer.WriteNil(); // A modifier has no binary representation.
+            return CreateElementException(assignment, "An assignment cannot be a key or a value. Check for a missing value in front of it.");
         }
+
+        return CreateElementException(assignment, assignment.LeftElement is Value or Group ? "The value after the equals sign is missing." : "The key in front of the equals sign is missing.");
     }
 
-    [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowNestedAssignment(Assignment assignment)
-    {// Report the first equals sign without a key of its own.
-        while (assignment.LeftElement is Assignment { LeftElement: Assignment } left)
-        {
-            assignment = left;
-        }
-
-        throw new TinyhandException($"Line: {assignment.LineNumber}, Byte Position: {assignment.BytePositionInLine}, An assignment cannot be a key or a value.");
-    }
+    private static TinyhandException CreateElementException(Element element, string message)
+        => new($"Line: {element.LineNumber}, Byte Position: {element.BytePositionInLine}, {message}");
 
     private static void FromElementToBinary_Core(Element element, ref TinyhandWriter writer, ToBinaryCoreState? state)
     {
@@ -1938,13 +1890,8 @@ AfterElement:
                 else if (x.Type != ElementType.Modifier)
                 {
                     if (isMap)
-                    {// A value without a key. The nil belongs to the value, so that an error is reported at its position.
-                        if (state is not null && state.Next(x, writer.Written))
-                        {
-                            continue;
-                        }
-
-                        writer.WriteNil();
+                    {
+                        throw CreateElementException(x, "Every item of this group must be \"key = value\". Check for missing quotation marks, equals signs, or braces, and for wrong indentation.");
                     }
 
                     FromElementToBinary_Core(x, ref writer, state);
@@ -1954,11 +1901,11 @@ AfterElement:
     }
 
     /// <summary>
-    /// Converts Tinyhand binary data to a syntax tree.
+    /// Converts binary data to a syntax tree. LZ4-compressed data is decompressed automatically.
     /// </summary>
-    /// <param name="byteArray">A byte array to convert.</param>
-    /// <param name="element">Element converted from a byte array.</param>
-    /// <param name="options">The serialization options.</param>
+    /// <param name="byteArray">The binary data.</param>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="options">The options. The security limits are used.</param>
     public static void FromBinaryToElement(byte[] byteArray, out Element element, TinyhandSerializerOptions options)
     {
         TinyhandReader.DeserializationBudget budget = default;
@@ -2003,11 +1950,11 @@ AfterElement:
     }
 
     /// <summary>
-    /// Converts a sequence of byte to an Element using TinyhandReader.
+    /// Reads one value from a reader, and converts it to a syntax tree.
     /// </summary>
-    /// <param name="reader">TinyhandReader which has a sequence of byte.</param>
-    /// <param name="element">Output element.</param>
-    /// <param name="options">The serialization options.</param>
+    /// <param name="reader">The reader at the start of the value.</param>
+    /// <param name="element">The syntax tree.</param>
+    /// <param name="options">The options. The security limits are used.</param>
     public static void FromReaderToElement(ref TinyhandReader reader, out Element element, TinyhandSerializerOptions options)
     {
         reader.ApplySecurity(options.Security);

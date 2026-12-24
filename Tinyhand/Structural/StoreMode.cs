@@ -2,22 +2,23 @@
 
 namespace Tinyhand;
 
+/// <summary>
+/// Specifies whether data stays in memory after it is stored. See <see cref="IStructuralObject.StoreData(StoreMode)"/>. Tinyhand itself does not store data.
+/// </summary>
 public enum StoreMode
 {
     /// <summary>
-    /// The data is persisted, but the memory state is not changed.
+    /// Store the data and keep it in memory.
     /// </summary>
     StoreOnly,
 
     /// <summary>
-    /// Attempts to persist the data and release resources.<br/>
-    /// If the data is locked, the method exits without performing any action.
+    /// Store the data and release it from memory. If the data is in use, do nothing.
     /// </summary>
     TryRelease,
 
     /// <summary>
-    /// Persist the data and release resources.
-    /// If the data is locked, wait until the lock is released.
+    /// Store the data and release it from memory. If the data is in use, wait until it is no longer used.
     /// </summary>
     ForceRelease,
 }

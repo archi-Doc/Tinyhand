@@ -18,8 +18,26 @@ using Arc.Collections;
 namespace Tinyhand.IO;
 
 /// <summary>
-/// Reads Tinyhand values from a contiguous byte span without allocating buffers.
+/// Reads values from binary data. Use it in custom serialization code, or to read data without a model type.
 /// </summary>
+/// <remarks>
+/// Each method reads one value and moves to the next one. It throws a <see cref="TinyhandUnexpectedCodeException"/> if the next value has a different type,
+/// and an <see cref="EndOfStreamException"/> if the data ends too early. Use <see cref="TryReadNil"/> to handle nil, and <see cref="Skip"/> for values that you do not need.<br/>
+/// The reader refers to the data without copying it, so the data must not change while the reader is used.
+/// Pass the reader by reference. A copy has its own position, but shares the limits.<br/>
+/// A new reader has no limits. For untrusted data, use the constructor with a <see cref="TinyhandSecurity"/>, or call <see cref="ApplySecurity(TinyhandSecurity)"/>.
+/// The limits apply to the total of all values that the reader reads, so create a new reader for each message.
+/// </remarks>
+/// <example>
+/// <code>
+/// var reader = new TinyhandReader(bytes);
+/// var count = reader.ReadArrayHeader();
+/// for (var i = 0; i &lt; count; i++)
+/// {
+///     var name = reader.ReadString();
+/// }
+/// </code>
+/// </example>
 public ref partial struct TinyhandReader
 {
     private ref byte b;
@@ -29,9 +47,9 @@ public ref partial struct TinyhandReader
     private bool validateStringValues;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandReader"/> struct over a span.
+    /// Initializes a new instance of the <see cref="TinyhandReader"/> struct without limits.
     /// </summary>
-    /// <param name="span">The input buffer; it must remain valid while reading.</param>
+    /// <param name="span">The data to read.</param>
     public TinyhandReader(ReadOnlySpan<byte> span)
     {
         // Initialize fields directly to avoid whole-struct clearing on the hot read path.
@@ -43,9 +61,12 @@ public ref partial struct TinyhandReader
         this.Depth = 0;
     }
 
-    /// <summary>Initializes a new instance of the <see cref="TinyhandReader"/> struct with size limits.</summary>
-    /// <param name="span">The input buffer.</param>
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TinyhandReader"/> struct with the limits of a security policy.
+    /// </summary>
+    /// <param name="span">The data to read.</param>
     /// <param name="security">The security policy.</param>
+    /// <exception cref="TinyhandException">The data is larger than <see cref="TinyhandDeserializationLimits.MaximumInputBytes"/>.</exception>
     public TinyhandReader(ReadOnlySpan<byte> span, TinyhandSecurity security)
         : this(span)
     {
@@ -53,9 +74,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandReader"/> struct over a writer's buffer.
+    /// Initializes a new instance of the <see cref="TinyhandReader"/> struct that reads the data of a writer.
     /// </summary>
-    /// <param name="writer">The writer whose buffer remains valid while reading.</param>
+    /// <param name="writer">The writer. Do not write to it, and do not dispose it, while the reader is used. A writer for an external buffer is not supported.</param>
     public TinyhandReader(TinyhandWriter writer)
     {
         // The writer is a copy: committing its pending bytes here would make the caller's writer commit them again.
@@ -69,21 +90,20 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Gets or sets the present depth of the object graph being deserialized.
+    /// Gets or sets the nesting depth of the value that is being read. <see cref="TinyhandSecurity.IncrementDepth(ref TinyhandReader)"/> increments it, and the caller decrements it.
     /// </summary>
     public int Depth { get; set; }
 
     /// <summary>
-    /// Gets a value indicating whether the reader position is pointing at a nil value.
+    /// Gets a value indicating whether the next value is nil. The reader does not move.
     /// </summary>
-    /// <exception cref="EndOfStreamException">Thrown if the end of the sequence provided to the constructor is reached before the expected end of the data.</exception>
+    /// <exception cref="EndOfStreamException">There is no more data.</exception>
     public bool IsNil => this.NextCode == MessagePackCode.Nil;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandReader"/> struct,
-    /// with the same settings as this one, but with its own buffer to read from.
+    /// Creates a reader for other data, such as decompressed data, that has the depth of this reader and shares its limits.
     /// </summary>
-    /// <param name="span">Span.</param>
+    /// <param name="span">The data to read.</param>
     /// <returns>The new reader.</returns>
     public TinyhandReader CreateSubReader(ReadOnlySpan<byte> span) => new TinyhandReader(span)
     {
@@ -93,23 +113,21 @@ public ref partial struct TinyhandReader
     };
 
     /// <summary>
-    /// Creates a new <see cref="TinyhandReader"/> at this reader's current position.
+    /// Creates a copy of the reader. Use it to read ahead without moving this reader. The copy shares the limits, so data that is read twice counts twice.
     /// </summary>
-    /// <returns>A new <see cref="TinyhandReader"/>.</returns>
+    /// <returns>The copy.</returns>
     public TinyhandReader Fork() => this;
 
     /// <summary>
-    /// Gets the next message pack type to be read.
+    /// Gets the type of the next value. The reader does not move.
     /// </summary>
+    /// <exception cref="EndOfStreamException">There is no more data.</exception>
     public MessagePackType NextMessagePackType => MessagePackCode.ToMessagePackType(this.NextCode);
 
     /// <summary>
-    /// Gets the type of the next MessagePack block.
+    /// Gets the first byte of the next value, which is a code of <see cref="MessagePackCode"/>. The reader does not move.
     /// </summary>
-    /// <exception cref="EndOfStreamException">Thrown if the end of the sequence provided to the constructor is reached before the expected end of the data.</exception>
-    /// <remarks>
-    /// See <see cref="MessagePackCode"/> for valid message pack codes and ranges.
-    /// </remarks>
+    /// <exception cref="EndOfStreamException">There is no more data.</exception>
     public byte NextCode
     {
         get
@@ -120,27 +138,27 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Gets the number of bytes remaining.
+    /// Gets the number of bytes that have not been read.
     /// </summary>
     public int Remaining => this.remaining;
 
     /// <summary>
-    /// Gets the number of bytes consumed by the reader.
+    /// Gets the number of bytes that have been read.
     /// </summary>
     public int Consumed => this.length - this.remaining;
 
     /// <summary>
-    /// Gets a value indicating whether the reader is at the end of the sequence.
+    /// Gets a value indicating whether all data has been read.
     /// </summary>
     public bool End => this.remaining == 0;
 
     internal bool ValidateStringValues => this.validateStringValues;
 
     /// <summary>
-    /// Tries to advance without reading bytes.
+    /// Attempts to skip bytes. To skip a value, use <see cref="Skip"/>.
     /// </summary>
-    /// <param name="count">The nonnegative byte count.</param>
-    /// <returns>Whether the reader advanced; failure leaves its position unchanged.</returns>
+    /// <param name="count">The number of bytes.</param>
+    /// <returns><see langword="true"/> if the reader moved; <see langword="false"/> if the number is negative, or larger than <see cref="Remaining"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryAdvance(int count)
     {
@@ -158,9 +176,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Advances by the specified number of bytes.
+    /// Skips bytes. To skip a value, use <see cref="Skip"/>.
     /// </summary>
-    /// <param name="count">The nonnegative byte count within the remaining input.</param>
+    /// <param name="count">The number of bytes.</param>
+    /// <exception cref="EndOfStreamException">The number is negative, or larger than <see cref="Remaining"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Advance(int count)
     {
@@ -170,9 +189,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Moves backward within the consumed input.
+    /// Moves back.
     /// </summary>
-    /// <param name="count">The nonnegative number of bytes to rewind.</param>
+    /// <param name="count">The number of bytes.</param>
+    /// <exception cref="EndOfStreamException">The number is negative, or larger than <see cref="Consumed"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Rewind(int count)
     {
@@ -182,23 +202,16 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Advances the reader to the next MessagePack primitive to be read.
+    /// Skips the next value, including all elements of an array or a map.
     /// </summary>
-    /// <remarks>
-    /// The entire primitive is skipped, including content of maps or arrays, or any other type with payloads.
-    /// To get the raw MessagePack sequence that was skipped, use <see cref="ReadRaw()"/> instead.
-    /// </remarks>
+    /// <exception cref="EndOfStreamException">The data ends too early.</exception>
     public void Skip() => ThrowInsufficientBufferUnless(this.TrySkip());
 
     /// <summary>
-    /// Advances the reader to the next MessagePack primitive to be read.
+    /// Attempts to skip the next value, including all elements of an array or a map.
     /// </summary>
-    /// <returns><c>true</c> if the entire structure beginning at the current position is found in the span; <c>false</c> otherwise.</returns>
-    /// <remarks>
-    /// The entire primitive is skipped, including content of maps or arrays, or any other type with payloads.
-    /// To get the raw MessagePack sequence that was skipped, use <see cref="ReadRaw()"/> instead.
-    /// WARNING: when false is returned, the position of the reader is undefined.
-    /// </remarks>
+    /// <returns><see langword="true"/> if the value was skipped; <see langword="false"/> if the data ends too early. The position is then undefined.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The data contains an unknown code.</exception>
     public bool TrySkip()
     {
         // Flatten nested containers into a count of pending values. No recursion or stack buffer is needed.
@@ -317,9 +330,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a <see cref="MessagePackCode.Nil"/> value.
+    /// Reads nil.
     /// </summary>
-    /// <returns>A nil value.</returns>
+    /// <returns>The nil value.</returns>
     public Nil ReadNil()
     {
         ThrowInsufficientBufferUnless(this.TryRead(out byte code));
@@ -330,10 +343,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads nil if it is the next token.
+    /// Reads the next value if it is nil.
     /// </summary>
-    /// <returns><c>true</c> if the next token was nil; <c>false</c> otherwise.</returns>
-    /// <exception cref="EndOfStreamException">Thrown if the end of the sequence provided to the constructor is reached before the expected end of the data.</exception>
+    /// <returns><see langword="true"/> if nil was read; <see langword="false"/> if the next value is not nil. The reader does not move in this case.</returns>
+    /// <exception cref="EndOfStreamException">There is no more data.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryReadNil()
     {
@@ -347,10 +360,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a sequence of bytes without any decoding.
+    /// Reads bytes without decoding them. Use it after <see cref="ReadBinHeader"/> or <see cref="ReadExtensionFormatHeader"/>.
     /// </summary>
-    /// <param name="length">The number of bytes to read.</param>
-    /// <returns>The sequence of bytes read.</returns>
+    /// <param name="length">The number of bytes.</param>
+    /// <returns>The bytes. They refer to the data of the reader.</returns>
     public ReadOnlySpan<byte> ReadRaw(int length)
     {
         if ((uint)length > (uint)this.remaining)
@@ -364,12 +377,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads the next MessagePack primitive.
+    /// Reads the next value, including all elements of an array or a map, without decoding it.
     /// </summary>
-    /// <returns>The raw MessagePack sequence.</returns>
-    /// <remarks>
-    /// The entire primitive is read, including content of maps or arrays, or any other type with payloads.
-    /// </remarks>
+    /// <returns>The encoded value. It refers to the data of the reader, and can be written with <see cref="TinyhandWriter.WriteRaw(ReadOnlySpan{byte})"/>.</returns>
     public ReadOnlySpan<byte> ReadRaw()
     {
         ref byte b = ref this.b;
@@ -379,16 +389,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Read an array header from
-    /// <see cref="MessagePackCode.Array16"/>,
-    /// <see cref="MessagePackCode.Array32"/>, or
-    /// some built-in code between <see cref="MessagePackCode.MinFixArray"/> and <see cref="MessagePackCode.MaxFixArray"/>.
+    /// Reads the header of an array. The elements follow, and must be read or skipped.
     /// </summary>
-    /// <exception cref="EndOfStreamException">
-    /// Thrown if the header cannot be read in the bytes left in the span
-    /// or if it is clear that there are insufficient bytes remaining after the header to include all the elements the header claims to be there.
-    /// </exception>
-    /// <exception cref="TinyhandException">Thrown if a code other than an array header is encountered.</exception>
+    /// <returns>The number of elements.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is not an array.</exception>
+    /// <exception cref="EndOfStreamException">The remaining data is too small for the elements.</exception>
     public int ReadArrayHeader()
     {
         ThrowInsufficientBufferUnless(this.TryReadArrayHeader(out int count));
@@ -402,19 +407,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an array header from
-    /// <see cref="MessagePackCode.Array16"/>,
-    /// <see cref="MessagePackCode.Array32"/>, or
-    /// some built-in code between <see cref="MessagePackCode.MinFixArray"/> and <see cref="MessagePackCode.MaxFixArray"/>
-    /// if there is sufficient buffer to read it.
+    /// Attempts to read the header of an array. The number is not compared with the remaining data.
     /// </summary>
-    /// <param name="count">Receives the number of elements in the array if the entire array header could be read.</param>
-    /// <returns><c>true</c> if there was sufficient buffer and an array header was found; <c>false</c> if the buffer incompletely describes an array header.</returns>
-    /// <exception cref="TinyhandException">Thrown if a code other than an array header is encountered.</exception>
-    /// <remarks>
-    /// When this method returns <c>false</c> the position of the reader is left in an undefined position.
-    /// The caller is expected to recreate the reader (presumably with a longer sequence to read from) before continuing.
-    /// </remarks>
+    /// <param name="count">The number of elements.</param>
+    /// <returns><see langword="true"/> if the header was read; <see langword="false"/> if the data ends too early. The position is then undefined.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is not an array.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryReadArrayHeader(out int count)
     {
@@ -428,17 +425,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Read a map header from
-    /// <see cref="MessagePackCode.Map16"/>,
-    /// <see cref="MessagePackCode.Map32"/>, or
-    /// some built-in code between <see cref="MessagePackCode.MinFixMap"/> and <see cref="MessagePackCode.MaxFixMap"/>.
+    /// Reads the header of a map. The keys and values follow alternately, and must be read or skipped.
     /// </summary>
-    /// <returns>The number of key=value pairs in the map.</returns>
-    /// <exception cref="EndOfStreamException">
-    /// Thrown if the header cannot be read in the bytes left in the span
-    /// or if it is clear that there are insufficient bytes remaining after the header to include all the elements the header claims to be there.
-    /// </exception>
-    /// <exception cref="TinyhandException">Thrown if a code other than a map header is encountered.</exception>
+    /// <returns>The number of pairs.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is not a map.</exception>
+    /// <exception cref="EndOfStreamException">The remaining data is too small for the pairs.</exception>
     public int ReadMapHeader()
     {
         ThrowInsufficientBufferUnless(this.TryReadMapHeader(out int count));
@@ -452,18 +443,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Read a map header from
-    /// <see cref="MessagePackCode.Map16"/>,
-    /// <see cref="MessagePackCode.Map32"/>, or
-    /// some built-in code between <see cref="MessagePackCode.MinFixMap"/> and <see cref="MessagePackCode.MaxFixMap"/>.
+    /// Reads the header of a map. An empty array is read as an empty map, because an empty group in text can be either of them.
     /// </summary>
-    /// <returns>The number of key=value pairs in the map.</returns>
-    /// <exception cref="EndOfStreamException">
-    /// Thrown if the header cannot be read in the bytes left in the span
-    /// or if it is clear that there are insufficient bytes remaining after the header to include all the elements the header claims to be there.
-    /// </exception>
-    /// <exception cref="TinyhandException">Thrown if a code other than a map header is encountered.</exception>
-    /// <remarks>Returns 0 if the next code is an empty array.</remarks>
+    /// <returns>The number of pairs.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is neither a map nor an empty array.</exception>
+    /// <exception cref="EndOfStreamException">The remaining data is too small for the pairs.</exception>
     public int ReadMapHeaderOrEmptyArray()
     {
         ThrowInsufficientBufferUnless(this.TryReadMapHeaderOrEmptyArray(out int count));
@@ -477,19 +461,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a map header from
-    /// <see cref="MessagePackCode.Map16"/>,
-    /// <see cref="MessagePackCode.Map32"/>, or
-    /// some built-in code between <see cref="MessagePackCode.MinFixMap"/> and <see cref="MessagePackCode.MaxFixMap"/>
-    /// if there is sufficient buffer to read it.
+    /// Attempts to read the header of a map. The number is not compared with the remaining data.
     /// </summary>
-    /// <param name="count">Receives the number of key=value pairs in the map if the entire map header can be read.</param>
-    /// <returns><c>true</c> if there was sufficient buffer and a map header was found; <c>false</c> if the buffer incompletely describes a map header.</returns>
-    /// <exception cref="TinyhandException">Thrown if a code other than a map header is encountered.</exception>
-    /// <remarks>
-    /// When this method returns <c>false</c> the position of the reader is left in an undefined position.
-    /// The caller is expected to recreate the reader (presumably with a longer sequence to read from) before continuing.
-    /// </remarks>
+    /// <param name="count">The number of pairs.</param>
+    /// <returns><see langword="true"/> if the header was read; <see langword="false"/> if the data ends too early. The position is then undefined.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is not a map.</exception>
     public bool TryReadMapHeader(out int count)
     {
         if (!this.TryReadMapHeaderCore(out count))
@@ -502,19 +478,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a map header from
-    /// <see cref="MessagePackCode.Map16"/>,
-    /// <see cref="MessagePackCode.Map32"/>, or
-    /// some built-in code between <see cref="MessagePackCode.MinFixMap"/> and <see cref="MessagePackCode.MaxFixMap"/>
-    /// if there is sufficient buffer to read it. This method can read an array with zero element.
+    /// Attempts to read the header of a map or an empty array. The number is not compared with the remaining data.
     /// </summary>
-    /// <param name="count">Receives the number of key=value pairs in the map if the entire map header can be read.</param>
-    /// <returns><c>true</c> if there was sufficient buffer and a map header was found; <c>false</c> if the buffer incompletely describes a map header.</returns>
-    /// <exception cref="TinyhandException">Thrown if a code other than a map header is encountered.</exception>
-    /// <remarks>
-    /// When this method returns <c>false</c> the position of the reader is left in an undefined position.
-    /// The caller is expected to recreate the reader (presumably with a longer sequence to read from) before continuing.
-    /// </remarks>
+    /// <param name="count">The number of pairs.</param>
+    /// <returns><see langword="true"/> if the header was read; <see langword="false"/> if the data ends too early. The position is then undefined.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is neither a map nor an empty array.</exception>
     public bool TryReadMapHeaderOrEmptyArray(out int count)
     {
         if (!this.TryReadMapHeaderOrEmptyArrayCore(out count))
@@ -527,7 +495,7 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a boolean value from either a <see cref="MessagePackCode.False"/> or <see cref="MessagePackCode.True"/>.
+    /// Reads a boolean.
     /// </summary>
     /// <returns>The value.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -543,29 +511,15 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a <see cref="char"/> from any of:
-    /// <see cref="MessagePackCode.UInt8"/>,
-    /// <see cref="MessagePackCode.UInt16"/>,
-    /// or anything between <see cref="MessagePackCode.MinFixInt"/> and <see cref="MessagePackCode.MaxFixInt"/>.
+    /// Reads a character, which is stored as an integer.
     /// </summary>
-    /// <returns>A character.</returns>
+    /// <returns>The value.</returns>
     public char ReadChar() => (char)this.ReadUInt16();
 
     /// <summary>
-    /// Reads an <see cref="float"/> value from any value encoded with:
-    /// <see cref="MessagePackCode.Float32"/>,
-    /// <see cref="MessagePackCode.Int8"/>,
-    /// <see cref="MessagePackCode.Int16"/>,
-    /// <see cref="MessagePackCode.Int32"/>,
-    /// <see cref="MessagePackCode.Int64"/>,
-    /// <see cref="MessagePackCode.UInt8"/>,
-    /// <see cref="MessagePackCode.UInt16"/>,
-    /// <see cref="MessagePackCode.UInt32"/>,
-    /// <see cref="MessagePackCode.UInt64"/>,
-    /// or some value between <see cref="MessagePackCode.MinNegativeFixInt"/> and <see cref="MessagePackCode.MaxNegativeFixInt"/>,
-    /// or some value between <see cref="MessagePackCode.MinFixInt"/> and <see cref="MessagePackCode.MaxFixInt"/>.
+    /// Reads a floating-point number or an integer as a <see cref="float"/>.
     /// </summary>
-    /// <returns>The value.</returns>
+    /// <returns>The value, which can be rounded.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float ReadSingle()
     {
@@ -631,19 +585,7 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an <see cref="double"/> value from any value encoded with:
-    /// <see cref="MessagePackCode.Float64"/>,
-    /// <see cref="MessagePackCode.Float32"/>,
-    /// <see cref="MessagePackCode.Int8"/>,
-    /// <see cref="MessagePackCode.Int16"/>,
-    /// <see cref="MessagePackCode.Int32"/>,
-    /// <see cref="MessagePackCode.Int64"/>,
-    /// <see cref="MessagePackCode.UInt8"/>,
-    /// <see cref="MessagePackCode.UInt16"/>,
-    /// <see cref="MessagePackCode.UInt32"/>,
-    /// <see cref="MessagePackCode.UInt64"/>,
-    /// or some value between <see cref="MessagePackCode.MinNegativeFixInt"/> and <see cref="MessagePackCode.MaxNegativeFixInt"/>,
-    /// or some value between <see cref="MessagePackCode.MinFixInt"/> and <see cref="MessagePackCode.MaxFixInt"/>.
+    /// Reads a floating-point number or an integer as a <see cref="double"/>.
     /// </summary>
     /// <returns>The value.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -742,7 +684,7 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a Tinyhand DateTime extension or parses an invariant date-time string as UTC.
+    /// Reads a date and time. A string is accepted too. If it has no offset, it is read as UTC.
     /// </summary>
     /// <returns>The value.</returns>
     public DateTime ReadDateTime()
@@ -765,10 +707,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an eight-byte DateTime binary value after validating its extension header.
+    /// Reads the content of a <see cref="DateTime"/> extension whose header has already been read.
     /// </summary>
-    /// <param name="header">The extension header that was already read.</param>
+    /// <param name="header">The header.</param>
     /// <returns>The value.</returns>
+    /// <exception cref="TinyhandException">The header is not the header of a <see cref="DateTime"/>.</exception>
     public DateTime ReadDateTime(ExtensionHeader header)
     {
         if (header.TypeCode != MessagePackExtensionCodes.DateTime)
@@ -817,17 +760,10 @@ public ref partial struct TinyhandReader
     }*/
 
     /// <summary>
-    /// Reads a span of bytes, whose length is determined by a header of one of these types:
-    /// <see cref="MessagePackCode.Bin8"/>,
-    /// <see cref="MessagePackCode.Bin16"/>,
-    /// <see cref="MessagePackCode.Bin32"/>,
-    /// or to support OldSpec compatibility:
-    /// <see cref="MessagePackCode.Str16"/>,
-    /// <see cref="MessagePackCode.Str32"/>,
-    /// or something between <see cref="MessagePackCode.MinFixStr"/> and <see cref="MessagePackCode.MaxFixStr"/>.
+    /// Reads binary data without copying it. Strings are accepted too, for compatibility with old MessagePack data.
     /// </summary>
-    /// <param name="span">The payload span, which borrows the input buffer.</param>
-    /// <returns>False for nil; true for binary or compatible string data. Invalid or truncated input throws.</returns>
+    /// <param name="span">The bytes. They refer to the data of the reader. The span is empty for nil.</param>
+    /// <returns><see langword="true"/> if binary data was read; <see langword="false"/> if nil was read.</returns>
     public bool TryReadBytes(out ReadOnlySpan<byte> span)
     {
         if (this.TryReadNil())
@@ -843,7 +779,7 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads binary data into an array.
+    /// Reads binary data into a new array.
     /// </summary>
     /// <returns>The bytes, or an empty array for nil.</returns>
     public byte[] ReadBytesToArray()
@@ -860,7 +796,7 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads binary data into a nullable array.
+    /// Reads binary data into a new array.
     /// </summary>
     /// <returns>The bytes, or null for nil.</returns>
     public byte[]? ReadBytesToNullableArray()
@@ -877,9 +813,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads binary data into pooled memory of the exact payload length.
+    /// Reads binary data into pooled memory.
     /// </summary>
-    /// <returns>The rented memory, which the caller must return, or empty memory for nil or empty data.</returns>
+    /// <returns>The bytes. The memory is empty for nil. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
     public BytePool.RentedMemory ReadBytesToRentMemory()
     {
         if (this.TryReadNil())
@@ -902,17 +838,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a string of bytes, whose length is determined by a header of one of these types:
-    /// <see cref="MessagePackCode.Str8"/>,
-    /// <see cref="MessagePackCode.Str16"/>,
-    /// <see cref="MessagePackCode.Str32"/>,
-    /// or a code between <see cref="MessagePackCode.MinFixStr"/> and <see cref="MessagePackCode.MaxFixStr"/>.
+    /// Reads the UTF-8 bytes of a string without copying them.
     /// </summary>
-    /// <param name="span">Receives the span to the string.</param>
-    /// <returns>
-    /// True if string bytes were read; false for nil, which is not consumed.
-    /// Truncated input throws an exception.
-    /// </returns>
+    /// <param name="span">The bytes. They refer to the data of the reader.</param>
+    /// <returns><see langword="true"/> if a string was read; <see langword="false"/> if the next value is nil. The reader does not move in this case, so call <see cref="TryReadNil"/> next.</returns>
     public bool TryReadStringSpan(out ReadOnlySpan<byte> span)
     {
         if (this.IsNil)
@@ -930,13 +859,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a string, whose length is determined by a header of one of these types:
-    /// <see cref="MessagePackCode.Str8"/>,
-    /// <see cref="MessagePackCode.Str16"/>,
-    /// <see cref="MessagePackCode.Str32"/>,
-    /// or a code between <see cref="MessagePackCode.MinFixStr"/> and <see cref="MessagePackCode.MaxFixStr"/>.
+    /// Reads a string or an identifier.
     /// </summary>
-    /// <returns>A string, or <c>null</c> if the current msgpack token is <see cref="MessagePackCode.Nil"/>.</returns>
+    /// <returns>The string, or null for nil.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe string? ReadString()
     {
@@ -957,9 +882,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads a string or identifier if its format code is present.
+    /// Reads the next value if it is a string or an identifier.
     /// </summary>
-    /// <returns>The decoded string, or null without advancing for other codes.</returns>
+    /// <returns>The string, or null if the next value has a different type. The reader does not move in this case.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe string? ReadStringIfPresent()
     {
@@ -977,18 +902,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an extension format header, based on one of these codes:
-    /// <see cref="MessagePackCode.FixExt1"/>,
-    /// <see cref="MessagePackCode.FixExt2"/>,
-    /// <see cref="MessagePackCode.FixExt4"/>,
-    /// <see cref="MessagePackCode.FixExt8"/>,
-    /// <see cref="MessagePackCode.FixExt16"/>,
-    /// <see cref="MessagePackCode.Ext8"/>,
-    /// <see cref="MessagePackCode.Ext16"/>, or
-    /// <see cref="MessagePackCode.Ext32"/>.
+    /// Reads the header of an extension value. The content follows, and must be read with <see cref="ReadRaw(int)"/>.
     /// </summary>
-    /// <returns>The extension header.</returns>
-    /// <exception cref="TinyhandException">Thrown if a code other than an extension format header is encountered.</exception>
+    /// <returns>The type code and the length of the content.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is not an extension value.</exception>
+    /// <exception cref="EndOfStreamException">The remaining data is too small for the content.</exception>
     public ExtensionHeader ReadExtensionFormatHeader()
     {
         ThrowInsufficientBufferUnless(this.TryReadExtensionFormatHeader(out ExtensionHeader header));
@@ -1005,24 +923,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an extension format header, based on one of these codes:
-    /// <see cref="MessagePackCode.FixExt1"/>,
-    /// <see cref="MessagePackCode.FixExt2"/>,
-    /// <see cref="MessagePackCode.FixExt4"/>,
-    /// <see cref="MessagePackCode.FixExt8"/>,
-    /// <see cref="MessagePackCode.FixExt16"/>,
-    /// <see cref="MessagePackCode.Ext8"/>,
-    /// <see cref="MessagePackCode.Ext16"/>, or
-    /// <see cref="MessagePackCode.Ext32"/>
-    /// if there is sufficient buffer to read it.
+    /// Attempts to read the header of an extension value. The length is not compared with the remaining data.
     /// </summary>
-    /// <param name="extensionHeader">Receives the extension header if the remaining bytes in the span fully describe the header.</param>
-    /// <returns>Whether the complete header was read.</returns>
-    /// <exception cref="TinyhandException">Thrown if a code other than an extension format header is encountered.</exception>
-    /// <remarks>
-    /// When this method returns <c>false</c> the position of the reader is left in an undefined position.
-    /// The caller is expected to recreate the reader (presumably with a longer sequence to read from) before continuing.
-    /// </remarks>
+    /// <param name="extensionHeader">The type code and the length of the content.</param>
+    /// <returns><see langword="true"/> if the header was read; <see langword="false"/> if the data ends too early. The position is then undefined.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is not an extension value.</exception>
     public bool TryReadExtensionFormatHeader(out ExtensionHeader extensionHeader)
     {
         extensionHeader = default;
@@ -1088,10 +993,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads UTF-8 string bytes without allocating.
+    /// Reads the UTF-8 bytes of a string without copying them. Nil is read as an empty string.
     /// </summary>
-    /// <returns>The payload, or an empty span for nil.</returns>
-    /// <remarks>Nil is consumed like any other string, so a caller that skips the value of an empty or nil map key stays aligned.</remarks>
+    /// <returns>The bytes. They refer to the data of the reader.</returns>
     public ReadOnlySpan<byte> ReadStringSpan()
     {
         if (this.TryReadNil())
@@ -1107,9 +1011,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads UTF-8 identifier or string bytes without allocating.
+    /// Reads the UTF-8 bytes of an identifier or a string without copying them.
     /// </summary>
-    /// <returns>The payload; nil returns an empty span without advancing.</returns>
+    /// <returns>The bytes. They refer to the data of the reader. If the next value is nil, the span is empty, and the reader does not move.</returns>
     public ReadOnlySpan<byte> ReadIdentifierUtf8()
     {
         if (this.NextCode == MessagePackCode.Ext32)
@@ -1133,9 +1037,9 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an identifier or string as UTF-16.
+    /// Reads an identifier or a string.
     /// </summary>
-    /// <returns>The decoded value, or null for nil.</returns>
+    /// <returns>The string, or null for nil.</returns>
     public string? ReadIdentifierUtf16()
     {
         if (this.NextCode == MessagePackCode.Ext32)
@@ -1158,10 +1062,11 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Decodes and parses a string using temporary character storage.
+    /// Reads a string and converts it with <c>T.TryParse</c>. It is the counterpart of <see cref="TinyhandWriter.WriteStringConvertible{T}(T)"/>.
     /// </summary>
-    /// <typeparam name="T">The string-convertible type.</typeparam>
-    /// <param name="instance">Receives the parsed value; nil leaves the instance unchanged.</param>
+    /// <typeparam name="T">The type to convert to.</typeparam>
+    /// <param name="instance">The new value. Nil does not change it.</param>
+    /// <exception cref="TinyhandException">The string is not valid, or has extra characters at the end, and <see cref="TinyhandSecurity.ValidateStringValues"/> is set.</exception>
     [SkipLocalsInit]
     public void ReadStringConvertible<T>(ref T? instance)
         where T : IStringConvertible<T>
@@ -1198,15 +1103,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads the binary header and returns its payload length in bytes.
+    /// Reads the header of binary data. The content follows, and must be read with <see cref="ReadRaw(int)"/>.
     /// </summary>
-    /// <returns>The length of the next binary payload.</returns>
-    /// <exception cref="EndOfStreamException">
-    /// Thrown when there are not enough bytes remaining to read the binary length.
-    /// </exception>
-    /// <exception cref="TinyhandUnexpectedCodeException">
-    /// Thrown when the next MessagePack code does not represent a binary value.
-    /// </exception>
+    /// <returns>The number of bytes. It is not compared with the remaining data.</returns>
+    /// <exception cref="TinyhandUnexpectedCodeException">The next value is not binary data.</exception>
     public int ReadBinHeader()
     {
         ThrowInsufficientBufferUnless(this.TryReadBinHeader(out int length));
@@ -1607,10 +1507,10 @@ public ref partial struct TinyhandReader
 #pragma warning disable SA1202 // Elements should be ordered by access
 
     /// <summary>
-    /// Reads an unmanaged value in native byte order with a bounds check.
+    /// Reads the memory of an unmanaged value without a header, in the byte order of the computer. It is the counterpart of <see cref="TinyhandWriter.WriteUnsafe{T}(T)"/>.
     /// </summary>
-    /// <typeparam name="T">The unmanaged value type.</typeparam>
-    /// <returns>The raw value.</returns>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <returns>The value.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe T ReadUnsafe<T>()
         where T : unmanaged
@@ -1627,20 +1527,20 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read an unmanaged value in native byte order.
+    /// Attempts to read the memory of an unmanaged value without a header, in the byte order of the computer.
     /// </summary>
-    /// <typeparam name="T">The unmanaged value type.</typeparam>
-    /// <param name="value">The raw value, or default on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadUnsafe<T>(out T value)
         where T : unmanaged
         => this.TryRead<T>(out value);
 
     /// <summary>
-    /// Tries to read a raw byte.
+    /// Attempts to read one byte without decoding it.
     /// </summary>
-    /// <param name="code">The byte, or zero on failure.</param>
-    /// <returns>Whether the byte was read; failure does not advance.</returns>
+    /// <param name="code">The byte.</param>
+    /// <returns><see langword="true"/> if the byte was read; <see langword="false"/> if there is no more data.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryRead(out byte code)
     {
@@ -1659,10 +1559,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw signed byte.
+    /// Attempts to read one byte without decoding it.
     /// </summary>
-    /// <param name="value">The byte, or zero on failure.</param>
-    /// <returns>Whether the byte was read; failure does not advance.</returns>
+    /// <param name="value">The byte.</param>
+    /// <returns><see langword="true"/> if the byte was read; <see langword="false"/> if there is no more data.</returns>
     public bool TryRead(out sbyte value)
     {
         if (this.TryRead(out byte byteValue))
@@ -1676,10 +1576,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="short"/> in big-endian byte order.
+    /// Attempts to read a <see cref="short"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out short value)
     {
         if (!BitConverter.IsLittleEndian)
@@ -1691,10 +1591,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw integer with its native byte order reversed.
+    /// Attempts to read <see cref="short"/> data without a header, and reverses the byte order. To read big-endian data on every computer, use <see cref="TryReadBigEndian(out short)"/>.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadReverseEndianness(out short value)
     {
         if (this.TryRead(out value))
@@ -1707,10 +1607,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="ushort"/> in big-endian byte order.
+    /// Attempts to read a <see cref="ushort"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out ushort value)
     {
         if (this.TryReadBigEndian(out short intValue))
@@ -1724,10 +1624,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="int"/> in big-endian byte order.
+    /// Attempts to read a <see cref="int"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out int value)
     {
         if (!BitConverter.IsLittleEndian)
@@ -1739,10 +1639,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw integer with its native byte order reversed.
+    /// Attempts to read <see cref="int"/> data without a header, and reverses the byte order. To read big-endian data on every computer, use <see cref="TryReadBigEndian(out int)"/>.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadReverseEndianness(out int value)
     {
         if (this.TryRead(out value))
@@ -1755,10 +1655,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="uint"/> in big-endian byte order.
+    /// Attempts to read a <see cref="uint"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out uint value)
     {
         if (this.TryReadBigEndian(out int intValue))
@@ -1772,10 +1672,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="long"/> in big-endian byte order.
+    /// Attempts to read a <see cref="long"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out long value)
     {
         if (!BitConverter.IsLittleEndian)
@@ -1787,10 +1687,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw integer with its native byte order reversed.
+    /// Attempts to read <see cref="long"/> data without a header, and reverses the byte order. To read big-endian data on every computer, use <see cref="TryReadBigEndian(out long)"/>.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadReverseEndianness(out long value)
     {
         if (this.TryRead(out value))
@@ -1803,10 +1703,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="ulong"/> in big-endian byte order.
+    /// Attempts to read a <see cref="ulong"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out ulong value)
     {
         if (this.TryReadBigEndian(out long longValue))
@@ -1820,10 +1720,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="Int128"/> in big-endian byte order.
+    /// Attempts to read a <see cref="Int128"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out Int128 value)
     {
         if (!BitConverter.IsLittleEndian)
@@ -1835,10 +1735,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw integer with its native byte order reversed.
+    /// Attempts to read <see cref="Int128"/> data without a header, and reverses the byte order. To read big-endian data on every computer, use <see cref="TryReadBigEndian(out Int128)"/>.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadReverseEndianness(out Int128 value)
     {
         if (this.TryRead(out value))
@@ -1851,10 +1751,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="UInt128"/> in big-endian byte order.
+    /// Attempts to read a <see cref="UInt128"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public bool TryReadBigEndian(out UInt128 value)
     {
         if (this.TryReadBigEndian(out Int128 v))
@@ -1868,10 +1768,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="float"/> in big-endian byte order.
+    /// Attempts to read a <see cref="float"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public unsafe bool TryReadBigEndian(out float value)
     {
         if (this.TryReadBigEndian(out int intValue))
@@ -1885,10 +1785,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Tries to read a raw <see cref="double"/> in big-endian byte order.
+    /// Attempts to read a <see cref="double"/> without a header, in big-endian byte order.
     /// </summary>
-    /// <param name="value">The value, or zero on failure.</param>
-    /// <returns>Whether the value was read; failure does not advance.</returns>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if there is not enough data. The reader does not move in this case.</returns>
     public unsafe bool TryReadBigEndian(out double value)
     {
         if (this.TryReadBigEndian(out long longValue))
@@ -1902,9 +1802,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an integer, a 128-bit integer extension, or its decimal string (the text representation) as a <see cref="Int128"/>.
+    /// Reads an integer of any size as an <see cref="Int128"/>. A string with a decimal number is accepted too.
     /// </summary>
-    /// <returns>The decoded value; out-of-range values throw an overflow exception.</returns>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     public Int128 ReadInt128()
     {
         ThrowInsufficientBufferUnless(this.TryRead(out byte code));
@@ -1967,9 +1868,10 @@ public ref partial struct TinyhandReader
     }
 
     /// <summary>
-    /// Reads an integer, a 128-bit integer extension, or its decimal string (the text representation) as a <see cref="UInt128"/>.
+    /// Reads an integer of any size as a <see cref="UInt128"/>. A string with a decimal number is accepted too.
     /// </summary>
-    /// <returns>The decoded value; out-of-range values throw an overflow exception.</returns>
+    /// <returns>The value.</returns>
+    /// <exception cref="OverflowException">The value is outside the range of the type.</exception>
     public UInt128 ReadUInt128()
     {
         ThrowInsufficientBufferUnless(this.TryRead(out byte code));

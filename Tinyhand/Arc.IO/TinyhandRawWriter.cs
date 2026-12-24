@@ -10,8 +10,11 @@ using Tinyhand.IO;
 namespace Arc.IO;
 
 /// <summary>
-/// Writes Tinyhand text tokens and raw bytes to a buffer. Dispose it to release owned pooled buffers.
+/// Writes UTF-8 text and raw bytes without headers. The methods that create text use this type. To write binary data of Tinyhand, use <see cref="TinyhandWriter"/>.
 /// </summary>
+/// <remarks>
+/// Dispose every writer that you create, on the same thread and before an <c>await</c>. Do not copy a writer, and pass it by reference.
+/// </remarks>
 public ref struct TinyhandRawWriter
 {
     /// <summary>
@@ -19,55 +22,115 @@ public ref struct TinyhandRawWriter
     /// </summary>
     private static readonly SearchValues<byte> EscapedBytes = SearchValues.Create("\"\\\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"u8);
 
+    /// <summary>
+    /// Creates a writer that uses pooled memory. Dispose it after use.
+    /// </summary>
+    /// <param name="initialBufferSize">The initial size of the buffer, in bytes. More memory is rented if necessary.</param>
+    /// <returns>The new writer.</returns>
     public static TinyhandRawWriter CreateFromBytePool(int initialBufferSize = TinyhandSerializer.InitialBufferSize)
         => new(BytePool.Default.Rent(initialBufferSize));
 
     private ByteBufferWriter writer;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TinyhandRawWriter"/> struct that writes to a buffer writer. Call <see cref="Flush"/> after the last byte.
+    /// </summary>
+    /// <param name="writer">The buffer writer that receives the data.</param>
     public TinyhandRawWriter(IBufferWriter<byte> writer)
     {
         this.writer = new ByteBufferWriter(writer);
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TinyhandRawWriter"/> struct that writes to your array first, and to pooled memory if the array is too small.
+    /// </summary>
+    /// <param name="initialBuffer">The array.</param>
     public TinyhandRawWriter(byte[] initialBuffer)
     {
         this.writer = new ByteBufferWriter(initialBuffer);
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TinyhandRawWriter"/> struct that writes to a rented array first, and to more pooled memory if the array is too small.
+    /// </summary>
+    /// <param name="array">The rented array. The writer returns it to the pool.</param>
     public TinyhandRawWriter(BytePool.RentedArray array)
     {
         this.writer = new ByteBufferWriter(array);
     }
 
+    /// <summary>
+    /// Returns the buffers of the writer. Spans and memory of the writer are then not valid.
+    /// </summary>
     public void Dispose()
     {
         this.writer.Dispose();
     }
 
+    /// <summary>
+    /// Gets a copy of the written data.
+    /// </summary>
+    /// <returns>A new array with the exact size.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public byte[] FlushAndGetArray()
         => this.writer.FlushAndGetArray();
 
+    /// <summary>
+    /// Gets the written data as pooled memory that you own. Do not write to the writer after this call, but dispose it.
+    /// </summary>
+    /// <returns>The data. It stays valid after the writer is disposed. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public BytePool.RentedMemory FlushAndGetRentMemory()
         => this.writer.FlushAndGetRentMemory();
 
+    /// <summary>
+    /// Gets the written data. It is not copied if it is in one buffer.
+    /// </summary>
+    /// <param name="span">The data. It is valid until the writer is used again or disposed.</param>
+    /// <param name="isInitialBuffer"><see langword="true"/> if the data is in the initial buffer.</param>
+    /// <exception cref="InvalidOperationException">The writer was created with an <see cref="IBufferWriter{T}"/>.</exception>
     public void FlushAndGetReadOnlySpan(out ReadOnlySpan<byte> span, out bool isInitialBuffer)
         => this.writer.FlushAndGetReadOnlySpan(out span, out isInitialBuffer);
 
+    /// <summary>
+    /// Commits the data to the <see cref="IBufferWriter{T}"/> of the writer. The <c>FlushAndGet...</c> methods call it automatically.
+    /// </summary>
     public void Flush()
         => this.writer.Flush();
 
+    /// <summary>
+    /// Gets memory to write to directly. Call <see cref="Advance(int)"/> after writing.
+    /// </summary>
+    /// <param name="length">The minimum size, in bytes.</param>
+    /// <returns>The memory. It can be larger than requested.</returns>
     public Span<byte> GetSpan(int length)
         => this.writer.GetSpan(length);
 
+    /// <summary>
+    /// Adds bytes that were written to the memory of <see cref="GetSpan(int)"/>.
+    /// </summary>
+    /// <param name="count">The number of bytes.</param>
     public void Advance(int count)
         => this.writer.Advance(count);
 
+    /// <summary>
+    /// Makes sure that the next bytes can be written to one buffer.
+    /// </summary>
+    /// <param name="sizeHint">The number of bytes.</param>
     public void Ensure(int sizeHint)
         => this.writer.Ensure(sizeHint);
 
+    /// <summary>
+    /// Writes bytes as they are.
+    /// </summary>
+    /// <param name="span">The bytes.</param>
     public void WriteRaw(scoped ReadOnlySpan<byte> span)
         => this.writer.Write(span);
 
+    /// <summary>
+    /// Writes the content of a quoted string. Quotation marks, backslashes, and control characters are escaped. The quotation marks around the string are not written.
+    /// </summary>
+    /// <param name="utf8">The UTF-8 text.</param>
     public void WriteEscapedUtf8(ReadOnlySpan<byte> utf8)
     {
         var from = 0;
@@ -133,6 +196,10 @@ public ref struct TinyhandRawWriter
         }
     }
 
+    /// <summary>
+    /// Writes one byte.
+    /// </summary>
+    /// <param name="value">The byte.</param>
     public void WriteInt8(sbyte value)
     {
         Span<byte> span = this.writer.GetSpan(1);
@@ -140,6 +207,10 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(1);
     }
 
+    /// <summary>
+    /// Writes one byte.
+    /// </summary>
+    /// <param name="value">The byte.</param>
     public void WriteUInt8(byte value)
     {
         Span<byte> span = this.writer.GetSpan(1);
@@ -147,6 +218,10 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(1);
     }
 
+    /// <summary>
+    /// Writes a <see cref="short"/> as bytes, in big-endian byte order.
+    /// </summary>
+    /// <param name="value">The value.</param>
     public void WriteInt16(short value)
     {
         Span<byte> span = this.writer.GetSpan(2);
@@ -154,6 +229,10 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(2);
     }
 
+    /// <summary>
+    /// Writes a <see cref="ushort"/> as bytes, in big-endian byte order.
+    /// </summary>
+    /// <param name="value">The value.</param>
     public void WriteUInt16(ushort value)
     {
         Span<byte> span = this.writer.GetSpan(2);
@@ -161,6 +240,10 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(2);
     }
 
+    /// <summary>
+    /// Writes an <see cref="int"/> as bytes, in big-endian byte order.
+    /// </summary>
+    /// <param name="value">The value.</param>
     public void WriteInt32(int value)
     {
         Span<byte> span = this.writer.GetSpan(4);
@@ -168,6 +251,10 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(4);
     }
 
+    /// <summary>
+    /// Writes a <see cref="uint"/> as bytes, in big-endian byte order.
+    /// </summary>
+    /// <param name="value">The value.</param>
     public void WriteUInt32(uint value)
     {
         Span<byte> span = this.writer.GetSpan(4);
@@ -175,6 +262,10 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(4);
     }
 
+    /// <summary>
+    /// Writes a <see cref="long"/> as bytes, in big-endian byte order.
+    /// </summary>
+    /// <param name="value">The value.</param>
     public void WriteInt64(long value)
     {
         Span<byte> span = this.writer.GetSpan(8);
@@ -182,6 +273,10 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(8);
     }
 
+    /// <summary>
+    /// Writes a <see cref="ulong"/> as bytes, in big-endian byte order.
+    /// </summary>
+    /// <param name="value">The value.</param>
     public void WriteUInt64(ulong value)
     {
         Span<byte> span = this.writer.GetSpan(8);
@@ -189,8 +284,16 @@ public ref struct TinyhandRawWriter
         this.writer.Advance(8);
     }
 
+    /// <summary>
+    /// Writes a line feed (<c>\n</c>).
+    /// </summary>
     public void WriteLineFeed() => this.WriteUInt8(0x0A);
 
+    /// <summary>
+    /// Writes an integer as decimal text.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the text was written.</returns>
     public bool TryWriteInt64Text(long value)
     {
         Span<byte> span = this.writer.GetSpan(20);
@@ -204,6 +307,11 @@ public ref struct TinyhandRawWriter
         return false;
     }
 
+    /// <summary>
+    /// Writes an integer as decimal text.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the text was written.</returns>
     public bool TryWriteUInt64Text(ulong value)
     {
         Span<byte> span = this.writer.GetSpan(20);
@@ -217,6 +325,11 @@ public ref struct TinyhandRawWriter
         return false;
     }
 
+    /// <summary>
+    /// Writes a floating-point number as text that Tinyhand can read, including <c>double.NaN</c> and <c>double.PositiveInfinity</c>.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the text was written.</returns>
     public bool TryWriteSingleText(float value)
     {
         if (float.IsNaN(value))
@@ -251,6 +364,11 @@ public ref struct TinyhandRawWriter
         return false;
     }
 
+    /// <summary>
+    /// Writes a floating-point number as text that Tinyhand can read, including <c>double.NaN</c> and <c>double.PositiveInfinity</c>.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <returns><see langword="true"/> if the text was written.</returns>
     public bool TryWriteDoubleText(double value)
     {
         if (double.IsNaN(value))
@@ -285,6 +403,10 @@ public ref struct TinyhandRawWriter
         return false;
     }
 
+    /// <summary>
+    /// Writes an integer as a MessagePack value with a fixed size of 5 bytes.
+    /// </summary>
+    /// <param name="value">The value.</param>
     public void WriteMessagePackInt32(int value)
     {
         Span<byte> span = this.writer.GetSpan(5);

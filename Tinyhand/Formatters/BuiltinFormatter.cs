@@ -11,10 +11,18 @@ using Tinyhand.IO;
 namespace Tinyhand.Formatters;
 
 /// <summary>
-/// Provides serialization, deserialization, reconstruction, and cloning helpers for built-in types.
+/// Writes, reads, and copies arrays and lists of basic types. The methods are called by generated code.
 /// </summary>
+/// <remarks>
+/// Null is written as nil. The security limits of the reader are applied.
+/// </remarks>
 public static partial class Builtin
 {
+    /// <summary>
+    /// Writes an array of strings.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeStringArray(ref TinyhandWriter writer, string[]? value)
     {
@@ -32,6 +40,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of strings. Nil elements become empty strings.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static string[]? DeserializeStringArray(ref TinyhandReader reader)
     {
@@ -53,6 +66,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Copies an array of strings.
+    /// </summary>
+    /// <param name="value">The array, or null.</param>
+    /// <returns>The copy, or null if the array is null.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static string[]? CloneStringArray(string?[]? value)
     {
@@ -73,6 +91,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes an array of strings that can contain null.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The array, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeNullableStringArray(ref TinyhandWriter writer, string?[]? value)
     {
@@ -90,6 +113,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads an array of strings. Nil elements become empty strings.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The array, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static string[]? DeserializeNullableStringArray(ref TinyhandReader reader)
     {
@@ -111,6 +139,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Writes a list of strings.
+    /// </summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="value">The list, or null.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SerializeStringList(ref TinyhandWriter writer, List<string>? value)
     {
@@ -129,6 +162,11 @@ public static partial class Builtin
         }
     }
 
+    /// <summary>
+    /// Reads a list of strings. Nil elements become empty strings.
+    /// </summary>
+    /// <param name="reader">The reader.</param>
+    /// <returns>The list, or null if the value is nil.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static List<string>? DeserializeStringList(ref TinyhandReader reader)
     {

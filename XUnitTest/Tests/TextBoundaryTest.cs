@@ -147,6 +147,19 @@ public class TextBoundaryTest
         stack.TerminateIndent();
         Assert.False(stack.HasGroup);
 
+        // The end of the text closes the indented group in the brace, but neither the brace nor the groups around it.
+        stack.AddIndent();
+        stack.GetGroup();
+        stack.AddOpenBracket();
+        stack.GetGroup();
+        stack.AddIndent();
+        stack.GetGroup();
+        stack.TerminateIndent();
+        Assert.Equal((TinyhandAtomType.EndGroup, TinyhandAtomType.None), (stack.GetGroup(), stack.GetGroup()));
+        stack.TerminateIndent();
+        Assert.False(stack.HasGroup);
+        Assert.Equal(2, stack.Depth);
+
         static StackHolder Copy(TinyhandGroupStack stack) => new(stack);
     }
 

@@ -91,56 +91,6 @@ public class TextStructureTest
     }
 
     [Theory]
-    [InlineData("X = {A = 1, 2}, Y = 3", "82A15882A14101C002A15903")]
-    [InlineData("X = {A = , B = 2}, Y = 3", "82A15882A141C0A14202A15903")]
-    [InlineData("X = {A = 1, B = }, Y = 3", "82A15882A14101A142C0A15903")]
-    [InlineData("\"file\", path = \"a\", format =", "83C0A466696C65A470617468A161A6666F726D6174C0")]
-    [InlineData("Y = 3, Z =", "82A15903A15AC0")]
-    [InlineData("= 5", "81C005")]
-    [InlineData("{1}, Y = 3", "82C09101A15903")]
-    [InlineData("Y = &i32 3, &i32 Z = 4", "82A15903A15A04")]
-    [InlineData("Y = &i32 3, \"note\"", "82A15903C0A46E6F7465")] // A modifier is not the missing value.
-    [InlineData("&required Y = &i32 3, Z =", "82A15903A15AC0")]
-    public void MissingKeysAndValuesAreNil(string text, string binary)
-    {// The items after the missing one were shifted, so that they became values of other keys.
-        var utf8 = Encoding.UTF8.GetBytes(text);
-        Assert.Equal(binary, Convert.ToHexString(FromText(utf8, true)));
-        Assert.Equal("91" + binary, Convert.ToHexString(FromText(Encoding.UTF8.GetBytes("{" + text + "}"), true)));
-        Assert.Equal(binary, Convert.ToHexString(FromText(Encoding.UTF8.GetBytes("{" + text + "}"), false)));
-        if (!text.Contains("&i32 3"))
-        {
-            Assert.Equal(binary, ToBinary(TinyhandParser.Parse(text)));
-        }
-    }
-
-    [Theory]
-    [InlineData("a 1, b = 2", "82A16101A16202")]
-    [InlineData("a = 1, b, 2", "82A16101A16202")]
-    [InlineData("a = , 1, b = 2", "82A16101A16202")]
-    [InlineData("a = = 1, b = 2", "82A16101A16202")]
-    public void ItemsThatCanBePairedAreKeysAndValues(string text, string binary)
-    {// A missing or repeated equals sign has always been tolerated, as long as it does not shift the other items.
-        Assert.Equal(binary, Convert.ToHexString(FromText(Encoding.UTF8.GetBytes(text), true)));
-        Assert.Equal(binary, Convert.ToHexString(FromText(Encoding.UTF8.GetBytes("{" + text + "}"), false)));
-    }
-
-    [Fact]
-    public void ObjectsIgnoreMissingKeys()
-    {
-        var c = TinyhandSerializer.DeserializeFromString<TextOuterClass>("X = {A = 1, 2}\n\"comment\"\nY = 3\nZ =")!;
-        Assert.Equal((1, 0, 3, string.Empty), (c.X.A, c.X.B, c.Y, c.Z));
-
-        var exception = Assert.Throws<TinyhandException>(() => TinyhandSerializer.DeserializeFromString<TextOuterClass>("\"comment\"\nX = {A = 1, 2}\nY = text\nZ = 1"));
-        Assert.Contains("(Line:3 BytePosition:5)", exception.ToString());
-        exception = Assert.Throws<TinyhandException>(() => TinyhandSerializer.DeserializeFromString<TextOuterClass>("\"comment\"\nX = {A = 1, 2}\nZ = 1"));
-        Assert.Contains("(Line:3 BytePosition:5)", exception.ToString());
-
-        // The missing key itself is the error.
-        exception = Assert.Throws<TinyhandException>(() => TinyhandSerializer.DeserializeFromString<Dictionary<int, string>>("{1 = \"a\",\n  \"b\",\n  2 = \"c\"}"));
-        Assert.Contains("(Line:2 BytePosition:3)", exception.ToString());
-    }
-
-    [Theory]
     [InlineData("a", 195)]
     [InlineData("{x = 1}", 489)] // A group in between does not reset the limit.
     public void NestedAssignmentsAreLimited(string item, int position)
@@ -270,7 +220,7 @@ public class TextStructureTest
         var element = TinyhandParser.Parse(text, TinyhandParserOptions.ContextualInformation);
         var first = TinyhandComposer.ComposeToString(element, TinyhandComposeOption.UseContextualInformation);
         var element2 = TinyhandParser.Parse(first, TinyhandParserOptions.ContextualInformation);
-        Assert.Equal(ToBinary(element), ToBinary(element2));
+        Assert.Equal(TinyhandComposer.ComposeToString(element, TinyhandComposeOption.Simple), TinyhandComposer.ComposeToString(element2, TinyhandComposeOption.Simple));
         Assert.Equal(first, TinyhandComposer.ComposeToString(element2, TinyhandComposeOption.UseContextualInformation));
         foreach (var comment in new[] { "header", "footer", "# c", "/* b", "only a comment" })
         {

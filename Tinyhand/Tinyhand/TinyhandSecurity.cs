@@ -11,18 +11,29 @@ using Tinyhand.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Configures depth and size limits, collection comparer policies, and native value validation for deserialization.
+/// Specifies the limits and checks that are applied when data is deserialized. Instances are immutable: start with <see cref="TrustedData"/> or <see cref="UntrustedData"/>, and use the <c>With...</c> methods.
 /// </summary>
+/// <remarks>
+/// Set it with <see cref="TinyhandSerializerOptions.Security"/>. It has no effect on serialization, so data can be written that is too large to be read.<br/>
+/// The checks do not replace the validation of an application:
+/// constructors, setters, and callbacks run while the data is read, and value ranges are not checked.<br/>
+/// To support more key types with <see cref="HashCollisionResistant"/>, derive a class and override
+/// <see cref="GetHashCollisionResistantEqualityComparer{T}"/> and <see cref="Clone"/>.
+/// </remarks>
+/// <example>
+/// <code>
+/// var limits = TinyhandDeserializationLimits.UntrustedData with { MaximumCollectionLength = 200_000 };
+/// var options = TinyhandSerializerOptions.Standard with
+/// {
+///     Security = TinyhandSecurity.UntrustedData.WithLimits(limits),
+/// };
+/// </code>
+/// </example>
 public partial class TinyhandSecurity
 {
     /// <summary>
-    /// Gets an instance with finite resource limits and native value validation for data from trusted sources.
+    /// Gets the default policy, for data from trusted sources such as local files. It limits sizes and nesting, but it does not protect against attacks.
     /// </summary>
-    /// <remarks>
-    /// Preserves default collection comparers and support for custom and object keys.
-    /// Use <see cref="UntrustedData"/> when keys may be chosen by an adversary.
-    /// Limits can be adjusted with <see cref="WithLimits"/> and <see cref="WithMaximumObjectGraphDepth"/>.
-    /// </remarks>
     public static readonly TinyhandSecurity TrustedData = new TinyhandSecurity
     {
         ValidateNativeValues = true,
@@ -31,11 +42,12 @@ public partial class TinyhandSecurity
     };
 
     /// <summary>
-    /// Gets an instance preconfigured with protections applied with reasonable settings for deserializing untrusted msgpack sequences.
+    /// Gets the policy for data from a network or a user. All checks are enabled, and the size limits are lower than those of <see cref="TrustedData"/>.
     /// </summary>
     /// <remarks>
-    /// Hash-based collections with <see cref="object"/> keys are not supported.
-    /// Use a supported concrete key type, such as <see cref="string"/> or <see cref="int"/>.
+    /// The nesting limit is higher (500), because the free stack space is checked too.
+    /// For text, use <c>TinyhandSerializerOptions.ConvertToString with { Security = TinyhandSecurity.UntrustedData }</c>.<br/>
+    /// Dictionaries and sets with <see cref="object"/> keys, or with other key types that have no collision-resistant hash, cause an exception. See <see cref="GetHashCollisionResistantEqualityComparer{T}"/>.
     /// </remarks>
     public static readonly TinyhandSecurity UntrustedData = new TinyhandSecurity
     {
@@ -56,10 +68,9 @@ public partial class TinyhandSecurity
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="TinyhandSecurity"/> class
-    /// with properties copied from a provided template.
+    /// Initializes a new instance of the <see cref="TinyhandSecurity"/> class with the settings of another instance.
     /// </summary>
-    /// <param name="copyFrom">The template to copy from.</param>
+    /// <param name="copyFrom">The instance to copy.</param>
     protected TinyhandSecurity(TinyhandSecurity copyFrom)
     {
         if (copyFrom is null)
@@ -80,46 +91,60 @@ public partial class TinyhandSecurity
     }
 
     /// <summary>
-    /// Gets a value indicating whether data to be deserialized is untrusted and thus should not be allowed to create
-    /// dictionaries or other hash-based collections unless the hashed type has a hash collision resistant implementation available.
-    /// This can mitigate some denial of service attacks when deserializing untrusted data.
+    /// Gets a value indicating whether dictionaries and sets use hash codes that an attacker cannot predict. Unsupported key types are rejected. The value is true for <see cref="UntrustedData"/>.
     /// </summary>
-    /// <value>
-    /// The value is <c>false</c> for <see cref="TrustedData"/> and <c>true</c> for <see cref="UntrustedData"/>.
-    /// </value>
     public bool HashCollisionResistant { get; private set; }
 
     /// <summary>
-    /// Gets a value indicating whether native binary values are validated before use.
-    /// Enabled by both built-in policies independently of the collection comparer policy.
+    /// Gets a value indicating whether values that are copied from binary data without conversion, such as <see cref="decimal"/>, are validated. The value is true for both policies.
     /// </summary>
     public bool ValidateNativeValues { get; private set; }
 
-    /// <summary>Gets a value indicating whether malformed UTF-8 and incomplete or unsuccessful string conversions are rejected.</summary>
+    /// <summary>
+    /// Gets a value indicating whether invalid UTF-8, unknown enum names, and strings that cannot be converted completely are rejected. The value is true for <see cref="UntrustedData"/>.
+    /// </summary>
+    /// <remarks>
+    /// If it is false, unknown enum names are read as 0. Unknown names of members are never reported.
+    /// </remarks>
     public bool ValidateStringValues { get; private set; }
 
-    /// <summary>Gets a value indicating whether duplicate keys in dictionaries and duplicate known members in generated objects are rejected.</summary>
-    /// <remarks>Collections explicitly supporting multiple values per key retain their multimap semantics.</remarks>
+    /// <summary>
+    /// Gets a value indicating whether duplicate keys of dictionaries and objects are rejected. The value is true for <see cref="UntrustedData"/>.
+    /// </summary>
+    /// <remarks>
+    /// Collections that support several values per key are not affected.
+    /// </remarks>
     public bool RejectDuplicateKeys { get; private set; }
 
-    /// <summary>Gets a value indicating whether union discriminators not declared by the target schema are rejected.</summary>
+    /// <summary>
+    /// Gets a value indicating whether unknown keys of a union are rejected, instead of being read as null. The value is true for <see cref="UntrustedData"/>.
+    /// </summary>
     public bool RejectUnknownUnionTypes { get; private set; }
 
-    /// <summary>Gets a value indicating whether buffer APIs without a consumed-byte count require exactly one value.</summary>
-    /// <remarks>Reader and consumed-byte-count APIs support sequential values. Stream APIs retain first-value reading and rewind seekable streams. Compressed envelopes must contain one complete value.</remarks>
+    /// <summary>
+    /// Gets a value indicating whether bytes after the value are rejected. The value is true for <see cref="UntrustedData"/>.
+    /// </summary>
+    /// <remarks>
+    /// This applies to methods that read one value from a buffer. Methods that return the number of bytes, and methods that use a reader or a stream, can still read several values.
+    /// Text after a value is always rejected.
+    /// </remarks>
     public bool RequireCompleteInput { get; private set; }
 
-    /// <summary>Gets a value indicating whether entering a nested value checks the runtime's remaining execution stack in addition to graph depth.</summary>
-    /// <remarks>This guards ordinary formatter recursion; application code must still avoid excessive stack allocations and unchecked recursion.</remarks>
+    /// <summary>
+    /// Gets a value indicating whether the free stack space is checked before a nested value is read. The value is true for <see cref="UntrustedData"/>.
+    /// </summary>
     public bool CheckAvailableStack { get; private set; }
 
-    /// <summary>Gets a value indicating whether array-backed sorted collections sort buffered input before insertion to avoid quadratic shifting.</summary>
-    /// <remarks>The temporary buffer is charged to the collection storage budget.</remarks>
+    /// <summary>
+    /// Gets a value indicating whether the input of sorted collections is sorted before it is inserted, to avoid slow insertions. The value is true for <see cref="UntrustedData"/>.
+    /// </summary>
     public bool SortBeforeInsertion { get; private set; }
 
-    /// <summary>Copies this policy with buffered sorting before collection insertion enabled or disabled.</summary>
-    /// <param name="sortBeforeInsertion">Whether to sort array-backed ordered collection inputs before inserting them.</param>
-    /// <returns>The updated policy.</returns>
+    /// <summary>
+    /// Gets a policy with a new value of <see cref="SortBeforeInsertion"/>.
+    /// </summary>
+    /// <param name="sortBeforeInsertion">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
     public TinyhandSecurity WithSortBeforeInsertion(bool sortBeforeInsertion)
     {
         if (this.SortBeforeInsertion == sortBeforeInsertion)
@@ -132,9 +157,11 @@ public partial class TinyhandSecurity
         return clone;
     }
 
-    /// <summary>Copies this policy with remaining-stack checks enabled or disabled.</summary>
-    /// <param name="checkAvailableStack">Whether to check remaining execution stack before entering a nested value.</param>
-    /// <returns>The updated policy.</returns>
+    /// <summary>
+    /// Gets a policy with a new value of <see cref="CheckAvailableStack"/>.
+    /// </summary>
+    /// <param name="checkAvailableStack">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
     public TinyhandSecurity WithCheckAvailableStack(bool checkAvailableStack)
     {
         if (this.CheckAvailableStack == checkAvailableStack)
@@ -147,9 +174,11 @@ public partial class TinyhandSecurity
         return clone;
     }
 
-    /// <summary>Copies this policy with complete-input validation enabled or disabled.</summary>
-    /// <param name="requireCompleteInput">Whether a single-value buffer must be consumed completely.</param>
-    /// <returns>The updated policy.</returns>
+    /// <summary>
+    /// Gets a policy with a new value of <see cref="RequireCompleteInput"/>.
+    /// </summary>
+    /// <param name="requireCompleteInput">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
     public TinyhandSecurity WithRequireCompleteInput(bool requireCompleteInput)
     {
         if (this.RequireCompleteInput == requireCompleteInput)
@@ -162,9 +191,11 @@ public partial class TinyhandSecurity
         return clone;
     }
 
-    /// <summary>Copies this policy with strict string validation enabled or disabled.</summary>
-    /// <param name="validateStringValues">Whether to reject invalid UTF-8 and invalid string conversions.</param>
-    /// <returns>The updated policy.</returns>
+    /// <summary>
+    /// Gets a policy with a new value of <see cref="ValidateStringValues"/>.
+    /// </summary>
+    /// <param name="validateStringValues">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
     public TinyhandSecurity WithValidateStringValues(bool validateStringValues)
     {
         if (this.ValidateStringValues == validateStringValues)
@@ -177,9 +208,11 @@ public partial class TinyhandSecurity
         return clone;
     }
 
-    /// <summary>Copies this policy with duplicate-key rejection enabled or disabled.</summary>
-    /// <param name="rejectDuplicateKeys">Whether to reject duplicate dictionary and known object keys.</param>
-    /// <returns>The updated policy.</returns>
+    /// <summary>
+    /// Gets a policy with a new value of <see cref="RejectDuplicateKeys"/>.
+    /// </summary>
+    /// <param name="rejectDuplicateKeys">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
     public TinyhandSecurity WithRejectDuplicateKeys(bool rejectDuplicateKeys)
     {
         if (this.RejectDuplicateKeys == rejectDuplicateKeys)
@@ -192,9 +225,11 @@ public partial class TinyhandSecurity
         return clone;
     }
 
-    /// <summary>Copies this policy with unknown-union rejection enabled or disabled.</summary>
-    /// <param name="rejectUnknownUnionTypes">Whether to reject unknown union discriminators.</param>
-    /// <returns>The updated policy.</returns>
+    /// <summary>
+    /// Gets a policy with a new value of <see cref="RejectUnknownUnionTypes"/>.
+    /// </summary>
+    /// <param name="rejectUnknownUnionTypes">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
     public TinyhandSecurity WithRejectUnknownUnionTypes(bool rejectUnknownUnionTypes)
     {
         if (this.RejectUnknownUnionTypes == rejectUnknownUnionTypes)
@@ -208,22 +243,19 @@ public partial class TinyhandSecurity
     }
 
     /// <summary>
-    /// Gets the maximum depth of an object graph that may be deserialized.
+    /// Gets the maximum nesting depth of the data: 256 for <see cref="TrustedData"/>, and 500 for <see cref="UntrustedData"/>.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// This value can be reduced to avoid a stack overflow that would crash the process when deserializing a msgpack sequence designed to cause deep recursion.
-    /// A very short callstack on a thread with 1MB of total stack space might deserialize ~2000 nested arrays before crashing due to a stack overflow.
-    /// Since stack space occupied may vary by the kind of object deserialized, a conservative value for this property to defend against stack overflow attacks might be 500.
-    /// </para>
+    /// The limit protects against a stack overflow, which would terminate the process.
     /// </remarks>
     public int MaximumObjectGraphDepth { get; private set; } = int.MaxValue;
 
     /// <summary>
-    /// Gets a copy of these options with the <see cref="MaximumObjectGraphDepth"/> property set to a new value.
+    /// Gets a policy with a new value of <see cref="MaximumObjectGraphDepth"/>.
     /// </summary>
-    /// <param name="maximumObjectGraphDepth">The new value for the <see cref="MaximumObjectGraphDepth"/> property.</param>
-    /// <returns>The new instance; or the original if the value is unchanged.</returns>
+    /// <param name="maximumObjectGraphDepth">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative.</exception>
     public TinyhandSecurity WithMaximumObjectGraphDepth(int maximumObjectGraphDepth)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maximumObjectGraphDepth);
@@ -238,10 +270,10 @@ public partial class TinyhandSecurity
     }
 
     /// <summary>
-    /// Gets a copy of these options with the <see cref="HashCollisionResistant"/> property set to a new value.
+    /// Gets a policy with a new value of <see cref="HashCollisionResistant"/>.
     /// </summary>
-    /// <param name="hashCollisionResistant">The new value for the <see cref="HashCollisionResistant"/> property.</param>
-    /// <returns>The new instance; or the original if the value is unchanged.</returns>
+    /// <param name="hashCollisionResistant">The new value.</param>
+    /// <returns>The new policy, or this instance if the value is unchanged.</returns>
     public TinyhandSecurity WithHashCollisionResistant(bool hashCollisionResistant)
     {
         if (this.HashCollisionResistant == hashCollisionResistant)
@@ -255,25 +287,26 @@ public partial class TinyhandSecurity
     }
 
     /// <summary>
-    /// Gets an <see cref="IEqualityComparer{T}"/> that is suitable to use with a hash-based collection.
+    /// Gets the equality comparer for a dictionary or a set that is filled from the data. Custom formatters use it to create such collections.
     /// </summary>
-    /// <typeparam name="T">The type of key that will be hashed in the collection.</typeparam>
-    /// <returns>The <see cref="IEqualityComparer{T}"/> to use.</returns>
-    /// <remarks>
-    /// When <see cref="HashCollisionResistant"/> is active, this will be a collision resistant instance which may reject certain key types.
-    /// The default implementation rejects <see cref="object"/> keys regardless of their runtime type.
-    /// When <see cref="HashCollisionResistant"/> is not active, this will be <see cref="EqualityComparer{T}.Default"/>.
-    /// </remarks>
+    /// <typeparam name="T">The type of the keys.</typeparam>
+    /// <returns>A collision-resistant comparer if <see cref="HashCollisionResistant"/> is true; otherwise, <see cref="EqualityComparer{T}.Default"/>.</returns>
+    /// <exception cref="TypeAccessException"><see cref="HashCollisionResistant"/> is true, and the key type is not supported.</exception>
     public IEqualityComparer<T> GetEqualityComparer<T>()
     {
         return this.HashCollisionResistant ? this.GetHashCollisionResistantEqualityComparer<T>() : EqualityComparer<T>.Default;
     }
 
     /// <summary>
-    /// Returns a hash collision resistant equality comparer.
+    /// Gets a comparer whose hash codes cannot be predicted by an attacker. Override this method to support more key types.
     /// </summary>
-    /// <typeparam name="T">The type of key that will be hashed in the collection.</typeparam>
-    /// <returns>A hash collision resistant equality comparer.</returns>
+    /// <typeparam name="T">The type of the keys.</typeparam>
+    /// <returns>The comparer.</returns>
+    /// <exception cref="TypeAccessException">The key type is not supported.</exception>
+    /// <remarks>
+    /// Supported types are integers up to 64 bits, <see cref="bool"/>, <see cref="char"/>, <see cref="float"/>, <see cref="double"/>, <see cref="string"/>, <see cref="Guid"/>,
+    /// <see cref="DateTime"/>, <see cref="DateTimeOffset"/>, and enums with an underlying type of up to 32 bits.
+    /// </remarks>
     protected virtual IEqualityComparer<T> GetHashCollisionResistantEqualityComparer<T>()
     {
         IEqualityComparer<T>? result = null;
@@ -326,18 +359,26 @@ public partial class TinyhandSecurity
     }
 
     /// <summary>
-    /// Checks the depth of the deserializing graph and increments it by 1.
+    /// Checks the nesting depth, and increments <see cref="TinyhandReader.Depth"/>. Custom formatters call this method before they read nested values.
     /// </summary>
-    /// <param name="reader">The reader that is involved in deserialization.</param>
+    /// <param name="reader">The reader that provides the data.</param>
+    /// <exception cref="InsufficientExecutionStackException">The depth exceeds <see cref="MaximumObjectGraphDepth"/>, or there is not enough stack space.</exception>
     /// <remarks>
-    /// Callers should decrement <see cref="TinyhandReader.Depth"/> after exiting that edge in the graph.
+    /// Decrement <see cref="TinyhandReader.Depth"/> after the nested values are read. A formatter that only calls another formatter for the same value does not need this method.
     /// </remarks>
-    /// <exception cref="InsufficientExecutionStackException">Thrown if <see cref="TinyhandReader.Depth"/> is already at or exceeds <see cref="MaximumObjectGraphDepth"/>, or the enabled runtime stack check fails.</exception>
-    /// <remarks>
-    /// Rather than wrap the body of every <see cref="ITinyhandFormatter{T}.Deserialize"/> method,
-    /// this should wrap *calls* to these methods. They need not appear in pure "thunk" methods that simply delegate the deserialization to another formatter.
-    /// In this way, we can avoid repeatedly incrementing and decrementing the counter when deserializing each element of a collection.
-    /// </remarks>
+    /// <example>
+    /// <code>
+    /// options.Security.IncrementDepth(ref reader);
+    /// try
+    /// {
+    ///     // Read the nested values.
+    /// }
+    /// finally
+    /// {
+    ///     reader.Depth--;
+    /// }
+    /// </code>
+    /// </example>
     public void IncrementDepth(ref TinyhandReader reader)
     {
         if (reader.Depth >= this.MaximumObjectGraphDepth)
@@ -354,11 +395,9 @@ public partial class TinyhandSecurity
     }
 
     /// <summary>
-    /// Creates a new instance that is a copy of this one.
+    /// Creates a copy of this instance. A derived class must override this method and return an instance of its own type.
     /// </summary>
-    /// <remarks>
-    /// Derived types should override this method to instantiate their own derived type.
-    /// </remarks>
+    /// <returns>The copy.</returns>
     protected virtual TinyhandSecurity Clone() => new TinyhandSecurity(this);
 
     /// <summary>

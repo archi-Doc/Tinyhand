@@ -15,58 +15,213 @@ using System.Text;
 
 namespace Tinyhand;
 
+/// <summary>
+/// Specifies the type of a token of Tinyhand text.
+/// </summary>
 public enum TinyhandAtomType
 {
+    /// <summary>
+    /// There is no token.
+    /// </summary>
     None, // None
+
+    /// <summary>
+    /// A separator: <c>,</c> or <c>;</c>.
+    /// </summary>
     Separator, // , ;
+
+    /// <summary>
+    /// A line break. It is returned only if contextual information is read.
+    /// </summary>
     LineFeed, // \n
+
+    /// <summary>
+    /// The start of a group: <c>{</c>, or a deeper indentation.
+    /// </summary>
     StartGroup, // {
+
+    /// <summary>
+    /// The end of a group: <c>}</c>, or a smaller indentation.
+    /// </summary>
     EndGroup, // }
+
+    /// <summary>
+    /// An identifier, such as <c>name</c>.
+    /// </summary>
     Identifier, // objectA
+
+    /// <summary>
+    /// An identifier that starts with <c>@</c>. The value does not contain this character.
+    /// </summary>
     SpecialIdentifier, // @mode
+
+    /// <summary>
+    /// A modifier, such as <c>&amp;i32</c>. The type is <see cref="TinyhandUtf8Reader.ValueModifierType"/>.
+    /// </summary>
     Modifier, // &i32, &key(1), &required
+
+    /// <summary>
+    /// An assignment: <c>=</c>.
+    /// </summary>
     Assignment, // =
+
+    /// <summary>
+    /// A comment: <c>// text</c>, <c># text</c>, or <c>/* text */</c>.
+    /// </summary>
     Comment, // // comment
+
+    /// <summary>
+    /// Binary data as Base64Url text, such as <c>b"AQID"</c>.
+    /// </summary>
     Binary, // b"Base64"
+
+    /// <summary>
+    /// A quoted string.
+    /// </summary>
     String, // "text"
+
+    /// <summary>
+    /// An integer that fits in a <see cref="long"/>.
+    /// </summary>
     Long, // -123(long)
+
+    /// <summary>
+    /// An integer that fits only in a <see cref="ulong"/>.
+    /// </summary>
     ULong, // 123(ulong)
+
+    /// <summary>
+    /// A floating-point number.
+    /// </summary>
     Double, // 1.23(double)
+
+    /// <summary>
+    /// The value <c>null</c>.
+    /// </summary>
     Null, // null
+
+    /// <summary>
+    /// The value <c>true</c>.
+    /// </summary>
     True, // true
+
+    /// <summary>
+    /// The value <c>false</c>.
+    /// </summary>
     False, // false
 }
 
+/// <summary>
+/// Specifies a modifier of Tinyhand text. Modifiers are parsed, but they have no effect when text is converted to a value.
+/// </summary>
 public enum TinyhandModifierType
 {
+    /// <summary>
+    /// There is no modifier.
+    /// </summary>
     None,
+
+    /// <summary>
+    /// The modifier <c>&amp;bool</c>.
+    /// </summary>
     Bool,
+
+    /// <summary>
+    /// The modifier <c>&amp;i32</c>.
+    /// </summary>
     I32,
+
+    /// <summary>
+    /// The modifier <c>&amp;i64</c>.
+    /// </summary>
     I64,
+
+    /// <summary>
+    /// The modifier <c>&amp;u32</c>.
+    /// </summary>
     U32,
+
+    /// <summary>
+    /// The modifier <c>&amp;u64</c>.
+    /// </summary>
     U64,
+
+    /// <summary>
+    /// The modifier <c>&amp;single</c>.
+    /// </summary>
     Single,
+
+    /// <summary>
+    /// The modifier <c>&amp;double</c>.
+    /// </summary>
     Double,
+
+    /// <summary>
+    /// The modifier <c>&amp;string</c>.
+    /// </summary>
     String,
+
+    /// <summary>
+    /// The modifier <c>&amp;key</c>.
+    /// </summary>
     Key,
+
+    /// <summary>
+    /// The modifier <c>&amp;array</c>.
+    /// </summary>
     Array,
+
+    /// <summary>
+    /// The modifier <c>&amp;map</c>.
+    /// </summary>
     Map,
+
+    /// <summary>
+    /// The modifier <c>&amp;required</c>.
+    /// </summary>
     Required,
+
+    /// <summary>
+    /// The modifier <c>&amp;optional</c>.
+    /// </summary>
     Optional,
 }
 
 /// <summary>
-/// Identifies a line and byte position in UTF-8 Tinyhand text.
+/// A position in UTF-8 text.
 /// </summary>
 public struct TinyhandUtf8LinePosition
 {
+    /// <summary>
+    /// The number of the line. The first line is 1.
+    /// </summary>
     public int LineNumber;
+
+    /// <summary>
+    /// The position in the line, in bytes. The first byte is 1.
+    /// </summary>
     public int BytePositionInLine;
 }
 
 /// <summary>
-/// Reads tokens and source positions from UTF-8 Tinyhand text.
+/// Splits UTF-8 text into tokens (atoms). Use it only if you need single tokens. To get a syntax tree, use <see cref="TinyhandParser"/>.
 /// </summary>
+/// <remarks>
+/// Call <see cref="Read"/> until it returns false. The properties of the current token are valid until the next call.<br/>
+/// Only the tokens are checked: open braces, missing keys, and missing values are not reported.
+/// </remarks>
+/// <example>
+/// <code>
+/// var reader = new TinyhandUtf8Reader(utf8);
+/// while (reader.Read())
+/// {
+///     if (reader.AtomType == TinyhandAtomType.String)
+///     {
+///         Console.WriteLine($"{reader.AtomLineNumber}: {reader.ValueString}");
+///     }
+/// }
+/// </code>
+/// </example>
 public ref struct TinyhandUtf8Reader
 {
     private const int InitialLinePosition = 1;
@@ -74,28 +229,52 @@ public ref struct TinyhandUtf8Reader
     private const int BytePositionMask = ~LineFeedFlag;
     private const int MinimumUnescapeBufferLength = 64;
 
+    /// <summary>
+    /// Gets a value indicating whether the current position is at the end of the text.
+    /// </summary>
     public bool End => this.Position >= this.Length;
 
+    /// <summary>
+    /// Gets the length of the text in bytes, without the byte order mark.
+    /// </summary>
     public int Length => this.buffer.Length;
 
+    /// <summary>
+    /// Gets the number of bytes after the current position.
+    /// </summary>
     public int Remaining => this.buffer.Length - this.Position;
 
+    /// <summary>
+    /// Gets the byte at the current position. Check <see cref="End"/> first.
+    /// </summary>
     public byte Current => this.buffer[this.Position];
 
+    /// <summary>
+    /// Gets the type of the current token.
+    /// </summary>
     public TinyhandAtomType AtomType { get; private set; }
 
+    /// <summary>
+    /// Gets the number of the line where the current token starts. The first line is 1. Separators and line breaks do not change it.
+    /// </summary>
     public int AtomLineNumber { get; private set; }
 
+    /// <summary>
+    /// Gets the position in the line where the current token starts, in bytes. The first byte is 1. Separators and line breaks do not change it.
+    /// </summary>
     public int AtomBytePositionInLine { get; private set; }
 
     /// <summary>
-    /// Gets the value of the current atom.<br/>
-    /// The span is only valid until the next call to <see cref="Read"/>: it either points into the
-    /// source buffer, or, for a string containing escape sequences, into a buffer reused by the reader.
-    /// Copy it if it has to outlive the current atom.
+    /// Gets the content of the current token as UTF-8 text. Strings are unescaped, and binary data is Base64Url text.
     /// </summary>
+    /// <remarks>
+    /// The span is valid until the next call of <see cref="Read"/>. Copy it if it is needed longer.
+    /// </remarks>
     public ReadOnlySpan<byte> ValueSpan { get; private set; }
 
+    /// <summary>
+    /// Gets the modifier if the current token is a <see cref="TinyhandAtomType.Modifier"/>.
+    /// </summary>
     public TinyhandModifierType ValueModifierType { get; private set; }
 
     /// <summary>
@@ -104,18 +283,30 @@ public ref struct TinyhandUtf8Reader
     /// </summary>
     private byte[]? unescapeBuffer;
 
+    /// <summary>
+    /// Gets <see cref="ValueSpan"/> as a string. Each call creates a new string.
+    /// </summary>
     public string ValueString => Encoding.UTF8.GetString(this.ValueSpan);
 
+    /// <summary>
+    /// Gets the value of a <see cref="TinyhandAtomType.Long"/> token. For a <see cref="TinyhandAtomType.String"/> token, the value is 1 if the string is enclosed in triple quotation marks.
+    /// </summary>
     public long ValueLong { get; private set; }
 
+    /// <summary>
+    /// Gets the value of a <see cref="TinyhandAtomType.ULong"/> token.
+    /// </summary>
     public ulong ValueULong { get; private set; }
 
+    /// <summary>
+    /// Gets the value of a <see cref="TinyhandAtomType.Double"/> token.
+    /// </summary>
     public double ValueDouble { get; private set; }
 
     /// <summary>
-    /// Gets the decoded binary of a <see cref="TinyhandAtomType.Binary"/> atom.<br/>
-    /// The Base64 text is decoded on the first access so that a consumer that decodes <see cref="ValueSpan"/> itself does not allocate.
+    /// Gets the decoded data of a <see cref="TinyhandAtomType.Binary"/> token, or null for other tokens. The data is decoded when the property is read for the first time.
     /// </summary>
+    /// <exception cref="TinyhandException">The text is not valid Base64Url.</exception>
     public byte[]? ValueBinary
     {
         get
@@ -137,8 +328,14 @@ public ref struct TinyhandUtf8Reader
 
     private byte[]? valueBinary;
 
+    /// <summary>
+    /// Gets the number of the line of the current position. The first line is 1.
+    /// </summary>
     public int LineNumber => this.lineNumber;
 
+    /// <summary>
+    /// Gets the current position in the line, in bytes. The first byte is 1.
+    /// </summary>
     public int BytePositionInLine => this.bytePositionInLine & BytePositionMask;
 
     private ReadOnlySpan<byte> buffer;
@@ -147,6 +344,11 @@ public ref struct TinyhandUtf8Reader
     private int lineNumber;
     private int bytePositionInLine;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TinyhandUtf8Reader"/> struct.
+    /// </summary>
+    /// <param name="utf8Data">The UTF-8 text. It must not change while the reader is used. A byte order mark is ignored.</param>
+    /// <param name="readContextualInformation"><see langword="true"/> to return line breaks as tokens. Comments are always returned.</param>
     public TinyhandUtf8Reader(ReadOnlySpan<byte> utf8Data, bool readContextualInformation = false)
         : this(utf8Data, readContextualInformation, false)
     {
@@ -185,8 +387,16 @@ public ref struct TinyhandUtf8Reader
 
     private int _position;
 
+    /// <summary>
+    /// Gets the current position in the text, in bytes. The first position is 0.
+    /// </summary>
     public int Position => this._position;
 
+    /// <summary>
+    /// Moves the current position. Use it only to skip text that is not Tinyhand text.
+    /// </summary>
+    /// <param name="difference">The number of bytes. They must be on the current line.</param>
+    /// <returns>The new position.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int AddPosition(int difference)
     {
@@ -351,9 +561,10 @@ public ref struct TinyhandUtf8Reader
     }
 
     /// <summary>
-    /// Read one tinyhand symbol at a time.
+    /// Reads the next token.
     /// </summary>
-    /// <returns>True if the read is successful. False if no data is available (AtomType is set to None).</returns>
+    /// <returns><see langword="true"/> if a token was read; <see langword="false"/> at the end of the text.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
     public bool Read()
     {
         this.AtomType = this.groupStack.GetGroup();
@@ -893,6 +1104,11 @@ Unexpected_Symbol:
         return false;
     }
 
+    /// <summary>
+    /// Determines whether text contains characters that cannot be a part of an identifier. Such text must be quoted.
+    /// </summary>
+    /// <param name="utf8">The UTF-8 text.</param>
+    /// <returns><see langword="true"/> if there is such a character; otherwise, <see langword="false"/>.</returns>
     public static bool HasDelimiter(scoped ReadOnlySpan<byte> utf8)
     {
         ReadOnlySpan<byte> table = TinyhandConstants.FirstByteTable;
