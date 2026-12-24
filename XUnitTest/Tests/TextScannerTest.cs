@@ -149,9 +149,12 @@ public class TextScannerTest
         Assert.Throws<TinyhandException>(() => FromText(Encoding.UTF8.GetBytes("{" + braces + "}")));
         Assert.Throws<TinyhandException>(() => TinyhandParser.Parse("{" + braces + "}"));
 
-        // The brackets of the groups that are still open are closed at the end of the text.
-        Assert.Equal("92019102", Convert.ToHexString(FromText("1, {2"u8.ToArray())));
-        Assert.Equal("9101", Convert.ToHexString(FromText("{1"u8.ToArray(), false)));
+        // The last close brace is missing, so that the first open brace has no match.
+        foreach (var omitTopLevelBracket in new[] { true, false })
+        {
+            var exception = Assert.Throws<TinyhandException>(() => FromText(Encoding.UTF8.GetBytes(braces[..^1]), omitTopLevelBracket));
+            Assert.Equal("Line: 1, Byte Position: 1, Open brace without a matching close brace.", exception.Message);
+        }
     }
 
     private static byte[] FromText(byte[] utf8, bool omitTopLevelBracket = true)

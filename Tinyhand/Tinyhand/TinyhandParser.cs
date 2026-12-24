@@ -172,8 +172,9 @@ public static class TinyhandParser
             ProcessPreviousElement();
 
             if (this.ElementStack.Count != 1)
-            {
-                reader.ThrowException("Group depth should be 0 at the end of the data.");
+            {// The groups that are opened by the indentation have been closed, so the innermost group has the open brace.
+                var group = this.ElementStack.Peek();
+                throw new TinyhandException($"Line: {group.LineNumber}, Byte Position: {group.BytePositionInLine}, Open brace without a matching close brace.");
             }
 
             return this.ElementStack.Peek();

@@ -82,13 +82,12 @@ public static partial class TinyhandTreeConverter
     }
 
     /// <summary>
-    /// The entries of the open groups. The first entry is the top level group, whose brackets are omitted or do not exist.<br/>
-    /// An entry consists of (header position &lt;&lt; 32) | (item count &lt;&lt; 1) | (assignment found ? 1 : 0). The group stack of the text limits the depth.
+    /// The open groups. The first entry is the top level group, whose brackets are omitted or do not exist. The group stack of the text limits the depth.
     /// </summary>
     [InlineArray(TinyhandGroupStack.MaxDepth + 1)]
-    private struct GroupEntries
+    private struct OpenGroups
     {
-        private long entry;
+        private OpenGroup group;
     }
 
     /// <summary>
@@ -98,7 +97,8 @@ public static partial class TinyhandTreeConverter
     /// It keeps the few variables that change with every token in registers. For this reason, scans and rare tokens are separate methods,
     /// and an error has no position (<see cref="FromUtf8ToBinary(ReadOnlySpan{byte}, bool, ref BinaryBuffer)"/> takes the message from the reader).
     /// </summary>
-    private static void FromUtf8ToBinaryFast(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
+    /// <returns><see langword="false"/> if a brace is not closed, or if a group has equals signs, but not every item is "key = value".</returns>
+    private static bool FromUtf8ToBinaryFast(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
     {
         if (utf8.StartsWith(TinyhandConstants.Utf8Bom))
         { // Ignore UTF-8 BOM
@@ -114,9 +114,9 @@ public static partial class TinyhandTreeConverter
 
         var array = buffer.Array;
         var position = 0; // The position in the binary.
-        Unsafe.SkipInit(out GroupEntries groups);
-        groups[0] = 0;
-        var depth = 0;
+        Unsafe.SkipInit(out OpenGroups groups);
+        ref var group = ref groups[0]; // The innermost group.
+        group = default;
 
         byte b;
         byte cls;
@@ -208,7 +208,12 @@ Dispatch:
                 goto Group;
 
             case CharClass.EqualsSign: // =
-                Top(ref groups, depth) = AddAssignment(Top(ref groups, depth));
+                if (!group.HasKey)
+                {
+                    return false;
+                }
+
+                group.AssignmentCount++;
                 p++;
                 goto Loop;
 
@@ -397,7 +402,7 @@ WriteString:
         position += count;
 
 ItemWritten:
-        Top(ref groups, depth) += 2;
+        group.ItemCount++;
         goto Loop;
 
 Group:
@@ -407,32 +412,40 @@ Group:
             if (groupStack.GetGroup() == TinyhandAtomType.StartGroup)
             {
                 array = EnsureCapacity(ref buffer, array, position, 1);
-                groups[++depth] = (long)position << 32;
+                group = ref Unsafe.Add(ref group, 1);
+                group.HeaderPosition = position;
+                group.ItemCount = 0;
+                group.AssignmentCount = 0;
                 position++;
             }
             else
             {// EndGroup
-                array = FinalizeGroup(groups[depth--], ref buffer, array, ref position, null);
-                Top(ref groups, depth) += 2;
+                if (!group.IsRegular)
+                {
+                    return false;
+                }
+
+                array = FinalizeGroup(in group, ref buffer, array, ref position, null);
+                group = ref Unsafe.Subtract(ref group, 1);
+                group.ItemCount++;
             }
         }
         while (groupStack.HasGroup);
         goto Loop;
 
 Done:
-// Unclosed groups are closed at the end of the data.
-        while (depth > 0)
-        {
-            array = FinalizeGroup(groups[depth--], ref buffer, array, ref position, null);
-            Top(ref groups, depth) += 2;
+        if (!Unsafe.AreSame(ref group, ref groups[0]) || !group.IsRegular)
+        {// The groups that are opened by the indentation have been closed, so a brace is open.
+            return false;
         }
 
         if (omitTopLevelBracket)
         {
-            array = FinalizeGroup(groups[0], ref buffer, array, ref position, null);
+            array = FinalizeGroup(in group, ref buffer, array, ref position, null);
         }
 
         buffer.Length = position;
+        return true;
     }
 
     /// <summary>
@@ -799,13 +812,6 @@ Done:
         result = negative ? -(long)value : (long)value;
         return true;
     }
-
-    /// <summary>
-    /// Gets the entry of the innermost group.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ref long Top(ref GroupEntries groups, int depth)
-        => ref Unsafe.Add(ref Unsafe.As<GroupEntries, long>(ref groups), depth);
 
     /// <summary>
     /// Copies bytes that are usually few (an identifier or a key) without the overhead of a memmove call.

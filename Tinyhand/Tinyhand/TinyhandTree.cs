@@ -923,6 +923,9 @@ public class Assignment : Element
 /// <summary>
 /// A list of elements: <c>{ ... }</c>. A group with assignments represents an object or a map, and a group with other elements represents an array.
 /// </summary>
+/// <remarks>
+/// A group can contain both, such as <c>{ "file", path = "a" }</c>, but then it cannot be converted to a value or to binary data.
+/// </remarks>
 /// <example>
 /// <code>
 /// var group = new Group();

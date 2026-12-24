@@ -401,10 +401,11 @@ Map = { a = 1, "key 2" = 2 }
 - Line breaks, spaces, `,`, and `;` separate items.
 - Write strings in quotation marks. They are optional only for simple strings, such as `localhost` or `C:\temp`. Strings with spaces or one of `" ' # & ( ) , / ; = { }`, strings that look like numbers (`10.0.0.1`, `2025-01-01`), and `true`, `false`, and `null` need them.
 - Objects, arrays, lists, and maps are groups. The braces around the whole text are omitted for `[TinyhandObject]` types only: write `Port = 80`, not `{ Port = 80 }`. Other types need them, such as `{ 1, 2, 3 }` for `List<int>`.
+- If a group contains a `=`, every item in it must be `key = value`.
 - Up to 48 groups can be nested.
 - Empty text is read as an object with default values. A null object is written as `null`, which cannot be read back, so do not write null objects as text.
 - Indent with two spaces per level. Tabs and odd numbers of spaces are errors, also inside braces.
-- Start the first item in the first column. Spaces or a `/* */` comment in front of an item count as indentation: the item becomes a nested group, and its value is lost without an error.
+- Start the first item in the first column. Spaces or a `/* */` comment in front of an item count as indentation: the item becomes a nested group, which is usually an error.
 - Keys are case-sensitive. Enum names are not.
 - Hexadecimal numbers and digit separators are not supported.
 - A member whose type implements `Arc.IStringConvertible<T>` is written as a string in text, and in its usual form in binary data.
@@ -412,10 +413,11 @@ Map = { a = 1, "key 2" = 2 }
 
 Read text with the options that were used to write it. In particular, text written with `ConvertToStrictString` must be read with `ConvertToStrictString`.
 
-**Errors.** Syntax errors have the position in `Message` (`Line: 3, Byte Position: 2, ...`). Values of a wrong type have it in `InnerException.Message` (`... (Line:1 BytePosition:8)`). Some errors, such as numbers that are too large, have no position. These mistakes are **not** reported:
+**Errors.** Syntax errors, such as a missing `=` or an unclosed brace, have the position in `Message` (`Line: 3, Byte Position: 2, ...`). Values of a wrong type have it in `InnerException.Message` (`... (Line:1 BytePosition:8)`). Some errors, such as numbers that are too large, have no position. These mistakes are **not** reported:
 
-- Unknown keys, duplicate keys, and items without `=` in an object. For example, `Host = my server` is read as `my`, and `Port : 80` has no effect.
-- Unclosed braces. To check them, call `TinyhandParser.Parse(utf8)`, which throws an exception.
+- Unknown keys and duplicate keys. `UntrustedData` rejects duplicate keys.
+- Extra values of an object with integer keys.
+- Missing quotation marks in a list: `{ my tag }` is read as two strings. In an object, `Host = my server` is an error.
 - Unknown enum names, which are read as 0. To reject them, use `ConvertToString with { Security = TinyhandSecurity.TrustedData.WithValidateStringValues(true) }`.
 
 ### Syntax trees
@@ -446,6 +448,7 @@ string document = TinyhandComposer.ComposeToString(tree, TinyhandComposeOption.U
 - The layout can change: indented groups are written with braces, and all line breaks become `\n`.
 - A name in quotation marks is a `StringValue`, and other names are `IdentifierValue`. Methods such as `TryGetRightStringValue` find only the latter. To create a name with spaces, use `StringValue`.
 - `TinyhandSerializer.DeserializeFromElement<T>` converts a tree to an object, and `TinyhandTreeConverter` converts between trees, text, and binary data.
+- A tree can also contain groups that mix values and `key = value`, such as `{ "file", path = "a" }`. They cannot be converted to an object or to binary data.
 
 ## Streams, buffers, and compression
 
@@ -526,7 +529,7 @@ The limits apply to **reading only**. Larger data is written without an error, b
 | `ValidateStringValues` | Rejects invalid UTF-8, invalid enum names, and strings that cannot be converted completely. |
 | `RejectDuplicateKeys` | Rejects duplicate keys of maps and objects. |
 | `RejectUnknownUnionTypes` | Rejects unknown union keys instead of returning null. |
-| `RequireCompleteInput` | Rejects extra bytes after the value. Streams, readers, and `out bytesRead` still allow them. |
+| `RequireCompleteInput` | Rejects extra bytes after the value. Streams, readers, and `out bytesRead` still allow them. Text after a value is always rejected. |
 | `CheckAvailableStack` | Checks the free stack space before reading a nested value. |
 | `SortBeforeInsertion` | Sorts the input before filling a sorted collection, to avoid slow insertions. |
 
@@ -729,7 +732,7 @@ dotnet run --project TinyhandProcessor/TinyhandProcessor.csproj -- script.tinyha
 - `Serialize<Base>(derived)` writes only the members of `Base`. Use a union to keep the derived type.
 - A union type that is not listed is written as nil without an error.
 - `[MaxLength]` cuts values without an error.
-- Some mistakes in text are not reported. See [Text format](#text-format).
+- Unknown keys and a few other mistakes in text are not reported. See [Text format](#text-format).
 - The limits of `TinyhandSecurity` apply to reading only, so data can be written that is too large to be read.
 - References are not tracked. An object that is referenced twice is written twice. A **circular reference overflows the stack** and terminates the process.
 - After reading, a member of an interface type can have another concrete type. For example, `IEnumerable<int>` returns an array.
@@ -776,8 +779,9 @@ Exceptions, usually as the `InnerException` of `TinyhandException`:
 | Exception or message | Cause and solution |
 | --- | --- |
 | `FormatterNotRegisteredException` | The type has no `[TinyhandObject]`, or it is a generic type that needs `[assembly: TinyhandRegister]`. |
-| `TinyhandUnexpectedCodeException` | The data does not match the type: a wrong type, other keys (integer or string), or LZ4 data that is read without `Lz4`. |
+| `TinyhandUnexpectedCodeException` | The data does not match the type: a wrong type, other keys (integer or string), or LZ4 data that is read without `Lz4`. In text, the whole object is in braces, or it has no `=`. |
 | `Unexpected element type` | A value in the text has a wrong type, or the braces of a group are missing. |
+| `Every item of this group must be "key = value"`, `The text has more than one value` | Quotation marks, a `=`, or braces are missing in the text, or there are spaces in front of the first item. |
 | `The indent must be even` | The text uses tabs or an odd number of spaces. |
 | `The maximum indentation depth (48) has been reached` | The text has too many nested groups. Use binary data. |
 | `... exceeds the ... limit`, `... exceeds the maximum ... length` | The data is larger than the [limits](#untrusted-data). |

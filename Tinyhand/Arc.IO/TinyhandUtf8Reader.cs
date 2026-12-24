@@ -207,7 +207,8 @@ public struct TinyhandUtf8LinePosition
 /// Splits UTF-8 text into tokens (atoms). Use it only if you need single tokens. To get a syntax tree, use <see cref="TinyhandParser"/>.
 /// </summary>
 /// <remarks>
-/// Call <see cref="Read"/> until it returns false. The properties of the current token are valid until the next call.
+/// Call <see cref="Read"/> until it returns false. The properties of the current token are valid until the next call.<br/>
+/// Only the tokens are checked: open braces, missing keys, and missing values are not reported.
 /// </remarks>
 /// <example>
 /// <code>

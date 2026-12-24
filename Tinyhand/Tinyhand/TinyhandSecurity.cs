@@ -126,6 +126,7 @@ public partial class TinyhandSecurity
     /// </summary>
     /// <remarks>
     /// This applies to methods that read one value from a buffer. Methods that return the number of bytes, and methods that use a reader or a stream, can still read several values.
+    /// Text after a value is always rejected.
     /// </remarks>
     public bool RequireCompleteInput { get; private set; }
 

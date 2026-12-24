@@ -93,6 +93,20 @@ public class Utf8ToBinaryTest
         "a\n    b",
         "a\n  b\n c",
         "a\n   b",
+        "a = 1, b",
+        "a = 1, b 2",
+        "a b = 1",
+        "a = , b = 1",
+        "a =\nb = 1",
+        "a = b = 1",
+        "a == 1",
+        "= 1",
+        "a =",
+        "a = {b = 1, 2}\nc = )",
+        "a = {b =\n    1",
+        "{\n  a =\n    b = {\n      c =\n        1",
+        "{1}, {2",
+        "{a = 1}, b = 2",
     ];
 
     private static readonly string[] Words = ["abc", "a b", "null", "true", "12", "", "x\"y", "日本", "a=b", "{c}", "&i32", "@id", "b\"aa\"", "-1.5", "e", "1e5", "tab\t", "lf\n", "//c", "#h", "a,b", "'q'"];
@@ -162,6 +176,106 @@ public class Utf8ToBinaryTest
         }
     }
 
+    [Fact]
+    public void RandomItems()
+    {// The text is valid if all braces match, and if a group with equals signs consists of "key = value" only.
+        var random = new Random(20261224);
+        string[] tokens = ["a", "1", "\"b\"", "null", "=", "=", "{", "}", "&i32", "{}"];
+        var count = 0;
+        for (var i = 0; i < 20_000; i++)
+        {
+            var items = new List<string>();
+            AddItems(items, 0);
+            for (var n = random.Next(3); n > 0; n--)
+            {// Mistakes
+                var index = random.Next(items.Count + 1);
+                if (random.Next(2) == 0 && index < items.Count)
+                {
+                    items.RemoveAt(index);
+                }
+                else
+                {
+                    items.Insert(index, tokens[random.Next(tokens.Length)]);
+                }
+            }
+
+            var utf8 = Encoding.UTF8.GetBytes(string.Join(' ', items));
+            Compare(utf8);
+            var result = Run(utf8, true, false);
+            if (IsValid(items))
+            {
+                count++;
+                TinyhandTreeConverter.FromElementToBinary(TinyhandParser.ParseRoot(utf8), out var binary, TinyhandSerializerOptions.Standard);
+                Assert.Equal(Convert.ToHexString(binary), result);
+            }
+            else
+            {
+                Assert.StartsWith("TinyhandException: Line: 1, Byte Position: ", result);
+            }
+        }
+
+        Assert.InRange(count, 5_000, 15_000);
+
+        void AddItems(List<string> items, int depth)
+        {
+            var isMap = random.Next(2) == 0;
+            for (var n = random.Next(4); n > 0; n--)
+            {
+                AddItem(items, depth);
+                if (isMap)
+                {
+                    items.Add("=");
+                    AddItem(items, depth);
+                }
+            }
+        }
+
+        void AddItem(List<string> items, int depth)
+        {
+            if (depth == 3 || random.Next(3) > 0)
+            {
+                items.Add(tokens[random.Next(4)]);
+                return;
+            }
+
+            items.Add("{");
+            AddItems(items, depth + 1);
+            items.Add("}");
+        }
+
+        static bool IsValid(List<string> items)
+        {
+            var groups = new Stack<string>();
+            var group = string.Empty; // The items (i) and the equals signs of the innermost group.
+            foreach (var x in items)
+            {
+                if (x == "{")
+                {
+                    groups.Push(group);
+                    group = string.Empty;
+                }
+                else if (x == "}")
+                {
+                    if (groups.Count == 0 || !IsRegular(group))
+                    {
+                        return false;
+                    }
+
+                    group = groups.Pop() + "i";
+                }
+                else if (x != "&i32")
+                {
+                    group += x == "=" ? "=" : "i";
+                }
+            }
+
+            return groups.Count == 0 && IsRegular(group);
+        }
+
+        static bool IsRegular(string group)
+            => !group.Contains('=') || group.Replace("i=i", string.Empty).Length == 0;
+    }
+
     private static void GenerateTree(ref TinyhandWriter w, Random r, int depth, bool key)
     {
         int k = key ? 5 : r.Next(depth >= 5 ? 6 : 10);
@@ -220,10 +334,6 @@ public class Utf8ToBinaryTest
             if (withReader)
             {
                 TinyhandTreeConverter.FromUtf8ToBinaryWithReader(utf8, omit, ref buffer, null);
-                if (buffer.IsIrregular)
-                {// Both implementations leave these texts to the syntax tree.
-                    TinyhandTreeConverter.FromUtf8ToBinaryWithTree(utf8, omit, ref buffer);
-                }
             }
             else
             {

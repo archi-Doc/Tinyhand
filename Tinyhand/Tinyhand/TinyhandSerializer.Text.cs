@@ -2,6 +2,7 @@
 
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Arc;
 using Arc.Collections;
@@ -141,6 +142,11 @@ public static partial class TinyhandSerializer
             catch (Exception ex)
             {
                 throw new TinyhandException($"Failed to deserialize {typeof(T).FullName} value.", ex);
+            }
+
+            if (!reader.End)
+            {
+                ThrowIfSeveralValues(utf8, buffer.Span);
             }
         }
         finally
@@ -302,11 +308,12 @@ public static partial class TinyhandSerializer
             TinyhandTreeConverter.FromUtf8ToBinary(utf8, omitTopLevelBracket, ref buffer);
             TinyhandReader.DeserializationBudget budget = default;
             scoped TinyhandReader reader = new(buffer.Span);
+            T? value;
 
             try
             {
                 reader.ApplySecurity(options.Security, ref budget);
-                return options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
+                value = options.Resolver.GetFormatter<T>().Deserialize(ref reader, options);
             }
             catch (TinyhandUnexpectedCodeException invalidCode)
             {// Invalid code
@@ -316,6 +323,13 @@ public static partial class TinyhandSerializer
             {
                 throw new TinyhandException($"Failed to deserialize {typeof(T).FullName} value.", ex);
             }
+
+            if (!reader.End)
+            {
+                ThrowIfSeveralValues(utf8, buffer.Span);
+            }
+
+            return value;
         }
         finally
         {
@@ -432,8 +446,8 @@ public static partial class TinyhandSerializer
     /// <returns>The value. Empty text gives an object with default values.</returns>
     /// <exception cref="TinyhandException">The text is not valid, or has a value of a wrong type. The message, or the message of <see cref="Exception.InnerException"/>, contains the line and the byte position in most cases.</exception>
     /// <remarks>
-    /// Missing members keep the values of their initializers. These mistakes are not reported: unknown names and items without <c>=</c> are ignored,
-    /// unknown enum names are read as 0 (see <see cref="TinyhandSecurity.ValidateStringValues"/>), and braces can be unclosed (check them with <see cref="TinyhandParser.Parse(string, TinyhandParserOptions)"/>).<br/>
+    /// Missing members keep the values of their initializers. If a group contains a <c>=</c>, every item in it must be <c>name = value</c>, and text after the value is rejected.<br/>
+    /// These mistakes are not reported: unknown names are ignored, duplicate names are accepted (see <see cref="TinyhandSecurity.RejectDuplicateKeys"/>), and unknown enum names are read as 0 (see <see cref="TinyhandSecurity.ValidateStringValues"/>).<br/>
     /// The braces around the whole text are omitted for types with a <see cref="TinyhandObjectAttribute"/>: use <c>Port=80</c>, not <c>{ Port=80 }</c>. Other types need them, such as <c>{1, 2, 3}</c>.
     /// Text that was written with <see cref="TinyhandSerializerOptions.ConvertToStrictString"/> must be read with the same options.
     /// </remarks>
@@ -563,6 +577,26 @@ public static partial class TinyhandSerializer
         }
 
         return new TinyhandException($"Failed to deserialize {typeof(T).FullName} value.", ex);
+    }
+
+    /// <summary>
+    /// Rejects text after the value, such as { 1, 2 }, 3. Otherwise, it would be lost without an error.<br/>
+    /// Text in which the braces around the whole text are omitted is always one value.
+    /// </summary>
+    /// <param name="utf8">The UTF-8 text.</param>
+    /// <param name="binary">The binary that has been created from the text.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowIfSeveralValues(ReadOnlySpan<byte> utf8, ReadOnlySpan<byte> binary)
+    {
+        var reader = new TinyhandReader(binary);
+        reader.Skip();
+        if (reader.End)
+        {// The formatter did not read the whole value.
+            return;
+        }
+
+        var position = TinyhandTreeConverter.GetTextPositionFromBinaryPosition(utf8, reader.Consumed);
+        throw new TinyhandException($"Line: {position.LineNumber}, Byte Position: {position.BytePositionInLine}, The text has more than one value. Check for missing quotation marks or braces.");
     }
 
     private static bool OmitTopLevelBracket<T>(TinyhandSerializerOptions options)

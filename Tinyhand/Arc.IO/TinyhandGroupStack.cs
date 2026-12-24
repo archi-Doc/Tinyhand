@@ -118,6 +118,9 @@ internal struct TinyhandGroupStack
         return false;
     }
 
+    /// <summary>
+    /// Closes the indented groups at the end of the text. An open brace stays open, because only a closing brace ends its group.
+    /// </summary>
     public void TerminateIndent()
     {
         if (this.depth == 0)
@@ -130,18 +133,10 @@ internal struct TinyhandGroupStack
             throw new InvalidOperationException("The bracket store is not empty.");
         }
 
-        while (this.depth > 0)
+        while (this.depth > 0 && this.IsPreviousIndented)
         {
             this.depth--;
-            if (this.IsCurrentIndented)
-            {// Indent
-                this.bracketStore--;
-                continue;
-            }
-            else
-            {
-                break;
-            }
+            this.bracketStore--;
         }
     }
 
