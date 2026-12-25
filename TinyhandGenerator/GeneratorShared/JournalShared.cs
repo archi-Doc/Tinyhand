@@ -123,8 +123,9 @@ internal static class JournalShared
     }
 
     public static void CodeJournal(this TinyhandObject obj, ScopingStringBuilder ssb, TinyhandObject? locator)
-    {
-        using (var journalScope = ssb.ScopeBrace($"if ((({TinyhandBody.IStructuralObjectName})this).TryGetJournalWriter(out var root, out var writer, true))"))
+    {// The record is written before the assignment: its locators can contain the previous value, and the member stays unchanged if the value cannot be serialized. CodeJournal_Add() adds the record after the assignment.
+        ssb.AppendLine($"var journaled = (({TinyhandBody.IStructuralObjectName})this).TryGetJournalWriter(out var root, out var writer, true);");
+        using (var journalScope = ssb.ScopeBrace("if (journaled)"))
         {
             if (obj.ContainingObject is { } containingObject)
             {
@@ -160,9 +161,12 @@ internal static class JournalShared
                 ssb.AppendLine("writer.WriteValueRecord();");
                 ssb.AppendLine(writeValue);
             }
-
-            ssb.AppendLine("root.AddJournalAndDispose(ref writer);");
         }
+    }
+
+    public static void CodeJournal_Add(ScopingStringBuilder ssb)
+    {// The record is added after the assignment: data that is saved at a position of the journal must contain all changes that were recorded before this position.
+        ssb.AppendLine("if (journaled) root!.AddJournalAndDispose(ref writer);");
     }
 
     public static string? CodeReader(this TinyhandObject obj)

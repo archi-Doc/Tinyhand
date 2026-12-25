@@ -3181,6 +3181,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
                         this.GenerateJournal_ClearParent(ssb, x, ssb.FullObject, "this");
                         ssb.AppendLine($"{ssb.FullObject} = value;");
+                        if (structuralEnabled)
+                        {// After the assignment, and before the new object can record its own changes.
+                            JournalShared.CodeJournal_Add(ssb);
+                        }
+
                         this.GenerateJournal_SetParent(ssb, x, "this", ref count);
 
                         // Update link
