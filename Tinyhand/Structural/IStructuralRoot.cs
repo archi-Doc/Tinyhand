@@ -63,6 +63,9 @@ public interface IStructuralRoot
     /// <summary>
     /// Completes the header, adds the entry to the journal, and disposes the writer.
     /// </summary>
+    /// <remarks>
+    /// Generated properties call this method directly after the new value has been assigned. So data that is serialized after its position in the journal was obtained contains all changes before this position.
+    /// </remarks>
     /// <param name="writer">The writer from <see cref="TryGetJournalWriter(JournalType, out TinyhandWriter)"/>.</param>
     /// <returns>The position of the journal after the entry.</returns>
     ulong AddJournalAndDispose(ref TinyhandWriter writer);
