@@ -1,13 +1,15 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System.Collections.Generic;
-using System.Linq;
 using Arc.Visceral;
 
 #pragma warning disable SA1602 // Enumeration items should be documented
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// Specifies whether a member can be reconstructed, or why it cannot.
+/// </summary>
 public enum ReconstructCondition
 {
     None,
@@ -95,6 +97,7 @@ internal static class TinyhandReconstruct
     {
         var ret = false;
         var circularCheck = new Stack<TinyhandObject>();
+        var completed = new HashSet<TinyhandObject>(); // Types without a circular dependency. The number of paths grows exponentially.
 
         CheckCircularCore(obj);
 
@@ -122,6 +125,10 @@ internal static class TinyhandReconstruct
                     {
                         continue;
                     }
+                    else if (completed.Contains(x.TypeObject))
+                    {
+                        continue;
+                    }
                     else if (circularCheck.Contains(x.TypeObject))
                     {// Circular dependency
                         ret = true;
@@ -136,6 +143,7 @@ internal static class TinyhandReconstruct
             finally
             {
                 circularCheck.Pop();
+                completed.Add(typeObject);
             }
         }
     }

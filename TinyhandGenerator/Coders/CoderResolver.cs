@@ -6,6 +6,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Finds the coder of a type with the other resolvers.
+/// </summary>
 public sealed class CoderResolver : ICoderResolver
 {
     private readonly ICoderResolver[] resolvers;
@@ -82,7 +85,7 @@ public sealed class CoderResolver : ICoderResolver
 
             if (ret)
             {
-                return this.IsCoderOrFormatterAvailable(arguments[0]);
+                return arguments.Length > 0 && this.IsCoderOrFormatterAvailable(arguments[0]); // List<dynamic> has no argument.
             }
 
             /*if (ret == false)

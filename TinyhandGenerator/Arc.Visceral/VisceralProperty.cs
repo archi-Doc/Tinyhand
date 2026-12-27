@@ -8,6 +8,9 @@ using Microsoft.CodeAnalysis;
 
 namespace Arc.Visceral;
 
+/// <summary>
+/// The accessibilities of the accessors of a property.
+/// </summary>
 public struct VisceralProperty
 {
     public Accessibility Getter;

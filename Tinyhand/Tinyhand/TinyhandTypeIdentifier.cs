@@ -18,6 +18,7 @@ namespace Tinyhand;
 /// </summary>
 /// <remarks>
 /// Built-in types, types with a <see cref="TinyhandObjectAttribute"/>, and the types of their members are registered automatically. Register other closed generic types with <see cref="TinyhandRegisterAttribute"/>.<br/>
+/// The types of a library are registered when code of the library is used for the first time. Before that, their identifiers are unknown, unless your own source code uses the types.<br/>
 /// The <c>Try...</c> methods throw no exceptions, and return the default value if the operation fails.<br/>
 /// An identifier can select every registered type. If it comes from a network or a user, accept only the identifiers that you expect, and use <see cref="TinyhandSerializerOptions.Security"/>.
 /// </remarks>
@@ -307,7 +308,7 @@ public static class TinyhandTypeIdentifier
     /// <param name="typeIdentifier">The identifier of the type.</param>
     /// <param name="utf16">The text.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The value, or null if the type is not registered or the text is not valid.</returns>
+    /// <returns>The value, or null if the type is not registered or the text is not valid. Extra text after the format of the type is ignored.</returns>
     public static object? TryParseOrDeserializeFromString(uint typeIdentifier, ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
     {
         if (!Methods.TryGetValue(typeIdentifier, out var methodClass))

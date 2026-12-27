@@ -128,7 +128,7 @@ public ref struct TinyhandRawWriter
         => this.writer.Write(span);
 
     /// <summary>
-    /// Writes the content of a quoted string. Quotation marks, backslashes, and control characters are escaped. The quotation marks around the string are not written.
+    /// Writes the content of a string in double quotation marks. Double quotation marks, backslashes, and control characters are escaped, but single quotation marks are not. The quotation marks around the string are not written.
     /// </summary>
     /// <param name="utf8">The UTF-8 text.</param>
     public void WriteEscapedUtf8(ReadOnlySpan<byte> utf8)

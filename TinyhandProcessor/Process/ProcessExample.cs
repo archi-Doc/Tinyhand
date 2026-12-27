@@ -7,6 +7,9 @@ using Tinyhand.Tree;
 
 namespace Tinyhand;
 
+/// <summary>
+/// A sample implementation of a process, which logs string values.
+/// </summary>
 public class TinyhandProcessCore_Example : IProcessCore
 {
     public static string StaticName => "example";

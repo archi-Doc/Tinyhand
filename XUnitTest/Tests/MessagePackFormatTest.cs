@@ -136,7 +136,7 @@ public class MessagePackFormatTest
         {// Nothing is read if it is not a string.
             var isString = code is (>= 0xA0 and <= 0xBF) or (>= 0xD9 and <= 0xDB);
             byte[] bytes = [(byte)code, .. new byte[6]];
-            if (code != 0xC9 && !isString)
+            if (!isString)
             {
                 Assert.Equal((null, 7), Read(bytes, (ref r) => (r.ReadStringIfPresent(), r.Remaining)));
             }

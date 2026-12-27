@@ -7,6 +7,9 @@ using Arc.Visceral;
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// Specifies when a callback method is called.
+/// </summary>
 [Flags]
 public enum CallbackKind
 {
@@ -18,6 +21,9 @@ public enum CallbackKind
     OnReconstructed,
 }
 
+/// <summary>
+/// A method with a callback attribute, such as <c>TinyhandOnSerializedAttribute</c>.
+/// </summary>
 public class TinyhandCallbackMethod
 {
     public static TinyhandCallbackMethod? TryCreate(TinyhandObject method)
@@ -29,7 +35,7 @@ public class TinyhandCallbackMethod
             var currentKind = CallbackKind.None;
             if (y.FullName == TinyhandOnSerializingAttributeData.FullName)
             {// OnSerializing
-                if (!method.IsStatic && method.Method_Parameters.Length == 0)
+                if (method.IsCallbackMethod)
                 {
                     currentKind = CallbackKind.OnSerializing;
                 }
@@ -41,7 +47,7 @@ public class TinyhandCallbackMethod
             }
             else if (y.FullName == TinyhandOnSerializedAttributeData.FullName)
             {// OnSerialized
-                if (!method.IsStatic && method.Method_Parameters.Length == 0)
+                if (method.IsCallbackMethod)
                 {
                     currentKind = CallbackKind.OnSerialized;
                 }
@@ -53,7 +59,7 @@ public class TinyhandCallbackMethod
             }
             else if (y.FullName == TinyhandOnDeserializingAttributeData.FullName)
             {// OnDeserializing
-                if (!method.IsStatic && method.Method_Parameters.Length == 0)
+                if (method.IsCallbackMethod)
                 {
                     currentKind = CallbackKind.OnDeserializing;
                 }
@@ -65,7 +71,7 @@ public class TinyhandCallbackMethod
             }
             else if (y.FullName == TinyhandOnDeserializedAttributeData.FullName)
             {// OnDeserialized
-                if (!method.IsStatic && method.Method_Parameters.Length == 0)
+                if (method.IsCallbackMethod)
                 {
                     currentKind = CallbackKind.OnDeserialized;
                 }
@@ -77,7 +83,7 @@ public class TinyhandCallbackMethod
             }
             else if (y.FullName == TinyhandOnReconstructedAttributeData.FullName)
             {// OnReconstructed
-                if (!method.IsStatic && method.Method_Parameters.Length == 0)
+                if (method.IsCallbackMethod)
                 {
                     currentKind = CallbackKind.OnReconstructed;
                 }

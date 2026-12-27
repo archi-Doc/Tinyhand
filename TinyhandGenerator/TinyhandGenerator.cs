@@ -52,7 +52,7 @@ public class TinyhandGenerator : IIncrementalGenerator
             {
                 foreach (var attribute in attributeList.Attributes)
                 {
-                    var name = attribute.Name.ToString();
+                    var name = attribute.Name is IdentifierNameSyntax identifier && context.SemanticModel.GetAliasInfo(identifier) is { } alias ? alias.Target.Name : attribute.Name.ToString();
                     if (name.EndsWith(TinyhandGeneratorOptionAttributeData.Name) ||
                         name.EndsWith(TinyhandGeneratorOptionAttributeData.SimpleName))
                     {

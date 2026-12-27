@@ -32,6 +32,7 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
 
     private ByteVault? firstVault;
     private ByteVault? lastVault;
+    private BytePool.RentedArray? contiguousArray; // A copy of all vaults.
 
     #endregion
 
@@ -138,6 +139,8 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         }
 
         this.firstVault = this.lastVault = null;
+        this.contiguousArray?.Return();
+        this.contiguousArray = null;
     }
 
     /// <summary>
@@ -172,7 +175,14 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         else
         {// Multiple vaults
             var lastVault = this.lastVault!;
-            var array = new byte[(int)lastVault.RunningIndex + lastVault.Size + pending];
+            var length = checked((int)(lastVault.RunningIndex + lastVault.Size + pending));
+            if (this.contiguousArray is null || this.contiguousArray.Array.Length < length)
+            {
+                this.contiguousArray?.Return();
+                this.contiguousArray = BytePool.Default.Rent(length);
+            }
+
+            var array = this.contiguousArray.Array;
             var span = array.AsSpan();
             for (var vault = this.firstVault; vault != lastVault; vault = (ByteVault)vault.Next!)
             {
@@ -181,7 +191,7 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
             }
 
             lastVault.RentArray.Array.AsSpan(0, lastVault.Size + pending).CopyTo(span);
-            return array;
+            return array.AsSpan(0, length);
         }
     }
 

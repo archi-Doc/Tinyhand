@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using Tinyhand.IO;
 
@@ -74,7 +73,8 @@ public sealed class TinyhandOnSerializedAttribute : Attribute;
 /// </summary>
 /// <remarks>
 /// The method must be an instance method without parameters, and can be private. A method can have only one callback attribute.
-/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call.
+/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call
+/// if an existing instance is deserialized, but not for a new instance.
 /// Callbacks are not called for nil.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
@@ -85,7 +85,8 @@ public sealed class TinyhandOnDeserializingAttribute : Attribute;
 /// </summary>
 /// <remarks>
 /// The method must be an instance method without parameters, and can be private. A method can have only one callback attribute.
-/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call.
+/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call
+/// if an existing instance is deserialized, but not for a new instance.
 /// Callbacks are not called for nil.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
@@ -208,7 +209,8 @@ public sealed class TinyhandObjectAttribute : Attribute
     /// </summary>
     /// <remarks>
     /// The member is a field or property of a reference type: <see cref="System.Threading.Lock"/>, <see cref="object"/>, or Arc.Threading.SemaphoreLock.
-    /// Callbacks are called inside the lock, generated setters enter it too, and derived types use the lock of the base type. The Clone methods do not enter it.
+    /// Callbacks are called inside the lock, generated setters enter it too, and derived types use the lock of the base type.
+    /// The lock is not entered for a new instance that is created by deserialization, and not by the Clone methods.
     /// </remarks>
     public string LockMemberName { get; set; } = string.Empty;
 
@@ -409,7 +411,8 @@ public class IgnoreMemberAttribute : Attribute
 /// <remarks>
 /// With true, a nullable member is created if its string key is missing in the data, or if a struct is reconstructed.
 /// With false, the member is not created if a struct is reconstructed.<br/>
-/// A non-nullable reference member that is still null is always created if its string key is missing. With integer keys, missing members are not created.
+/// A non-nullable reference member that is still null is always created if its string key is missing, except a string with the initializer <c>= null!</c>, which stays null.
+/// With integer keys, missing members are not created.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, AllowMultiple = false, Inherited = true)]
 public sealed class ReconstructAttribute : Attribute
@@ -494,7 +497,7 @@ public sealed class MaxLengthAttribute : Attribute
 public sealed class TinyhandGeneratorOptionAttribute : Attribute
 {
     /// <summary>
-    /// Gets or sets a value indicating whether to attach a debugger during code generation.
+    /// Gets or sets a value indicating whether to attach a debugger during code generation. This property currently has no effect.
     /// </summary>
     public bool AttachDebugger { get; set; } = false;
 
@@ -546,7 +549,7 @@ public interface ITinyhandSerializable
     /// <param name="options">The options.</param>
     /// <remarks>
     /// Nil in the data keeps the current value of a member. A member that is missing in the data also keeps its value, with one exception:
-    /// if it has a string key, and its initializer is a number, a character, a non-empty string, or an enum value, it is reset to the initializer.
+    /// if it has a string key, and its initializer is a number, a character, a non-empty string, an enum value, or null for a string (<c>= null!</c>), it is reset to the initializer.
     /// </remarks>
     void Deserialize(ref TinyhandReader reader, TinyhandSerializerOptions options);
 

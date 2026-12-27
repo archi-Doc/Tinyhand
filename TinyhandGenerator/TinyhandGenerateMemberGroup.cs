@@ -67,7 +67,7 @@ internal class TinyhandGenerateMemberGroup
             return;
         }
 
-        var name = string.IsNullOrEmpty(this.Identifier) ? generateMemberObject.LocalName : this.Identifier;
+        var name = string.IsNullOrEmpty(this.Identifier) ? generateMemberObject.LocalName : VisceralHelper.ToIdentifier(this.Identifier);
         var partial = string.IsNullOrEmpty(this.Identifier) ? "partial " : string.Empty;
         using (var cls = ssb.ScopeBrace($"{generateMemberObject.AccessibilityName} static {partial}{generateMemberObject.KindName} {name}"))
         {
@@ -106,7 +106,7 @@ internal class TinyhandGenerateMemberGroup
 
                     // Property
                     var hash = FarmHash.Hash64(identifier);
-                    ssb.AppendLine($"public static ulong {x.Identifier} => 0x{hash.ToString("x")}ul;");
+                    ssb.AppendLine($"public static ulong {VisceralHelper.ToIdentifier(x.Identifier)} => 0x{hash.ToString("x")}ul;");
                 }
                 else
                 {// Define members and set values.
@@ -115,11 +115,11 @@ internal class TinyhandGenerateMemberGroup
                     {
                         if (y.Type == "string")
                         {
-                            ssb.AppendLine($"public static {y.Type} {x.Identifier} => {SymbolDisplay.FormatLiteral(y.Value, quote: true)};");
+                            ssb.AppendLine($"public static {y.Type} {VisceralHelper.ToIdentifier(x.Identifier)} => {SymbolDisplay.FormatLiteral(y.Value, quote: true)};");
                         }
                         else
                         {
-                            ssb.AppendLine($"public static {y.Type} {x.Identifier} => {y.Value};");
+                            ssb.AppendLine($"public static {y.Type} {VisceralHelper.ToIdentifier(x.Identifier)} => {y.Value};");
                         }
                     }
                 }
@@ -192,6 +192,13 @@ internal class TinyhandGenerateMemberGroup
                     count += 5;
                     continue;
 
+                case '\u0085': // These characters end a line in C#.
+                case '\u2028':
+                case '\u2029':
+                    change = true;
+                    count++;
+                    continue;
+
                 default:
                     count++;
                     continue;
@@ -255,6 +262,12 @@ internal class TinyhandGenerateMemberGroup
                     chars[count++] = 'm';
                     chars[count++] = 'p';
                     chars[count++] = ';';
+                    continue;
+
+                case '\u0085':
+                case '\u2028':
+                case '\u2029':
+                    chars[count++] = ' ';
                     continue;
 
                 default:

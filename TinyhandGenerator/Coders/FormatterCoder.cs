@@ -11,6 +11,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Provides coders for the types that are handled by a formatter at runtime.
+/// </summary>
 public sealed class FormatterResolver : ICoderResolver
 {
     public FormatterResolver()
@@ -190,11 +193,11 @@ Check_GenericsArguments:
         return value;
     }
 
-    public ITinyhandCoder AddFormatter(string fullNameWithNullable, bool nonNullableReference = false)
+    public ITinyhandCoder AddFormatter(string fullNameWithNullable, bool nonNullableReference = false, string? globalNameWithNullable = null)
     {
         if (!this.stringToCoder.TryGetValue(fullNameWithNullable, out var coder))
         {
-            coder = new FormatterCoder(fullNameWithNullable, nonNullableReference);
+            coder = new FormatterCoder(globalNameWithNullable ?? (fullNameWithNullable.Contains('.') ? "global::" + fullNameWithNullable : fullNameWithNullable), nonNullableReference);
             this.stringToCoder[fullNameWithNullable] = coder;
         }
 
@@ -245,8 +248,9 @@ Check_GenericsArguments:
         if (withNullable.Object.Kind.IsReferenceType())
         {// Reference type
             var fullName = withNullable.FullNameWithNullable.TrimEnd('?');
-            var c = this.AddFormatter(fullName, true); // T (non-nullable)
-            var c2 = this.AddFormatter(fullName + "?"); // T?
+            var globalName = withNullable.GlobalNameWithNullable.TrimEnd('?');
+            var c = this.AddFormatter(fullName, true, globalName); // T (non-nullable)
+            var c2 = this.AddFormatter(fullName + "?", false, globalName + "?"); // T?
 
             if (withNullable.Nullable == NullableAnnotation.NotAnnotated)
             {// T
@@ -259,11 +263,11 @@ Check_GenericsArguments:
         }
         else
         {// Value type
-            return this.AddFormatter(withNullable.FullNameWithNullable); // T
+            return this.AddFormatter(withNullable.FullNameWithNullable, false, withNullable.GlobalNameWithNullable); // T
         }
     }
 
-    public void AddFormatter(VisceralObjectKind kind, string typeName)
+    /*public void AddFormatter(VisceralObjectKind kind, string typeName)
     {
         if (!kind.IsType())
         {
@@ -280,7 +284,7 @@ Check_GenericsArguments:
         {// Value type
             this.AddFormatter(typeName); // T
         }
-    }
+    }*/
 
     private Dictionary<string, ITinyhandCoder> stringToCoder = new();
 
@@ -289,42 +293,42 @@ Check_GenericsArguments:
 
 internal class FormatterCoder : ITinyhandCoder
 {
-    public FormatterCoder(string fullNameWithNullable, bool nonNullableReference)
+    public FormatterCoder(string globalNameWithNullable, bool nonNullableReference)
     {
-        this.FullNameWithNullable = fullNameWithNullable;
+        this.GlobalNameWithNullable = globalNameWithNullable;
         this.NonNullableReference = nonNullableReference;
     }
 
     public bool RequiresRefValue => true;
 
-    public string FullNameWithNullable { get; }
+    public string GlobalNameWithNullable { get; }
 
     public bool NonNullableReference { get; }
 
     public void CodeSerialize(ScopingStringBuilder ssb, GenerationContext info)
     {
-        ssb.AppendLine($"options.Resolver.GetFormatter<{this.FullNameWithNullable}>().Serialize(ref writer, {ssb.FullObject}, options);");
+        ssb.AppendLine($"options.Resolver.GetFormatter<{this.GlobalNameWithNullable}>().Serialize(ref writer, {ssb.FullObject}, options);");
     }
 
     public void CodeDeserialize(ScopingStringBuilder ssb, GenerationContext info, bool nilChecked)
     {
         if (!this.NonNullableReference)
         {// Value type or Nullable reference type
-            ssb.AppendLine($"options.Resolver.GetFormatter<{this.FullNameWithNullable}>().Deserialize(ref reader, ref {ssb.FullObject}, options);");
+            ssb.AppendLine($"options.Resolver.GetFormatter<{this.GlobalNameWithNullable}>().Deserialize(ref reader, ref {ssb.FullObject}, options);");
         }
         else
         {// Non-nullable reference type
-            ssb.AppendLine($"options.DeserializeAndReconstruct<{this.FullNameWithNullable}>(ref reader, ref {ssb.FullObject});");
+            ssb.AppendLine($"options.DeserializeAndReconstruct<{this.GlobalNameWithNullable}>(ref reader, ref {ssb.FullObject});");
         }
     }
 
     public void CodeReconstruct(ScopingStringBuilder ssb, GenerationContext info)
     {
-        ssb.AppendLine($"{ssb.FullObject} ??= options.Resolver.GetFormatter<{this.FullNameWithNullable}>().Reconstruct(options);");
+        ssb.AppendLine($"{ssb.FullObject} ??= options.Resolver.GetFormatter<{this.GlobalNameWithNullable}>().Reconstruct(options);");
     }
 
     public void CodeClone(ScopingStringBuilder ssb, GenerationContext info, string sourceObject)
     {
-        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.FullNameWithNullable}>().Clone({sourceObject}, options)!;");
+        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.GlobalNameWithNullable}>().Clone({sourceObject}, options)!;");
     }
 }

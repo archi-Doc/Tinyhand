@@ -95,7 +95,7 @@ public static partial class TinyhandTreeConverter
     /// It recognizes exactly the same syntax as <see cref="TinyhandUtf8Reader"/>, but does not materialize atoms it does not need
     /// (separators, comments, modifiers) and writes the values straight into the output buffer.<br/>
     /// It keeps the few variables that change with every token in registers. For this reason, scans and rare tokens are separate methods,
-    /// and an error has no position (<see cref="FromUtf8ToBinary(ReadOnlySpan{byte}, bool, ref BinaryBuffer)"/> takes the message from the reader).
+    /// and an error has no position (<see cref="FromUtf8ToBinary(ReadOnlySpan{byte}, bool, ref BinaryBuffer, int)"/> takes the message from the reader).
     /// </summary>
     /// <returns><see langword="false"/> if a brace is not closed, or if a group has equals signs, but not every item is "key = value".</returns>
     private static bool FromUtf8ToBinaryFast(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
@@ -320,9 +320,9 @@ Indent:
         {// The first token of a line: the indentation opens or closes indented groups.
             var indent = p - lineStart;
             lineStart = -1;
-            if (indent != groupStack.Depth * 2)
-            {
-                if (groupStack.TrySetIndent(indent) is not null && b != TinyhandConstants.CloseBrace)
+            if (indent != groupStack.Depth * 2 && b != TinyhandConstants.CloseBrace)
+            {// A closing brace can have any indentation. It closes the indented groups in its own group.
+                if (groupStack.TrySetIndent(indent) is not null)
                 {
                     ThrowInvalidText();
                 }
@@ -462,6 +462,11 @@ Done:
         var first = utf8[position++];
         if (position == utf8.Length)
         { // No data left.
+            if (first == TinyhandConstants.Slash)
+            {// A single slash is not a comment.
+                ThrowInvalidText();
+            }
+
             return position;
         }
 

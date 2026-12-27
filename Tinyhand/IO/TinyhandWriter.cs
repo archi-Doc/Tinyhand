@@ -8,10 +8,10 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Unicode;
-using System.Threading;
 using Arc;
 using Arc.Collections;
 using Arc.IO;
+using Tinyhand.Formatters;
 
 #pragma warning disable SA1124
 
@@ -66,7 +66,7 @@ public ref struct TinyhandWriter
     /// </summary>
     /// <returns>The new writer. If the buffer is already in use, the writer uses pooled memory.</returns>
     public static TinyhandWriter CreateFromThreadStaticBuffer()
-        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(), Level = DefaultLevel };
+        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer() };
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TinyhandWriter"/> struct that writes to a buffer writer. Call <see cref="Flush"/> after the last value.
@@ -106,11 +106,16 @@ public ref struct TinyhandWriter
     #region FieldAndProperty
 
     private ByteBufferWriter writer;
+    private int levelOffset; // Relative to DefaultLevel, so that the level is also correct if no constructor was called.
 
     /// <summary>
     /// Gets or sets the level of the data. Members with a higher <see cref="KeyAttribute.Level"/> are not written. The default is <see cref="DefaultLevel"/>.
     /// </summary>
-    public int Level { get; set; } = DefaultLevel;
+    public int Level
+    {
+        readonly get => unchecked(DefaultLevel + this.levelOffset);
+        set => this.levelOffset = unchecked(value - DefaultLevel);
+    }
 
     /// <summary>
     /// Gets the number of bytes that have been written.
@@ -231,9 +236,7 @@ public ref struct TinyhandWriter
     public unsafe void WriteUnsafe<T>(T value)
         where T : unmanaged
     {
-        Span<byte> span = this.writer.GetSpan(sizeof(T));
-        Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(span), value);
-        this.writer.Advance(sizeof(T));
+        Unsafe.WriteUnaligned(ref this.writer.Append(sizeof(T)), value);
     }
 
     /// <summary>
@@ -260,9 +263,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The byte.</param>
     public void WriteRawInt8(sbyte value)
     {
-        Span<byte> span = this.writer.GetSpan(1);
-        span[0] = unchecked((byte)value);
-        this.writer.Advance(1);
+        this.writer.Append(1) = unchecked((byte)value);
     }
 
     /// <summary>
@@ -271,9 +272,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The byte.</param>
     public void WriteRawUInt8(byte value)
     {
-        Span<byte> span = this.writer.GetSpan(1);
-        span[0] = value;
-        this.writer.Advance(1);
+        this.writer.Append(1) = value;
     }
 
     /// <summary>
@@ -282,9 +281,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawInt16(short value)
     {
-        Span<byte> span = this.writer.GetSpan(2);
-        WriteBigEndian(value, span);
-        this.writer.Advance(2);
+        BuiltinEncoder.WriteBigEndian(ref this.writer.Append(2), unchecked((ushort)value));
     }
 
     /// <summary>
@@ -293,9 +290,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawUInt16(ushort value)
     {
-        Span<byte> span = this.writer.GetSpan(2);
-        WriteBigEndian(value, span);
-        this.writer.Advance(2);
+        BuiltinEncoder.WriteBigEndian(ref this.writer.Append(2), value);
     }
 
     /// <summary>
@@ -304,9 +299,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawInt32(int value)
     {
-        Span<byte> span = this.writer.GetSpan(4);
-        WriteBigEndian(value, span);
-        this.writer.Advance(4);
+        BuiltinEncoder.WriteBigEndian(ref this.writer.Append(4), unchecked((uint)value));
     }
 
     /// <summary>
@@ -315,9 +308,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawUInt32(uint value)
     {
-        Span<byte> span = this.writer.GetSpan(4);
-        WriteBigEndian(value, span);
-        this.writer.Advance(4);
+        BuiltinEncoder.WriteBigEndian(ref this.writer.Append(4), value);
     }
 
     /// <summary>
@@ -326,9 +317,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawInt64(long value)
     {
-        Span<byte> span = this.writer.GetSpan(8);
-        WriteBigEndian(value, span);
-        this.writer.Advance(8);
+        BuiltinEncoder.WriteBigEndian(ref this.writer.Append(8), unchecked((ulong)value));
     }
 
     /// <summary>
@@ -337,9 +326,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawUInt64(ulong value)
     {
-        Span<byte> span = this.writer.GetSpan(8);
-        WriteBigEndian(value, span);
-        this.writer.Advance(8);
+        BuiltinEncoder.WriteBigEndian(ref this.writer.Append(8), value);
     }
 
     /// <summary>
@@ -348,9 +335,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawInt128(Int128 value)
     {
-        Span<byte> span = this.writer.GetSpan(16);
-        WriteBigEndian(value, span);
-        this.writer.Advance(16);
+        this.WriteRawUInt128(unchecked((UInt128)value));
     }
 
     /// <summary>
@@ -359,9 +344,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawUInt128(UInt128 value)
     {
-        Span<byte> span = this.writer.GetSpan(16);
-        WriteBigEndian(value, span);
-        this.writer.Advance(16);
+        BinaryPrimitives.WriteUInt128BigEndian(MemoryMarshal.CreateSpan(ref this.writer.Append(16), 16), value);
     }
 
     /// <summary>
@@ -375,9 +358,7 @@ public ref struct TinyhandWriter
             b[0] = MessagePackCode.Nil;
         }*/
 
-        Span<byte> span = this.writer.GetSpan(1);
-        span[0] = MessagePackCode.Nil;
-        this.writer.Advance(1);
+        this.writer.Append(1) = MessagePackCode.Nil;
     }
 
     /// <summary>
@@ -400,23 +381,15 @@ public ref struct TinyhandWriter
     {
         if (count <= MessagePackRange.MaxFixArrayCount)
         {
-            Span<byte> span = this.writer.GetSpan(1);
-            span[0] = (byte)(MessagePackCode.MinFixArray | count);
-            this.writer.Advance(1);
+            this.writer.Append(1) = (byte)(MessagePackCode.MinFixArray | count);
         }
         else if (count <= ushort.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(3);
-            span[0] = MessagePackCode.Array16;
-            WriteBigEndian((ushort)count, span.Slice(1));
-            this.writer.Advance(3);
+            this.WriteCode(MessagePackCode.Array16, (ushort)count);
         }
         else
         {
-            Span<byte> span = this.writer.GetSpan(5);
-            span[0] = MessagePackCode.Array32;
-            WriteBigEndian(count, span.Slice(1));
-            this.writer.Advance(5);
+            this.WriteCode(MessagePackCode.Array32, count);
         }
     }
 
@@ -439,23 +412,15 @@ public ref struct TinyhandWriter
     {
         if (count <= MessagePackRange.MaxFixMapCount)
         {
-            Span<byte> span = this.writer.GetSpan(1);
-            span[0] = (byte)(MessagePackCode.MinFixMap | count);
-            this.writer.Advance(1);
+            this.writer.Append(1) = (byte)(MessagePackCode.MinFixMap | count);
         }
         else if (count <= ushort.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(3);
-            span[0] = MessagePackCode.Map16;
-            WriteBigEndian((ushort)count, span.Slice(1));
-            this.writer.Advance(3);
+            this.WriteCode(MessagePackCode.Map16, (ushort)count);
         }
         else
         {
-            Span<byte> span = this.writer.GetSpan(5);
-            span[0] = MessagePackCode.Map32;
-            WriteBigEndian(count, span.Slice(1));
-            this.writer.Advance(5);
+            this.WriteCode(MessagePackCode.Map32, count);
         }
     }
 
@@ -467,9 +432,7 @@ public ref struct TinyhandWriter
     {
         if (value <= MessagePackCode.MaxFixInt)
         {
-            Span<byte> span = this.writer.GetSpan(1);
-            span[0] = value;
-            this.writer.Advance(1);
+            this.writer.Append(1) = value;
         }
         else
         {
@@ -483,10 +446,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteUInt8(byte value)
     {
-        Span<byte> span = this.writer.GetSpan(2);
-        span[0] = MessagePackCode.UInt8;
-        span[1] = value;
-        this.writer.Advance(2);
+        this.WriteCode(MessagePackCode.UInt8, value);
     }
 
     /// <summary>
@@ -501,9 +461,7 @@ public ref struct TinyhandWriter
         }
         else
         {
-            Span<byte> span = this.writer.GetSpan(1);
-            span[0] = unchecked((byte)value);
-            this.writer.Advance(1);
+            this.writer.Append(1) = unchecked((byte)value);
         }
     }
 
@@ -513,10 +471,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteInt8(sbyte value)
     {
-        Span<byte> span = this.writer.GetSpan(2);
-        span[0] = MessagePackCode.Int8;
-        span[1] = unchecked((byte)value);
-        this.writer.Advance(2);
+        this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
     }
 
     /// <summary>
@@ -527,16 +482,11 @@ public ref struct TinyhandWriter
     {
         if (value <= MessagePackRange.MaxFixPositiveInt)
         {
-            Span<byte> span = this.writer.GetSpan(1);
-            span[0] = unchecked((byte)value);
-            this.writer.Advance(1);
+            this.writer.Append(1) = unchecked((byte)value);
         }
         else if (value <= byte.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(2);
-            span[0] = MessagePackCode.UInt8;
-            span[1] = unchecked((byte)value);
-            this.writer.Advance(2);
+            this.WriteCode(MessagePackCode.UInt8, unchecked((byte)value));
         }
         else
         {
@@ -550,10 +500,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteUInt16(ushort value)
     {
-        Span<byte> span = this.writer.GetSpan(3);
-        span[0] = MessagePackCode.UInt16;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(3);
+        this.WriteCode(MessagePackCode.UInt16, value);
     }
 
     /// <summary>
@@ -571,16 +518,11 @@ public ref struct TinyhandWriter
             // negative int(use int)
             if (value >= MessagePackRange.MinFixNegativeInt)
             {
-                Span<byte> span = this.writer.GetSpan(1);
-                span[0] = unchecked((byte)value);
-                this.writer.Advance(1);
+                this.writer.Append(1) = unchecked((byte)value);
             }
             else if (value >= sbyte.MinValue)
             {
-                Span<byte> span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.Int8;
-                span[1] = unchecked((byte)value);
-                this.writer.Advance(2);
+                this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
             }
             else
             {
@@ -595,10 +537,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteInt16(short value)
     {
-        Span<byte> span = this.writer.GetSpan(3);
-        span[0] = MessagePackCode.Int16;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(3);
+        this.WriteCode(MessagePackCode.Int16, unchecked((ushort)value));
     }
 
     /// <summary>
@@ -610,23 +549,15 @@ public ref struct TinyhandWriter
     {
         if (value <= MessagePackRange.MaxFixPositiveInt)
         {
-            Span<byte> span = this.writer.GetSpan(1);
-            span[0] = unchecked((byte)value);
-            this.writer.Advance(1);
+            this.writer.Append(1) = unchecked((byte)value);
         }
         else if (value <= byte.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(2);
-            span[0] = MessagePackCode.UInt8;
-            span[1] = unchecked((byte)value);
-            this.writer.Advance(2);
+            this.WriteCode(MessagePackCode.UInt8, unchecked((byte)value));
         }
         else if (value <= ushort.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(3);
-            span[0] = MessagePackCode.UInt16;
-            WriteBigEndian((ushort)value, span.Slice(1));
-            this.writer.Advance(3);
+            this.WriteCode(MessagePackCode.UInt16, (ushort)value);
         }
         else
         {
@@ -640,10 +571,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteUInt32(uint value)
     {
-        Span<byte> span = this.writer.GetSpan(5);
-        span[0] = MessagePackCode.UInt32;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(5);
+        this.WriteCode(MessagePackCode.UInt32, value);
     }
 
     /// <summary>
@@ -662,23 +590,15 @@ public ref struct TinyhandWriter
             // negative int(use int)
             if (value >= MessagePackRange.MinFixNegativeInt)
             {
-                Span<byte> span = this.writer.GetSpan(1);
-                span[0] = unchecked((byte)value);
-                this.writer.Advance(1);
+                this.writer.Append(1) = unchecked((byte)value);
             }
             else if (value >= sbyte.MinValue)
             {
-                Span<byte> span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.Int8;
-                span[1] = unchecked((byte)value);
-                this.writer.Advance(2);
+                this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
             }
             else if (value >= short.MinValue)
             {
-                Span<byte> span = this.writer.GetSpan(3);
-                span[0] = MessagePackCode.Int16;
-                WriteBigEndian((short)value, span.Slice(1));
-                this.writer.Advance(3);
+                this.WriteCode(MessagePackCode.Int16, unchecked((ushort)value));
             }
             else
             {
@@ -693,10 +613,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteInt32(int value)
     {
-        Span<byte> span = this.writer.GetSpan(5);
-        span[0] = MessagePackCode.Int32;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(5);
+        this.WriteCode(MessagePackCode.Int32, unchecked((uint)value));
     }
 
     /// <summary>
@@ -707,30 +624,19 @@ public ref struct TinyhandWriter
     {
         if (value <= MessagePackRange.MaxFixPositiveInt)
         {
-            Span<byte> span = this.writer.GetSpan(1);
-            span[0] = unchecked((byte)value);
-            this.writer.Advance(1);
+            this.writer.Append(1) = unchecked((byte)value);
         }
         else if (value <= byte.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(2);
-            span[0] = MessagePackCode.UInt8;
-            span[1] = unchecked((byte)value);
-            this.writer.Advance(2);
+            this.WriteCode(MessagePackCode.UInt8, unchecked((byte)value));
         }
         else if (value <= ushort.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(3);
-            span[0] = MessagePackCode.UInt16;
-            WriteBigEndian((ushort)value, span.Slice(1));
-            this.writer.Advance(3);
+            this.WriteCode(MessagePackCode.UInt16, (ushort)value);
         }
         else if (value <= uint.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(5);
-            span[0] = MessagePackCode.UInt32;
-            WriteBigEndian((uint)value, span.Slice(1));
-            this.writer.Advance(5);
+            this.WriteCode(MessagePackCode.UInt32, (uint)value);
         }
         else
         {
@@ -744,10 +650,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteUInt64(ulong value)
     {
-        Span<byte> span = this.writer.GetSpan(9);
-        span[0] = MessagePackCode.UInt64;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(9);
+        this.WriteCode(MessagePackCode.UInt64, value);
     }
 
     /// <summary>
@@ -765,30 +668,19 @@ public ref struct TinyhandWriter
             // negative int(use int)
             if (value >= MessagePackRange.MinFixNegativeInt)
             {
-                Span<byte> span = this.writer.GetSpan(1);
-                span[0] = unchecked((byte)value);
-                this.writer.Advance(1);
+                this.writer.Append(1) = unchecked((byte)value);
             }
             else if (value >= sbyte.MinValue)
             {
-                Span<byte> span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.Int8;
-                span[1] = unchecked((byte)value);
-                this.writer.Advance(2);
+                this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
             }
             else if (value >= short.MinValue)
             {
-                Span<byte> span = this.writer.GetSpan(3);
-                span[0] = MessagePackCode.Int16;
-                WriteBigEndian((short)value, span.Slice(1));
-                this.writer.Advance(3);
+                this.WriteCode(MessagePackCode.Int16, unchecked((ushort)value));
             }
             else if (value >= int.MinValue)
             {
-                Span<byte> span = this.writer.GetSpan(5);
-                span[0] = MessagePackCode.Int32;
-                WriteBigEndian((int)value, span.Slice(1));
-                this.writer.Advance(5);
+                this.WriteCode(MessagePackCode.Int32, unchecked((uint)value));
             }
             else
             {
@@ -803,14 +695,11 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteInt64(long value)
     {
-        Span<byte> span = this.writer.GetSpan(9);
-        span[0] = MessagePackCode.Int64;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(9);
+        this.WriteCode(MessagePackCode.Int64, unchecked((ulong)value));
     }
 
     /// <summary>
-    /// Writes an integer in the smallest format. A value that does not fit in 64 bits is written as an extension value, which is specific to Tinyhand.
+    /// Writes an integer in the smallest format. A value outside the range of <see cref="long"/> is written as an extension value, which is specific to Tinyhand.
     /// </summary>
     /// <param name="value">The value.</param>
     public void Write(Int128 value)
@@ -852,11 +741,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteInt128(Int128 value)
     {
-        Span<byte> span = this.writer.GetSpan(18);
-        span[0] = MessagePackCode.FixExt16;
-        span[1] = unchecked((byte)MessagePackExtensionCodes.Int128);
-        WriteBigEndian(value, span.Slice(2));
-        this.writer.Advance(18);
+        BuiltinEncoder.WriteExtension(ref this.writer.Append(18), MessagePackExtensionCodes.Int128, unchecked((UInt128)value));
     }
 
     /// <summary>
@@ -865,11 +750,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteUInt128(UInt128 value)
     {
-        Span<byte> span = this.writer.GetSpan(18);
-        span[0] = MessagePackCode.FixExt16;
-        span[1] = unchecked((byte)MessagePackExtensionCodes.UInt128);
-        WriteBigEndian(value, span.Slice(2));
-        this.writer.Advance(18);
+        BuiltinEncoder.WriteExtension(ref this.writer.Append(18), MessagePackExtensionCodes.UInt128, value);
     }
 
     /// <summary>
@@ -878,9 +759,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void Write(bool value)
     {
-        Span<byte> span = this.writer.GetSpan(1);
-        span[0] = value ? MessagePackCode.True : MessagePackCode.False;
-        this.writer.Advance(1);
+        this.writer.Append(1) = value ? MessagePackCode.True : MessagePackCode.False;
     }
 
     /// <summary>
@@ -895,10 +774,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void Write(float value)
     {
-        Span<byte> span = this.writer.GetSpan(5);
-        span[0] = MessagePackCode.Float32;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(5);
+        this.WriteCode(MessagePackCode.Float32, BitConverter.SingleToUInt32Bits(value));
     }
 
     /// <summary>
@@ -907,10 +783,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void Write(double value)
     {
-        Span<byte> span = this.writer.GetSpan(9);
-        span[0] = MessagePackCode.Float64;
-        WriteBigEndian(value, span.Slice(1));
-        this.writer.Advance(9);
+        this.WriteCode(MessagePackCode.Float64, BitConverter.DoubleToUInt64Bits(value));
     }
 
     /// <summary>
@@ -919,12 +792,11 @@ public ref struct TinyhandWriter
     /// <param name="dateTime">The value.</param>
     public void Write(DateTime dateTime)
     {
-        Span<byte> span = this.writer.GetSpan(10);
-        span[0] = MessagePackCode.FixExt8;
-        span[1] = MessagePackExtensionCodes.DateTime;
+        ref byte destination = ref this.writer.Append(10);
+        destination = MessagePackCode.FixExt8;
+        Unsafe.Add(ref destination, 1) = MessagePackExtensionCodes.DateTime;
         // WriteBigEndian(Unsafe.As<DateTime, ulong>(ref dateTime), span.Slice(2));
-        WriteBigEndian(dateTime.ToBinary(), span.Slice(2));
-        this.writer.Advance(10);
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 2), unchecked((ulong)dateTime.ToBinary()));
     }
 
     /*public void Write(DateTime dateTime)
@@ -1007,9 +879,7 @@ public ref struct TinyhandWriter
     {
         int length = src.Length;
         this.WriteBinHeader(length);
-        var span = this.writer.GetSpan(length);
-        src.CopyTo(span);
-        this.writer.Advance(length);
+        src.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
     }
 
     /// <summary>
@@ -1020,9 +890,7 @@ public ref struct TinyhandWriter
     {
         int length = checked((int)src.Length);
         this.WriteBinHeader(length);
-        var span = this.writer.GetSpan(length);
-        src.CopyTo(span);
-        this.writer.Advance(length);
+        src.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
     }
 
     /// <summary>
@@ -1037,33 +905,21 @@ public ref struct TinyhandWriter
         // as that may help ensure we only allocate a buffer once.
         if (length <= byte.MaxValue)
         {
-            var size = length + 2;
-            Span<byte> span = this.writer.GetSpan(size);
-
-            span[0] = MessagePackCode.Bin8;
-            span[1] = (byte)length;
-
-            this.writer.Advance(2);
+            ref byte destination = ref this.writer.Append(2, length + 2);
+            destination = MessagePackCode.Bin8;
+            Unsafe.Add(ref destination, 1) = (byte)length;
         }
         else if (length <= ushort.MaxValue)
         {
-            var size = length + 3;
-            Span<byte> span = this.writer.GetSpan(size);
-
-            span[0] = MessagePackCode.Bin16;
-            WriteBigEndian((ushort)length, span.Slice(1));
-
-            this.writer.Advance(3);
+            ref byte destination = ref this.writer.Append(3, length + 3);
+            destination = MessagePackCode.Bin16;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (ushort)length);
         }
         else
         {
-            var size = checked(length + 5);
-            Span<byte> span = this.writer.GetSpan(size);
-
-            span[0] = MessagePackCode.Bin32;
-            WriteBigEndian(length, span.Slice(1));
-
-            this.writer.Advance(5);
+            ref byte destination = ref this.writer.Append(5, checked(length + 5));
+            destination = MessagePackCode.Bin32;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (uint)length);
         }
     }
 
@@ -1075,9 +931,7 @@ public ref struct TinyhandWriter
     {
         var length = checked((int)utf8Bytes.Length);
         this.WriteStringHeader(length);
-        Span<byte> span = this.writer.GetSpan(length);
-        utf8Bytes.CopyTo(span);
-        this.writer.Advance(length);
+        utf8Bytes.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
     }
 
     /// <summary>
@@ -1088,9 +942,7 @@ public ref struct TinyhandWriter
     {
         var length = utf8Bytes.Length;
         this.WriteStringHeader(length);
-        Span<byte> span = this.writer.GetSpan(length);
-        utf8Bytes.CopyTo(span);
-        this.writer.Advance(length);
+        utf8Bytes.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
     }
 
     /// <summary>
@@ -1105,30 +957,25 @@ public ref struct TinyhandWriter
         // as that may help ensure we only allocate a buffer once.
         if (byteCount <= MessagePackRange.MaxFixStringLength)
         {
-            Span<byte> span = this.writer.GetSpan(byteCount + 1);
-            span[0] = (byte)(MessagePackCode.MinFixStr | byteCount);
-            this.writer.Advance(1);
+            this.writer.Append(1, byteCount + 1) = (byte)(MessagePackCode.MinFixStr | byteCount);
         }
         else if (byteCount <= byte.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(byteCount + 2);
-            span[0] = MessagePackCode.Str8;
-            span[1] = unchecked((byte)byteCount);
-            this.writer.Advance(2);
+            ref byte destination = ref this.writer.Append(2, byteCount + 2);
+            destination = MessagePackCode.Str8;
+            Unsafe.Add(ref destination, 1) = (byte)byteCount;
         }
         else if (byteCount <= ushort.MaxValue)
         {
-            Span<byte> span = this.writer.GetSpan(byteCount + 3);
-            span[0] = MessagePackCode.Str16;
-            WriteBigEndian((ushort)byteCount, span.Slice(1));
-            this.writer.Advance(3);
+            ref byte destination = ref this.writer.Append(3, byteCount + 3);
+            destination = MessagePackCode.Str16;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (ushort)byteCount);
         }
         else
         {
-            Span<byte> span = this.writer.GetSpan(checked(byteCount + 5));
-            span[0] = MessagePackCode.Str32;
-            WriteBigEndian(byteCount, span.Slice(1));
-            this.writer.Advance(5);
+            ref byte destination = ref this.writer.Append(5, checked(byteCount + 5));
+            destination = MessagePackCode.Str32;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (uint)byteCount);
         }
     }
 
@@ -1176,70 +1023,42 @@ public ref struct TinyhandWriter
     /// <param name="extensionHeader">The type code and the length of the content.</param>
     public void WriteExtensionFormatHeader(ExtensionHeader extensionHeader)
     {
-        uint dataLength = extensionHeader.Length;
-        byte typeCode = unchecked((byte)extensionHeader.TypeCode);
-        switch (dataLength)
+        var length = extensionHeader.Length;
+        var typeCode = extensionHeader.TypeCode;
+        var fixedCode = length switch
         {
-            case 1:
-                Span<byte> span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.FixExt1;
-                span[1] = unchecked(typeCode);
-                this.writer.Advance(2);
-                return;
-            case 2:
-                span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.FixExt2;
-                span[1] = unchecked(typeCode);
-                this.writer.Advance(2);
-                return;
-            case 4:
-                span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.FixExt4;
-                span[1] = unchecked(typeCode);
-                this.writer.Advance(2);
-                return;
-            case 8:
-                span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.FixExt8;
-                span[1] = unchecked(typeCode);
-                this.writer.Advance(2);
-                return;
-            case 16:
-                span = this.writer.GetSpan(2);
-                span[0] = MessagePackCode.FixExt16;
-                span[1] = unchecked(typeCode);
-                this.writer.Advance(2);
-                return;
-            default:
-                unchecked
-                {
-                    if (dataLength <= byte.MaxValue)
-                    {
-                        span = this.writer.GetSpan((int)dataLength + 3);
-                        span[0] = MessagePackCode.Ext8;
-                        span[1] = unchecked((byte)dataLength);
-                        span[2] = unchecked(typeCode);
-                        this.writer.Advance(3);
-                    }
-                    else if (dataLength <= ushort.MaxValue)
-                    {
-                        span = this.writer.GetSpan((int)dataLength + 4);
-                        span[0] = MessagePackCode.Ext16;
-                        WriteBigEndian((ushort)dataLength, span.Slice(1));
-                        span[3] = unchecked(typeCode);
-                        this.writer.Advance(4);
-                    }
-                    else
-                    {
-                        span = this.writer.GetSpan(6);
-                        span[0] = MessagePackCode.Ext32;
-                        WriteBigEndian(dataLength, span.Slice(1));
-                        span[5] = unchecked(typeCode);
-                        this.writer.Advance(6);
-                    }
-                }
+            1 => MessagePackCode.FixExt1,
+            2 => MessagePackCode.FixExt2,
+            4 => MessagePackCode.FixExt4,
+            8 => MessagePackCode.FixExt8,
+            16 => MessagePackCode.FixExt16,
+            _ => default,
+        };
 
-                break;
+        if (fixedCode != default)
+        {
+            this.WriteCode(fixedCode, typeCode);
+        }
+        else if (length <= byte.MaxValue)
+        {
+            ref byte destination = ref this.writer.Append(3, (int)length + 3);
+            destination = MessagePackCode.Ext8;
+            Unsafe.Add(ref destination, 1) = (byte)length;
+            Unsafe.Add(ref destination, 2) = typeCode;
+        }
+        else if (length <= ushort.MaxValue)
+        {
+            ref byte destination = ref this.writer.Append(4, (int)length + 4);
+            destination = MessagePackCode.Ext16;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (ushort)length);
+            Unsafe.Add(ref destination, 3) = typeCode;
+        }
+        else
+        {
+            ref byte destination = ref this.writer.Append(6);
+            destination = MessagePackCode.Ext32;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), length);
+            Unsafe.Add(ref destination, 5) = typeCode;
         }
     }
 
@@ -1263,14 +1082,11 @@ public ref struct TinyhandWriter
     public void WriteIdentifier(ReadOnlySpan<byte> utf8)
     {// code[1], length[4], extcode[1], utf8
         var spanLength = checked(6 + utf8.Length);
-        Span<byte> span = this.writer.GetSpan(spanLength);
-
-        span[0] = MessagePackCode.Ext32;
-        WriteBigEndian((uint)utf8.Length, span.Slice(1));
-        span[5] = unchecked((byte)MessagePackExtensionCodes.Identifier);
-
-        utf8.CopyTo(span.Slice(6));
-        this.writer.Advance(spanLength);
+        ref byte destination = ref this.writer.Append(spanLength);
+        destination = MessagePackCode.Ext32;
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (uint)utf8.Length);
+        Unsafe.Add(ref destination, 5) = MessagePackExtensionCodes.Identifier;
+        utf8.CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, 6), utf8.Length));
     }
 
     /// <summary>
@@ -1292,8 +1108,8 @@ public ref struct TinyhandWriter
         Utf8.FromUtf16(source, span.Slice(6), out var _, out var bytesWritten, replaceInvalidSequences: true);
 
         span[0] = MessagePackCode.Ext32;
-        WriteBigEndian((uint)bytesWritten, span.Slice(1));
-        span[5] = unchecked((byte)MessagePackExtensionCodes.Identifier);
+        BinaryPrimitives.WriteUInt32BigEndian(span.Slice(1), (uint)bytesWritten);
+        span[5] = MessagePackExtensionCodes.Identifier;
 
         this.writer.Advance(bytesWritten + 6);
     }
@@ -1352,7 +1168,7 @@ public ref struct TinyhandWriter
     /// </summary>
     /// <returns>The writer. Dispose it to release the buffer.</returns>
     internal static TinyhandWriter CreateFromThreadStaticBuffer2()
-        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(secondary: true), Level = DefaultLevel };
+        => new() { writer = ByteBufferWriter.CreateFromThreadStaticBuffer(secondary: true) };
 
     /// <summary>
     /// Gets the written bytes without committing them (see <see cref="ByteBufferWriter.PeekWrittenSpan"/>).
@@ -1360,41 +1176,37 @@ public ref struct TinyhandWriter
     /// <returns>The written data, valid until the writer is reused or disposed.</returns>
     internal readonly ReadOnlySpan<byte> PeekWrittenSpan() => this.writer.PeekWrittenSpan();
 
-    private static void WriteBigEndian(short value, Span<byte> span) => WriteBigEndian(unchecked((ushort)value), span);
-
-    private static void WriteBigEndian(int value, Span<byte> span) => WriteBigEndian(unchecked((uint)value), span);
-
-    private static void WriteBigEndian(long value, Span<byte> span) => WriteBigEndian(unchecked((ulong)value), span);
-
-    private static void WriteBigEndian(Int128 value, Span<byte> span) => WriteBigEndian(unchecked((UInt128)value), span);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteCode(byte code, byte value)
+    {
+        ref byte destination = ref this.writer.Append(2);
+        destination = code;
+        Unsafe.Add(ref destination, 1) = value;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteBigEndian(ushort value, Span<byte> span)
-        => BinaryPrimitives.WriteUInt16BigEndian(span, value);
+    private void WriteCode(byte code, ushort value)
+    {
+        ref byte destination = ref this.writer.Append(3);
+        destination = code;
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), value);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void WriteBigEndian(ushort value, byte* span)
-        => Unsafe.WriteUnaligned(span, BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
+    private void WriteCode(byte code, uint value)
+    {
+        ref byte destination = ref this.writer.Append(5);
+        destination = code;
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), value);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteBigEndian(uint value, Span<byte> span)
-        => BinaryPrimitives.WriteUInt32BigEndian(span, value);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void WriteBigEndian(uint value, byte* span)
-        => Unsafe.WriteUnaligned(span, BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteBigEndian(ulong value, Span<byte> span)
-        => BinaryPrimitives.WriteUInt64BigEndian(span, value);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteBigEndian(UInt128 value, Span<byte> span)
-        => BinaryPrimitives.WriteUInt128BigEndian(span, value);
-
-    private static unsafe void WriteBigEndian(float value, Span<byte> span) => WriteBigEndian(*(int*)&value, span);
-
-    private static unsafe void WriteBigEndian(double value, Span<byte> span) => WriteBigEndian(*(long*)&value, span);
+    private void WriteCode(byte code, ulong value)
+    {
+        ref byte destination = ref this.writer.Append(9);
+        destination = code;
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), value);
+    }
 
     /// <summary>
     /// Estimates the length of the header required for a given string.
@@ -1452,7 +1264,7 @@ public ref struct TinyhandWriter
         {
             Debug.Assert(estimatedOffset == 1); // Each character has at least one byte, so the estimation is based on the same or a smaller length.
             pBuffer[0] = (byte)(MessagePackCode.MinFixStr | byteCount);
-            this.writer.Advance(byteCount + 1);
+            this.writer.AdvanceUnchecked(byteCount + 1);
         }
         else if (byteCount <= byte.MaxValue)
         {
@@ -1463,7 +1275,7 @@ public ref struct TinyhandWriter
 
             pBuffer[0] = MessagePackCode.Str8;
             pBuffer[1] = unchecked((byte)byteCount);
-            this.writer.Advance(byteCount + 2);
+            this.writer.AdvanceUnchecked(byteCount + 2);
         }
         else if (byteCount <= ushort.MaxValue)
         {
@@ -1473,8 +1285,8 @@ public ref struct TinyhandWriter
             }
 
             pBuffer[0] = MessagePackCode.Str16;
-            WriteBigEndian((ushort)byteCount, pBuffer + 1);
-            this.writer.Advance(byteCount + 3);
+            BuiltinEncoder.WriteBigEndian(ref pBuffer[1], (ushort)byteCount);
+            this.writer.AdvanceUnchecked(byteCount + 3);
         }
         else
         {
@@ -1484,8 +1296,8 @@ public ref struct TinyhandWriter
             }
 
             pBuffer[0] = MessagePackCode.Str32;
-            WriteBigEndian((uint)byteCount, pBuffer + 1);
-            this.writer.Advance(byteCount + 5);
+            BuiltinEncoder.WriteBigEndian(ref pBuffer[1], (uint)byteCount);
+            this.writer.AdvanceUnchecked(byteCount + 5);
         }
     }
 }

@@ -131,7 +131,7 @@ public record TinyhandSerializerOptions
     /// Gets the options for binary data with LZ4 compression. They can also read uncompressed data, but compressed data can be read only with these options.
     /// </summary>
     /// <remarks>
-    /// Numbers and booleans that are serialized alone are not compressed. Methods for text ignore the compression.
+    /// Integers up to 64 bits, <see cref="float"/>, <see cref="double"/>, <see cref="bool"/>, and <see cref="char"/> values that are serialized alone are not compressed. Methods for text ignore the compression.
     /// </remarks>
     public static TinyhandSerializerOptions Lz4 { get; } = Standard with { Flags = SerializationFlags.Lz4Compress, };
 

@@ -131,7 +131,7 @@ internal static class JournalShared
             {
                 if (!containingObject.IsSealed || containingObject.AllInterfaces.Any(x => x == TinyhandBody.ITinyhandCustomJournalFullName))
                 {// Custom locator
-                    using (var customScope = ssb.ScopeBrace($"if (this is {TinyhandBody.ITinyhandCustomJournalFullName} custom)"))
+                    using (var customScope = ssb.ScopeBrace($"if (this is global::{TinyhandBody.ITinyhandCustomJournalFullName} custom)"))
                     {
                         ssb.AppendLine("custom.WriteCustomLocator(ref writer);");
                     }
@@ -223,14 +223,14 @@ internal static class JournalShared
         {
             var coder = obj.TypeObject.Enum_UnderlyingTypeObject?.FullName switch
             {
-                "sbyte" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, sbyte>(ref ev));",
-                "byte" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, byte>(ref ev));",
-                "short" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, short>(ref ev));",
-                "ushort" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, ushort>(ref ev));",
-                "int" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, int>(ref ev));",
-                "uint" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, uint>(ref ev));",
-                "long" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, long>(ref ev));",
-                "ulong" => $"var ev = {valueString}; writer.Write(Unsafe.As<{name}, ulong>(ref ev));",
+                "sbyte" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, sbyte>(ref ev));",
+                "byte" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, byte>(ref ev));",
+                "short" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, short>(ref ev));",
+                "ushort" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, ushort>(ref ev));",
+                "int" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, int>(ref ev));",
+                "uint" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, uint>(ref ev));",
+                "long" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, long>(ref ev));",
+                "ulong" => $"var ev = {valueString}; writer.Write(global::System.Runtime.CompilerServices.Unsafe.As<{name}, ulong>(ref ev));",
                 _ => null,
             };
 

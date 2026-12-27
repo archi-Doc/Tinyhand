@@ -134,7 +134,9 @@ internal sealed class VersionFormatter : ITinyhandFormatter<Version>
         }
         else
         {
-            writer.Write(value.ToString());
+            Span<char> text = stackalloc char[43]; // Four numbers with up to 10 digits.
+            value.TryFormat(text, out var length);
+            writer.Write((ReadOnlySpan<char>)text.Slice(0, length));
         }
     }
 

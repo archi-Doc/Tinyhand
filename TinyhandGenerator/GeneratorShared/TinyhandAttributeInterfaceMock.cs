@@ -9,6 +9,9 @@ using Microsoft.CodeAnalysis;
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// Specifies the accessibility of the setter of a generated property.
+/// </summary>
 public enum PropertyAccessibility
 {
     PublicSetter,
@@ -16,6 +19,9 @@ public enum PropertyAccessibility
     GetterOnly,
 }
 
+/// <summary>
+/// Specifies the type of the lock object of a class.
+/// </summary>
 public enum LockObjectType
 {
     // No lock object.
@@ -37,6 +43,9 @@ public enum LockObjectType
     SemaphoreLock,
 }
 
+/// <summary>
+/// The data of a <c>TinyhandOnSerializingAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandOnSerializingAttributeData
 {
     public static readonly string SimpleName = "TinyhandOnSerializing";
@@ -44,6 +53,9 @@ public sealed class TinyhandOnSerializingAttributeData
     public static readonly string FullName = "Tinyhand." + Name;
 }
 
+/// <summary>
+/// The data of a <c>TinyhandOnSerializedAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandOnSerializedAttributeData
 {
     public static readonly string SimpleName = "TinyhandOnSerialized";
@@ -51,6 +63,9 @@ public sealed class TinyhandOnSerializedAttributeData
     public static readonly string FullName = "Tinyhand." + Name;
 }
 
+/// <summary>
+/// The data of a <c>TinyhandOnDeserializingAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandOnDeserializingAttributeData
 {
     public static readonly string SimpleName = "TinyhandOnDeserializing";
@@ -58,6 +73,9 @@ public sealed class TinyhandOnDeserializingAttributeData
     public static readonly string FullName = "Tinyhand." + Name;
 }
 
+/// <summary>
+/// The data of a <c>TinyhandOnDeserializedAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandOnDeserializedAttributeData
 {
     public static readonly string SimpleName = "TinyhandOnDeserialized";
@@ -65,6 +83,9 @@ public sealed class TinyhandOnDeserializedAttributeData
     public static readonly string FullName = "Tinyhand." + Name;
 }
 
+/// <summary>
+/// The data of a <c>TinyhandOnReconstructedAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandOnReconstructedAttributeData
 {
     public static readonly string SimpleName = "TinyhandOnReconstructed";
@@ -72,6 +93,9 @@ public sealed class TinyhandOnReconstructedAttributeData
     public static readonly string FullName = "Tinyhand." + Name;
 }
 
+/// <summary>
+/// The data of a <c>TinyhandObjectAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandObjectAttributeData
 {
     public static readonly string SimpleName = "TinyhandObject";
@@ -235,6 +259,9 @@ public sealed class TinyhandObjectAttributeData
     public LockObjectType LockObjectType { get; set; }
 }
 
+/// <summary>
+/// The data of a <c>KeyAttribute</c> in the source code.
+/// </summary>
 public class KeyAttributeData
 {
     public const int DefaultLevel = int.MinValue;
@@ -352,6 +379,9 @@ public class KeyAttributeData
     }
 }
 
+/// <summary>
+/// The data of a <c>MemberNameAsKeyAttribute</c> in the source code.
+/// </summary>
 public class MemberNameAsKeyAttributeData
 {
     public static readonly string SimpleName = "MemberNameAsKey";
@@ -374,6 +404,9 @@ public class MemberNameAsKeyAttributeData
     }
 }
 
+/// <summary>
+/// The data of an <c>IgnoreMemberAttribute</c> in the source code.
+/// </summary>
 public class IgnoreMemberAttributeData
 {
     public static readonly string SimpleName = "IgnoreMember";
@@ -388,6 +421,9 @@ public class IgnoreMemberAttributeData
     }
 }
 
+/// <summary>
+/// The data of a <c>ReconstructAttribute</c> in the source code.
+/// </summary>
 public class ReconstructAttributeData
 {
     public static readonly string SimpleName = "Reconstruct";
@@ -416,6 +452,9 @@ public class ReconstructAttributeData
     }
 }
 
+/// <summary>
+/// The data of a <c>ReuseAttribute</c> in the source code.
+/// </summary>
 public class ReuseAttributeData
 {
     public static readonly string SimpleName = "Reuse";
@@ -444,6 +483,9 @@ public class ReuseAttributeData
     }
 }
 
+/// <summary>
+/// The data of a <c>MaxLengthAttribute</c> in the source code.
+/// </summary>
 public class MaxLengthAttributeData
 {
     public static readonly string SimpleName = "MaxLength";
@@ -479,6 +521,9 @@ public class MaxLengthAttributeData
     }
 }
 
+/// <summary>
+/// The data of a <c>TinyhandGeneratorOptionAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandGeneratorOptionAttributeData
 {
     public static readonly string SimpleName = "TinyhandGeneratorOption";
@@ -518,6 +563,9 @@ public sealed class TinyhandGeneratorOptionAttributeData
     }
 }
 
+/// <summary>
+/// The data of a <c>TinyhandUnionAttribute</c> in the source code.
+/// </summary>
 public class TinyhandUnionAttributeData
 {
     public static readonly string SimpleName = "TinyhandUnion";
@@ -636,6 +684,9 @@ public class TinyhandUnionAttributeData
     }
 }*/
 
+/// <summary>
+/// The data of a <c>TinyhandGenerateMemberAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandGenerateMemberAttributeData
 {
     public static readonly string SimpleName = "TinyhandGenerateMember";
@@ -661,6 +712,9 @@ public sealed class TinyhandGenerateMemberAttributeData
     }
 }
 
+/// <summary>
+/// The data of a <c>TinyhandGenerateHashAttribute</c> in the source code.
+/// </summary>
 public sealed class TinyhandGenerateHashAttributeData
 {
     public static readonly string SimpleName = "TinyhandGenerateHash";

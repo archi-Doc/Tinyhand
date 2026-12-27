@@ -3,11 +3,13 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Net;
 using System.Numerics;
 using System.Text;
+using Arc.Collections;
 using Tinyhand;
 using Tinyhand.IO;
 using Tinyhand.Resolvers;
@@ -154,6 +156,46 @@ public class CollectionCloneTest
     }
 
     [Fact]
+    public void FormatterOfTheElementsIsUsed()
+    {// The fast path for arrays must not ignore a formatter that replaces the built-in one.
+        var options = TinyhandSerializerOptions.Standard with { Resolver = new StarResolver() };
+        string[] array = ["a", "b"];
+        var expected = Convert.FromHexString("92A12AA12A"); // ["*", "*"]
+        Assert.Equal(expected, TinyhandSerializer.Serialize(new ReadOnlyMemory<string>(array), options));
+        Assert.Equal(expected, TinyhandSerializer.Serialize(new Memory<string>(array), options));
+        Assert.Equal(expected, TinyhandSerializer.Serialize(new ArraySegment<string>(array), options));
+        Assert.Equal(expected, TinyhandSerializer.Serialize(new ReadOnlyMemory<string>(["a", "b", "c"], 0, 2), options));
+        Assert.Equal(expected, TinyhandSerializer.Serialize(array.ToImmutableArray(), options));
+
+        Assert.Equal(TinyhandSerializer.Serialize(array), TinyhandSerializer.Serialize(new ReadOnlyMemory<string>(array)));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(9)]
+    [InlineData(20)]
+    [InlineData(40)]
+    public void OrderOfHashtableDoesNotDependOnTheCapacity(int count)
+    {// The number of buckets decides the order of the entries, so a loaded table must grow like a new one.
+        var table = new Utf16Hashtable<int>();
+        for (var i = 0; i < count; i++)
+        {
+            table.TryAdd($"key{i}", i);
+        }
+
+        var expected = new Utf16Hashtable<int>();
+        foreach (var x in table.ToKeyValuePairs())
+        {
+            expected.TryAdd(x.Key, x.Value);
+        }
+
+        var bytes = TinyhandSerializer.Serialize(expected);
+        Assert.Equal(bytes, TinyhandSerializer.Serialize(TinyhandSerializer.Clone(table)));
+        Assert.Equal(bytes, TinyhandSerializer.Serialize(TinyhandSerializer.Deserialize<Utf16Hashtable<int>>(TinyhandSerializer.Serialize(table))));
+    }
+
+    [Fact]
     public void LazyValueIsCreated()
     {
         var clone = TinyhandSerializer.Clone(new Lazy<string>(() => "a"))!;
@@ -216,6 +258,27 @@ public class CollectionCloneTest
         public void RegisterInstantiableTypes()
         {
         }
+    }
+
+    private sealed class StarResolver : IFormatterResolver
+    {
+        public ITinyhandFormatter<T>? TryGetFormatter<T>()
+            => typeof(T) == typeof(string) ? (ITinyhandFormatter<T>)(object)new StarFormatter() : TinyhandSerializerOptions.Standard.Resolver.TryGetFormatter<T>();
+
+        public void RegisterInstantiableTypes()
+        {
+        }
+    }
+
+    private sealed class StarFormatter : ITinyhandFormatter<string>
+    {
+        public void Serialize(ref TinyhandWriter writer, string? value, TinyhandSerializerOptions options) => writer.Write("*");
+
+        public void Deserialize(ref TinyhandReader reader, ref string? value, TinyhandSerializerOptions options) => value = reader.ReadString();
+
+        public string Reconstruct(TinyhandSerializerOptions options) => string.Empty;
+
+        public string? Clone(string? value, TinyhandSerializerOptions options) => value;
     }
 
     private sealed class NegativeFormatter : ITinyhandFormatter<decimal>

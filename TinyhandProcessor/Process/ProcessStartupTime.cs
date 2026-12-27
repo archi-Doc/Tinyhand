@@ -8,6 +8,9 @@ using Tinyhand.Tree;
 
 namespace Tinyhand;
 
+/// <summary>
+/// Measures the time from the start of a program until it waits for user input.
+/// </summary>
 public class TinyhandProcessCore_StartupTime : IProcessCore
 {
     public static string StaticName => "startup time";
@@ -40,7 +43,7 @@ public class TinyhandProcessCore_StartupTime : IProcessCore
     {
         if (element.TryGetRightLongValue("repeat", out var valueLong))
         {
-            if (valueLong.ValueLong < 0 || valueLong.ValueLong > this.RepeatMax)
+            if (valueLong.ValueLong < 1 || valueLong.ValueLong > this.RepeatMax)
             {
                 this.Environment.Log.Warning(element, $"The number of repetition should be in the range from 1 to {this.RepeatMax}.");
             }

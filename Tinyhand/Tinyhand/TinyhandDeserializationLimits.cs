@@ -51,6 +51,9 @@ public sealed record TinyhandDeserializationLimits
     /// <summary>
     /// Gets the maximum size of the input, in bytes: 64 MiB for trusted data, and 16 MiB for untrusted data.
     /// </summary>
+    /// <remarks>
+    /// For text, the limit applies to the binary data that is created from the text. The size of the text itself is not limited, so check it before you call a method for text.
+    /// </remarks>
     public int MaximumInputBytes { get; init => field = Nonnegative(value); } = int.MaxValue;
 
     /// <summary>

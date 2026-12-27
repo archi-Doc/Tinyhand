@@ -1,5 +1,6 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -16,6 +17,9 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// Collects the target types of a compilation, and generates their code.
+/// </summary>
 public class TinyhandBody : VisceralBody<TinyhandObject>
 {
     // Keep mutable coder caches within one compilation; compiler servers run
@@ -254,7 +258,7 @@ public class TinyhandBody : VisceralBody<TinyhandObject>
         category: GeneratorName, DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor Error_LockObjectNotAccessible = new DiagnosticDescriptor(
-        id: "TG051", title: "LockMemberName", messageFormat: "Member specified in LockMemberName is not accessible",
+        id: "TG051", title: "LockMemberName", messageFormat: "Member specified in LockMemberName is not an accessible instance member",
         category: GeneratorName, DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor Warning_ConvertToString = new DiagnosticDescriptor(
@@ -262,7 +266,7 @@ public class TinyhandBody : VisceralBody<TinyhandObject>
         category: GeneratorName, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor Error_CallbackMethod = new DiagnosticDescriptor(
-        id: "TG053", title: "TinyhandCallbackMethod", messageFormat: "Callback function must be an instance method with no arguments",
+        id: "TG053", title: "TinyhandCallbackMethod", messageFormat: "Callback function must be a non-generic instance method with no arguments, and not an explicit interface implementation",
         category: GeneratorName, DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor Error_CallbackAttributeConflict = new DiagnosticDescriptor(
@@ -301,13 +305,6 @@ public class TinyhandBody : VisceralBody<TinyhandObject>
 
     internal IAssemblySymbol AssemblySymbol;
 
-    public TinyhandBody(Compilation compilation, GeneratorExecutionContext context, IAssemblySymbol assemblySymbol)
-        : base(context)
-    {
-        this.Compilation = compilation;
-        this.AssemblySymbol = assemblySymbol;
-    }
-
     public TinyhandBody(Compilation compilation, SourceProductionContext context, IAssemblySymbol assemblySymbol)
         : base(context)
     {
@@ -323,6 +320,7 @@ public class TinyhandBody : VisceralBody<TinyhandObject>
         GenerationContext info = new(generator.AssemblyName);
 
         // Namespace - Primary TinyhandObjects
+        var hintNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var x in this.Namespaces)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -350,7 +348,7 @@ public class TinyhandBody : VisceralBody<TinyhandObject>
             }
             else
             {
-                var hintName = $"gen.Tinyhand.{x.Key}";
+                var hintName = VisceralHelper.GetHintName(hintNames, $"gen.Tinyhand.{x.Key}");
                 var sourceText = SourceText.From(result, Encoding.UTF8);
                 this.Context?.AddSource(hintName, sourceText);
                 this.Context2?.AddSource(hintName, sourceText);
@@ -417,6 +415,8 @@ public class TinyhandBody : VisceralBody<TinyhandObject>
         ssb.AppendLine("#pragma warning disable CS0108", false); // Hides inherited member
         ssb.AppendLine("#pragma warning disable CS0162", false); // Unreachable code detected
         ssb.AppendLine("#pragma warning disable CS0168", false);
+        ssb.AppendLine("#pragma warning disable CS0612", false); // Obsolete members of the user
+        ssb.AppendLine("#pragma warning disable CS0618", false);
         ssb.AppendLine("#pragma warning disable CS0693", false); // Type parameter with the same name as that of the outer type
         ssb.AppendLine("#pragma warning disable CS1591", false);
         ssb.AppendLine("#pragma warning disable CS8600", false); // Nullability of values

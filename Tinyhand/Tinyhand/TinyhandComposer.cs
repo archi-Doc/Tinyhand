@@ -43,7 +43,8 @@ public enum TinyhandComposeOption
 /// Converts a syntax tree to Tinyhand text. To convert an object to text, use <see cref="TinyhandSerializer.SerializeToString{T}(T, TinyhandSerializerOptions?)"/>.
 /// </summary>
 /// <remarks>
-/// The braces of the top-level group are not written, with every <see cref="TinyhandComposeOption"/>.
+/// The braces of a group without a parent are not written, with every <see cref="TinyhandComposeOption"/>. A group that was parsed from text in braces keeps its braces.
+/// An empty group without a parent is written as <c>{}</c>, or as empty text with <see cref="TinyhandComposeOption.UseContextualInformation"/>.
 /// </remarks>
 public static class TinyhandComposer
 {

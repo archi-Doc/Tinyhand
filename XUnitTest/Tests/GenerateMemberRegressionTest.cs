@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -25,6 +26,7 @@ public class GenerateMemberRegressionTest : IDisposable
     [Theory]
     [InlineData("TG042", null)]
     [InlineData("TG043", "{")]
+    [InlineData("TG044", "a.b = 1 c = 2")]
     public void InvalidFileProducesOneDiagnostic(string diagnosticId, string? text)
     {
         var result = this.Generate(text, false, out _);
@@ -74,17 +76,50 @@ public class GenerateMemberRegressionTest : IDisposable
     public void HashCommentsAreBoundedAndEscaped()
     {
         var value = new string('a', 200);
-        var result = this.Generate($"Long = \"{value}\" Escaped = \"a&<b>\\n\\t\"", true, out var output);
+        var result = this.Generate($"Long = \"{value}\" Escaped = \"a&<b>\\n\\t\\b\\f\\r\"", true, out var output);
         Assert.Empty(result.Diagnostics);
         var generated = string.Join("\n", result.GeneratedTrees.Select(x => x.ToString()));
         Assert.DoesNotContain(new string('a', 129), generated);
-        Assert.Contains("a&amp;&lt;b&gt;\\n\\t", generated);
+        Assert.Contains("a&amp;&lt;b&gt;\\n\\t\\b\\f\\r", generated);
         this.CheckAssembly(output, type => Assert.Equal(HashedString.IdentifierToHash("Long"), type.GetProperty("Long")!.GetValue(null)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void KeywordsAndNestedClasses(bool hash)
+    {
+        // U+0085, U+2028, and U+2029 end a line, and therefore a comment.
+        var result = this.Generate("class = \"a\\u2028b\\u0085\\u2029c\" Text = \"a\\u2028b\" event = { new = 3 Text = { x = 4 } } A1 = 5 B1 = true B2 = false", hash, out var output, $$"""
+            using Tinyhand;
+            public partial class GeneratedValues
+            {
+                public partial struct Inner
+                {
+                    [Attribute] internal static partial class @struct { }
+                }
+            }
+            """);
+        Assert.Empty(result.Diagnostics);
+        this.CheckAssembly(output, type =>
+        {
+            type = type.GetNestedType("Inner")!.GetNestedType("struct", BindingFlags.NonPublic)!;
+            var group = type.GetNestedType("event", BindingFlags.NonPublic)!;
+            var group2 = group.GetNestedType("Text", BindingFlags.NonPublic)!;
+            Assert.Equal(hash ? HashedString.IdentifierToHash("class") : "a\u2028b\u0085\u2029c", type.GetProperty("class")!.GetValue(null));
+            Assert.Equal(hash ? (object)HashedString.IdentifierToHash("event.new") : 3L, Convert(group.GetProperty("new")!.GetValue(null)));
+            Assert.Equal(hash ? (object)HashedString.IdentifierToHash("event.Text.x") : 4L, Convert(group2.GetProperty("x")!.GetValue(null)));
+            Assert.Equal(hash ? (object)HashedString.IdentifierToHash("A1") : 5L, Convert(type.GetProperty("A1")!.GetValue(null)));
+            Assert.Equal(hash ? HashedString.IdentifierToHash("B1") : true, type.GetProperty("B1")!.GetValue(null));
+            Assert.Equal(hash ? HashedString.IdentifierToHash("B2") : false, type.GetProperty("B2")!.GetValue(null));
+        });
+
+        static object Convert(object? value) => value is int x ? (long)x : value!;
     }
 
     public void Dispose() => Directory.Delete(this.directory, recursive: true);
 
-    private GeneratorDriverRunResult Generate(string? text, bool hash, out Compilation output)
+    private GeneratorDriverRunResult Generate(string? text, bool hash, out Compilation output, string? source = null)
     {
         var path = Path.Combine(this.directory, "values.tinyhand");
         if (text is not null)
@@ -92,11 +127,12 @@ public class GenerateMemberRegressionTest : IDisposable
             File.WriteAllText(path, text);
         }
 
-        var source = $$"""
+        source ??= """
             using Tinyhand;
-            [TinyhandGenerate{{(hash ? "Hash" : "Member")}}(@"{{path}}")]
+            [Attribute]
             public static partial class GeneratedValues { }
             """;
+        source = source.Replace("[Attribute]", $"[TinyhandGenerate{(hash ? "Hash" : "Member")}(@\"{path}\")]");
         var cancellationToken = TestContext.Current.CancellationToken;
         var options = new CSharpParseOptions(LanguageVersion.Preview);
         var compilation = CSharpCompilation.Create("GeneratedMembers", new[] { CSharpSyntaxTree.ParseText(source, options, cancellationToken: cancellationToken) }, References,

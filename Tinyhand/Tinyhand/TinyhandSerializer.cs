@@ -31,6 +31,7 @@ namespace Tinyhand;
 /// <item><description>Methods with <c>Object</c> in their names call the generated code of a type directly, without looking up a formatter. The data format is the same.</description></item>
 /// </list>
 /// Supported types are types with a <see cref="TinyhandObjectAttribute"/>, built-in types such as numbers, strings, and dates, and collections of them.<br/>
+/// References are not tracked: an object that is referenced twice is written twice. A circular reference overflows the stack, which terminates the process.<br/>
 /// The methods can be called from several threads at the same time. Do not change an object while it is serialized, unless <see cref="TinyhandObjectAttribute.LockMemberName"/> is set.<br/>
 /// For data from a network or a user, use options with <see cref="TinyhandSecurity.UntrustedData"/>.
 /// </remarks>
@@ -361,7 +362,7 @@ public static partial class TinyhandSerializer
     /// Nil in the data keeps the current value of a member. Members that are equal to their initializers are written as nil,
     /// so use <c>SkipDefaultValues = false</c> (<see cref="TinyhandObjectAttribute.SkipDefaultValues"/>) for types that are read in this way.
     /// A member that is missing in the data also keeps its value, with one exception:
-    /// if it has a string key, and its initializer is a number, a character, a non-empty string, or an enum value, it is reset to the initializer.<br/>
+    /// if it has a string key, and its initializer is a number, a character, a non-empty string, an enum value, or null for a string (<c>= null!</c>), it is reset to the initializer.<br/>
     /// If an exception is thrown, some members may already have new values.
     /// </remarks>
     public static void DeserializeObject<T>(ReadOnlySpan<byte> data, ref T? value)
@@ -553,7 +554,7 @@ public static partial class TinyhandSerializer
     /// Creates an object with default values if <paramref name="value"/> is null, and calls its method with a <see cref="TinyhandOnReconstructedAttribute"/>.
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>. Unions are not supported.</typeparam>
-    /// <param name="value">The existing object, or null. It is not null when the method returns.</param>
+    /// <param name="value">The existing object, or null. It is not null when the method returns. In an existing struct, members with constant initializers are reset to them.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     public static void ReconstructObject<T>([NotNull] scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandReconstructable<T>
@@ -567,7 +568,7 @@ public static partial class TinyhandSerializer
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>. Unions are not supported.</typeparam>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
-    /// <returns>The new object. Its members have the values of their initializers.</returns>
+    /// <returns>The new object. Its members have the values of their initializers. For a struct, only constant initializers are applied, because its constructor is not called.</returns>
     public static T ReconstructObject<T>(TinyhandSerializerOptions? options = null)
         where T : ITinyhandReconstructable<T>
     {
@@ -612,6 +613,7 @@ public static partial class TinyhandSerializer
 
     /// <summary>
     /// Creates a value with default values: an object whose members have the values of their initializers, an empty string, or an empty collection.
+    /// For a struct, only constant initializers are applied, because its constructor is not called.
     /// </summary>
     /// <typeparam name="T">The type of the value. Unions are not supported.</typeparam>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
@@ -684,7 +686,7 @@ public static partial class TinyhandSerializer
     /// <summary>
     /// Serializes a value to a byte array.
     /// </summary>
-    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union, and use the same type for deserialization.</typeparam>
+    /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union, and use the same type for deserialization. If the type is a base class, the members of derived classes are not written.</typeparam>
     /// <param name="value">The value to serialize.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <returns>The serialized data.</returns>
@@ -1357,6 +1359,11 @@ public static partial class TinyhandSerializer
         var extHeaderSize = 0;
         foreach (var item in msgpackUncompressedData)
         {
+            if (item.IsEmpty)
+            {// The writer adds an empty segment if the requested memory was not used. A block must not be empty.
+                continue;
+            }
+
             sequenceCount++;
             extHeaderSize += GetUInt32WriteSize((uint)item.Length);
         }
@@ -1365,11 +1372,19 @@ public static partial class TinyhandSerializer
         writer.WriteExtensionFormatHeader(new ExtensionHeader(MessagePackExtensionCodes.Lz4BlockArray, extHeaderSize));
         foreach (var item in msgpackUncompressedData)
         {
-            writer.Write(item.Length);
+            if (!item.IsEmpty)
+            {
+                writer.Write(item.Length);
+            }
         }
 
         foreach (var item in msgpackUncompressedData)
         {
+            if (item.IsEmpty)
+            {
+                continue;
+            }
+
             var maxCompressedLength = MessagePack.LZ4.LZ4Codec.MaximumOutputLength(item.Length);
             var lz4Span = writer.GetSpan(maxCompressedLength + 5);
             int lz4Length = MessagePack.LZ4.LZ4Codec.Encode(item.Span, lz4Span.Slice(5, lz4Span.Length - 5));
@@ -1380,8 +1395,8 @@ public static partial class TinyhandSerializer
 
     private static bool TryDeserializeFromMemoryStream<T>(Stream stream, TinyhandSerializerOptions? options, out T? result)
     {
-        if (stream is MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> streamBuffer))
-        {
+        if (stream is MemoryStream ms && ms.CanSeek && ms.TryGetBuffer(out ArraySegment<byte> streamBuffer))
+        {// A closed stream is read as other streams, so that the exception is wrapped.
             result = Deserialize<T>(streamBuffer.AsSpan(checked((int)ms.Position)), out int bytesRead, options);
 
             // Emulate that we had actually "read" from the stream.
@@ -1439,7 +1454,16 @@ public static partial class TinyhandSerializer
             return 0;
         }
 
-        var length = stream.Length - stream.Position;
+        long length;
+        try
+        {
+            length = stream.Length - stream.Position;
+        }
+        catch (Exception ex)
+        {
+            throw new TinyhandException("Error occurred while reading from the stream.", ex);
+        }
+
         limits.CheckInputLength(length);
         return (int)length;
     }

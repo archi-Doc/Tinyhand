@@ -288,6 +288,7 @@ public static class HashedString
     /// <param name="tinyhandPath">The path of the file.</param>
     /// <param name="reset"><see langword="true"/> to remove the existing strings of the culture first; <see langword="false"/> to add new strings. Existing strings are not replaced.</param>
     /// <exception cref="System.IO.FileNotFoundException">The file does not exist.</exception>
+    /// <exception cref="System.IO.DirectoryNotFoundException">The folder does not exist.</exception>
     /// <exception cref="TinyhandException">The text is not valid.</exception>
     /// <exception cref="OverflowException">The text is longer than <see cref="MaxTinyhandLength"/>.</exception>
     public static void LoadFile(string? culture, string tinyhandPath, bool reset = false)

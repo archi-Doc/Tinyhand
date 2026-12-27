@@ -164,12 +164,12 @@ public static class TinyhandConstants
     public const byte DoubleSuffix = (byte)'d';
 
     /// <summary>
-    /// The characters <c>+ </c>, which start a group, as a little-endian value.
+    /// The characters <c>+ </c>, which start a group, as a big-endian value.
     /// </summary>
     public const ushort StartGroup = 0x2B20; // '+ '
 
     /// <summary>
-    /// The characters <c>{}</c>, which are an empty group, as a little-endian value.
+    /// The characters <c>{}</c>, which are an empty group, as a big-endian value.
     /// </summary>
     public const ushort OpenCloseBrace = 0x7B7D; // '{}'
 

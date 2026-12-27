@@ -1,5 +1,6 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -33,6 +34,7 @@ internal class TinyhandGenerateMemberBody : VisceralBody<TinyhandGenerateMemberO
         GenerationContext info = new(generator.AssemblyName);
 
         // Namespace - Objects
+        var hintNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var x in this.Namespaces)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -59,7 +61,7 @@ internal class TinyhandGenerateMemberBody : VisceralBody<TinyhandGenerateMemberO
             }
             else
             {
-                var hintName = $"gen.GenerateMember.{x.Key}";
+                var hintName = VisceralHelper.GetHintName(hintNames, $"gen.GenerateMember.{x.Key}");
                 var sourceText = SourceText.From(result, Encoding.UTF8);
                 this.Context?.AddSource(hintName, sourceText);
                 this.Context2?.AddSource(hintName, sourceText);

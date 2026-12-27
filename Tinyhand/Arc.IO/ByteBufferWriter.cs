@@ -3,6 +3,7 @@
 using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Arc.Collections;
 
 #pragma warning disable SA1124
@@ -48,12 +49,8 @@ public ref struct ByteBufferWriter
     /// <param name="bufferWriter">The buffer writer that receives the data.</param>
     public ByteBufferWriter(IBufferWriter<byte> bufferWriter)
     { // Use other IBufferWriter instance (this.bufferWriter != null).
-        this.byteSequence = null;
         this.bufferWriter = bufferWriter;
-        this.span = this.bufferWriter.GetSpan();
-        this.spanSize = 0;
-        this.spanWritten = 0;
-        this.initialBuffer = null;
+        this.SetSpan(bufferWriter.GetSpan());
     }
 
     /// <summary>
@@ -62,12 +59,8 @@ public ref struct ByteBufferWriter
     /// <param name="initialBuffer">The array.</param>
     public ByteBufferWriter(byte[] initialBuffer)
     { // Use initial buffer and ByteSequence (this.bufferWriter null -> not null, this.initialBuffer not null -> null).
-        this.byteSequence = null;
-        this.bufferWriter = null!;
-        this.span = initialBuffer.AsSpan();
-        this.spanSize = 0;
-        this.spanWritten = 0;
         this.initialBuffer = initialBuffer;
+        this.SetSpan(initialBuffer);
     }
 
     /// <summary>
@@ -76,27 +69,27 @@ public ref struct ByteBufferWriter
     /// <param name="array">The rented array. The writer returns it to the pool.</param>
     public ByteBufferWriter(BytePool.RentedArray array)
     { // Use ByteArrayPool.Owner and ByteSequence (this.bufferWriter null -> not null, this.initialBuffer not null -> null).
-        this.byteSequence = null;
-        this.bufferWriter = null!;
-        this.span = array.AsSpan();
-        this.spanSize = 0;
-        this.spanWritten = 0;
         this.initialBuffer = array.Array;
         this.array = array;
+        this.SetSpan(array.AsSpan());
     }
 
     #region FieldAndProperty
 
     private ByteSequence? byteSequence; // Fast byte sequence class.
-    private IBufferWriter<byte> bufferWriter; // IBufferWriter instance.
+    private IBufferWriter<byte>? bufferWriter; // IBufferWriter instance.
 
-    private Span<byte> span; // A byte span to be consumed.
-    private int spanSize; // The size of the span.
+    // The current span is stored as a position and a length, so that writing a value updates only these two fields.
+    private ref byte position; // The next byte to write.
+    private int remaining; // The number of bytes that can be written to the current span.
+    private int spanLength; // The length of the current span, including the written bytes.
     // private Span<byte> originalSpan; // The original (not sliced) version of the span.
-    private long spanWritten; // The size of the written span.
+    private long spanWritten; // The number of bytes that were written to the previous spans.
     private byte[]? initialBuffer; // The initial buffer.
     private BytePool.RentedArray? array;
     private byte threadStaticSlot;
+
+    private readonly int SpanSize => this.spanLength - this.remaining; // The number of bytes that were written to the current span.
 
     #endregion
 
@@ -139,7 +132,7 @@ public ref struct ByteBufferWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
     public void Ensure(int sizeHint = 1)
     {
-        if (this.span.Length < sizeHint)
+        if (this.remaining < sizeHint)
         {
             this.Allocate(sizeHint);
         }
@@ -160,8 +153,21 @@ public ref struct ByteBufferWriter
             this.bufferWriter = this.byteSequence;
         }
 
-        var memory = this.bufferWriter.GetMemory(sizeHint);
-        this.span = memory.Span; // this.spanSize is already initialized in Flush().
+        var span = this.bufferWriter.GetMemory(sizeHint).Span;
+        if (span.Length < sizeHint)
+        {// The values are written without further checks.
+            throw new ArgumentOutOfRangeException(nameof(sizeHint), sizeHint, "The buffer writer returned less memory than requested.");
+        }
+
+        this.SetSpan(span);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void SetSpan(Span<byte> span)
+    {
+        this.position = ref MemoryMarshal.GetReference(span);
+        this.remaining = span.Length;
+        this.spanLength = span.Length;
     }
 
     /// <summary>
@@ -172,12 +178,12 @@ public ref struct ByteBufferWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
     public Span<byte> GetSpan(int sizeHint)
     {
-        if (this.span.Length < sizeHint)
+        if (this.remaining < sizeHint)
         {
             this.Allocate(sizeHint);
         }
 
-        return this.span;
+        return MemoryMarshal.CreateSpan(ref this.position, this.remaining);
     }
 
     /// <summary>
@@ -188,12 +194,51 @@ public ref struct ByteBufferWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref byte GetReference(int sizeHint)
     {
-        if (this.span.Length < sizeHint)
+        if (this.remaining < sizeHint)
         {
             this.Allocate(sizeHint);
         }
 
-        return ref this.span.GetPinnableReference();
+        return ref this.position;
+    }
+
+    /// <summary>
+    /// Adds bytes to the written data, and gets a reference to them. The caller must write all of them.
+    /// </summary>
+    /// <param name="count">The number of bytes. It must not be negative.</param>
+    /// <returns>A reference to the first byte.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
+    internal ref byte Append(int count) => ref this.Append(count, count);
+
+    /// <summary>
+    /// Adds bytes to the written data, and gets a reference to them. The caller must write all of them.
+    /// </summary>
+    /// <param name="count">The number of bytes. It must not be negative.</param>
+    /// <param name="sizeHint">The number of bytes that are written to one buffer, including the bytes that follow. It must not be less than <paramref name="count"/>.</param>
+    /// <returns>A reference to the first byte.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
+    internal ref byte Append(int count, int sizeHint)
+    {
+        if (this.remaining < sizeHint)
+        {
+            this.Allocate(sizeHint);
+        }
+
+        ref byte destination = ref this.position;
+        this.position = ref Unsafe.Add(ref destination, count);
+        this.remaining -= count;
+        return ref destination;
+    }
+
+    /// <summary>
+    /// Adds bytes that were written to the memory of <see cref="GetReference(int)"/>, without checking the number.
+    /// </summary>
+    /// <param name="count">The number of bytes. It must not be negative or larger than the requested size.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
+    internal void AdvanceUnchecked(int count)
+    {
+        this.position = ref Unsafe.Add(ref this.position, count);
+        this.remaining -= count;
     }
 
     /// <summary>
@@ -202,14 +247,15 @@ public ref struct ByteBufferWriter
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Flush()
     {
-        if (this.spanSize > 0)
+        var spanSize = this.SpanSize;
+        if (spanSize > 0)
         {
             if (this.bufferWriter == null)
             { // Initial buffer to ByteSequence.
                 this.byteSequence = new ByteSequence();
                 this.bufferWriter = this.byteSequence;
-                var span = this.bufferWriter.GetSpan(this.spanSize);
-                this.initialBuffer.AsSpan(0, this.spanSize).CopyTo(span);
+                var span = this.bufferWriter.GetSpan(spanSize);
+                this.initialBuffer.AsSpan(0, spanSize).CopyTo(span);
                 this.initialBuffer = default;
                 if (this.array is not null)
                 {
@@ -218,10 +264,9 @@ public ref struct ByteBufferWriter
                 }
             }
 
-            this.spanWritten += this.spanSize;
-            this.bufferWriter.Advance(this.spanSize);
-            this.span = default;
-            this.spanSize = 0;
+            this.spanWritten += spanSize;
+            this.bufferWriter.Advance(spanSize);
+            this.SetSpan(default);
         }
     }
 
@@ -237,11 +282,11 @@ public ref struct ByteBufferWriter
             if (this.array is { } rentArray)
             {
                 this.array = default; // Prevent double return.
-                return rentArray.AsMemory(0, this.spanSize);
+                return rentArray.AsMemory(0, this.SpanSize);
             }
             else
             {
-                return BytePool.RentedMemory.CreateFrom(this.initialBuffer.AsSpan(0, this.spanSize).ToArray(), 0, this.spanSize);
+                return BytePool.RentedMemory.CreateFrom(this.initialBuffer.AsSpan(0, this.SpanSize).ToArray(), 0, this.SpanSize);
             }
         }
 
@@ -249,7 +294,7 @@ public ref struct ByteBufferWriter
 
         if (this.byteSequence == null)
         {
-            throw new InvalidOperationException("FlushAndGetMemoryOwner() is not supported for external IBufferWriter<byte>.");
+            throw new InvalidOperationException("FlushAndGetRentMemory() is not supported for external IBufferWriter<byte>.");
         }
 
         return this.byteSequence.ToRentMemory();
@@ -264,7 +309,7 @@ public ref struct ByteBufferWriter
     {
         if (this.bufferWriter == null)
         { // Initial Buffer
-            return this.initialBuffer.AsSpan(0, this.spanSize).ToArray();
+            return this.initialBuffer.AsSpan(0, this.SpanSize).ToArray();
         }
 
         this.Flush();
@@ -286,7 +331,7 @@ public ref struct ByteBufferWriter
     {
         if (this.bufferWriter == null)
         { // Initial Buffer
-            return this.spanSize == 0 ? ReadOnlySequence<byte>.Empty : new ReadOnlySequence<byte>(this.initialBuffer!, 0, this.spanSize);
+            return this.SpanSize == 0 ? ReadOnlySequence<byte>.Empty : new ReadOnlySequence<byte>(this.initialBuffer!, 0, this.SpanSize);
         }
 
         this.Flush();
@@ -311,7 +356,7 @@ public ref struct ByteBufferWriter
         if (this.bufferWriter == null)
         { // Initial Buffer
             array = this.initialBuffer ?? [];
-            written = this.spanSize;
+            written = this.SpanSize;
             isInitialBuffer = true;
             return;
         }
@@ -338,7 +383,7 @@ public ref struct ByteBufferWriter
     {
         if (this.bufferWriter == null)
         { // Initial Buffer
-            memory = this.initialBuffer.AsMemory(0, this.spanSize);
+            memory = this.initialBuffer.AsMemory(0, this.SpanSize);
             isInitialBuffer = true;
             return;
         }
@@ -364,7 +409,7 @@ public ref struct ByteBufferWriter
     {
         if (this.bufferWriter == null)
         { // Initial Buffer
-            span = this.initialBuffer.AsSpan(0, this.spanSize);
+            span = this.initialBuffer.AsSpan(0, this.SpanSize);
             isInitialBuffer = true;
             return;
         }
@@ -373,7 +418,7 @@ public ref struct ByteBufferWriter
 
         if (this.byteSequence == null)
         {
-            throw new InvalidOperationException("FlushAndGetReadOnlySequence() is not supported for external IBufferWriter<byte>.");
+            throw new InvalidOperationException("FlushAndGetReadOnlySpan() is not supported for external IBufferWriter<byte>.");
         }
 
         span = this.byteSequence.ToReadOnlySpan();
@@ -389,7 +434,7 @@ public ref struct ByteBufferWriter
     {
         if (this.bufferWriter == null)
         { // Initial Buffer
-            return this.initialBuffer.AsSpan(0, this.spanSize);
+            return this.initialBuffer.AsSpan(0, this.SpanSize);
         }
 
         if (this.byteSequence == null)
@@ -397,7 +442,7 @@ public ref struct ByteBufferWriter
             throw new InvalidOperationException("Reading the written data is not supported for external IBufferWriter<byte>.");
         }
 
-        return this.byteSequence.ToReadOnlySpan(this.spanSize);
+        return this.byteSequence.ToReadOnlySpan(this.SpanSize);
     }
 
     /// <summary>
@@ -407,14 +452,14 @@ public ref struct ByteBufferWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
     public void Advance(int count)
     {
-        this.spanSize += count;
-        this.span = this.span.Slice(count); // Faster then position++
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)count, (uint)this.remaining, nameof(count));
+        this.AdvanceUnchecked(count);
     }
 
     /// <summary>
     /// Gets the number of bytes that have been written.
     /// </summary>
-    public long Written => this.spanWritten + this.spanSize;
+    public long Written => this.spanWritten + this.SpanSize;
 
     /// <summary>
     /// Writes bytes.
@@ -423,10 +468,10 @@ public ref struct ByteBufferWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(scoped ReadOnlySpan<byte> source)
     {
-        if (this.span.Length >= source.Length)
+        if (this.remaining >= source.Length)
         {
-            source.CopyTo(this.span);
-            this.Advance(source.Length);
+            source.CopyTo(MemoryMarshal.CreateSpan(ref this.position, source.Length));
+            this.AdvanceUnchecked(source.Length);
         }
         else
         {
@@ -440,16 +485,16 @@ public ref struct ByteBufferWriter
         int bytesLeftToCopy = source.Length;
         while (bytesLeftToCopy > 0)
         {
-            if (this.span.Length == 0)
+            if (this.remaining == 0)
             {
                 this.Allocate(); // Not the rest of the source: each segment becomes an LZ4 block, and a receiver can limit the size of a block.
             }
 
-            var writable = Math.Min(bytesLeftToCopy, this.span.Length);
-            source.Slice(copiedBytes, writable).CopyTo(this.span);
+            var writable = Math.Min(bytesLeftToCopy, this.remaining);
+            source.Slice(copiedBytes, writable).CopyTo(MemoryMarshal.CreateSpan(ref this.position, writable));
             copiedBytes += writable;
             bytesLeftToCopy -= writable;
-            this.Advance(writable);
+            this.AdvanceUnchecked(writable);
         }
     }
 }

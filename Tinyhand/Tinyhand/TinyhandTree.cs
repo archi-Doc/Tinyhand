@@ -107,7 +107,8 @@ public enum ValueElementType
 }
 
 /// <summary>
-/// A modifier, such as <c>&amp;i32</c>. Modifiers are parsed and written, but they have no effect when text is converted to a value.
+/// A modifier, such as <c>&amp;i32</c>. Modifiers are parsed and written, but they have no effect when text is converted directly to a value.
+/// In a syntax tree, a modifier after an equals sign is the right side of the assignment, and the value is a separate element. Such a tree cannot be converted to a value.
 /// </summary>
 public class Modifier : Element
 {
@@ -139,6 +140,7 @@ public class Modifier : Element
         this.utf16 = valueStringUtf16;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Modifier)base.DeepCopy();
@@ -146,6 +148,7 @@ public class Modifier : Element
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Modifier: " + this.Utf16;
 
     private byte[]? utf8;
@@ -353,6 +356,7 @@ public class LineFeed : Element
     {
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "LF";
 }
 
@@ -371,6 +375,7 @@ public class Comment : Element
         this.commentUtf8 = commentUtf8;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Comment)base.DeepCopy();
@@ -397,6 +402,7 @@ public class Comment : Element
         }
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Comment: " + this.Utf16;
 
     private string? commentUtf16;
@@ -446,6 +452,7 @@ public class IdentifierValue : Value
         this.utf8 = identifierUtf8;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (IdentifierValue)base.DeepCopy();
@@ -496,6 +503,7 @@ public class IdentifierValue : Value
         }
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Identifier: " + this.Utf16;
 }
 
@@ -527,6 +535,7 @@ public class BoolValue : Value
     /// </summary>
     public bool ValueBool { get; set; }
 
+    /// <inheritdoc/>
     public override string ToString() => "Bool: " + this.ValueBool.ToString();
 }
 
@@ -553,6 +562,7 @@ public class NullValue : Value
         this.contextualChain = (Element?)original?.contextualChain?.DeepCopy();
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Null";
 }
 
@@ -579,6 +589,7 @@ public class LongValue : Value
         this.ValueLong = valueLong;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Long: " + this.ValueLong.ToString();
 
     /// <summary>
@@ -610,6 +621,7 @@ public class ULongValue : Value
         this.ValueULong = valueULong;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "ULong: " + this.ValueULong.ToString();
 
     /// <summary>
@@ -641,6 +653,7 @@ public class DoubleValue : Value
         this.ValueDouble = valueDouble;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Double: " + this.ValueDouble.ToString(CultureInfo.InvariantCulture) + "d";
 
     /// <summary>
@@ -694,6 +707,7 @@ public class StringValue : Value
         this.utf16 = valueStringUtf16;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (StringValue)base.DeepCopy();
@@ -701,6 +715,7 @@ public class StringValue : Value
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "String: " + this.Utf16;
 
     /// <summary>
@@ -776,6 +791,7 @@ public class BinaryValue : Value
         this.ValueBinary = valueBinary ?? Array.Empty<byte>();
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (BinaryValue)base.DeepCopy();
@@ -783,6 +799,7 @@ public class BinaryValue : Value
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Binary";
 
     /// <summary>
@@ -823,6 +840,7 @@ public class Assignment : Element
         }
     }
 
+    /// <inheritdoc/>
     public override void RemoveChild(Element child)
     {
         if (child.parent == this)
@@ -841,6 +859,7 @@ public class Assignment : Element
         }
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Assignment)base.DeepCopy();
@@ -860,6 +879,7 @@ public class Assignment : Element
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => (this.LeftElement == null ? "Null" : this.LeftElement.ToString()) +
         " = " + (this.RightElement == null ? "Null" : this.RightElement.ToString());
 
@@ -952,6 +972,7 @@ public class Group : Element, IEnumerable<Element>
         this.ElementList = new();
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Group(" + this.ElementList.Count + ")";
 
     /// <summary>
@@ -964,6 +985,7 @@ public class Group : Element, IEnumerable<Element>
         this.ElementList = new(capacity);
     }
 
+    /// <inheritdoc/>
     public override void RemoveChild(Element child)
     {
         if (child.parent == this)
@@ -973,6 +995,7 @@ public class Group : Element, IEnumerable<Element>
         }
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Group)base.DeepCopy();

@@ -23,7 +23,7 @@ public static class MessagePackExtensionCodes
     public const byte Identifier = 97;
 
     /// <summary>
-    /// A <see cref="System.Int128"/> that does not fit in 64 bits: 16 bytes, big-endian.
+    /// A <see cref="System.Int128"/> outside the range of <see cref="long"/>: 16 bytes, big-endian.
     /// </summary>
     public const byte Int128 = 96;
 

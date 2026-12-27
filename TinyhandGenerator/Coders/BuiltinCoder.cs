@@ -9,6 +9,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Provides coders for the types that the generated code handles without a formatter, such as primitive types, strings, and their arrays and lists.
+/// </summary>
 public sealed class BuiltinResolver : ICoderResolver
 {
     /// <summary>
@@ -162,6 +165,9 @@ public sealed class BuiltinResolver : ICoderResolver
     }
 }
 
+/// <summary>
+/// Generates the code for <c>Struct128</c>.
+/// </summary>
 public sealed class Struct128Coder : ITinyhandCoder
 {
     public static readonly Struct128Coder Instance = new();
@@ -193,6 +199,9 @@ public sealed class Struct128Coder : ITinyhandCoder
     }
 }
 
+/*/// <summary>
+/// Generates the code for <c>Struct256</c>.
+/// </summary>
 public sealed class Struct256Coder : ITinyhandCoder
 {
     public static readonly Struct256Coder Instance = new();
@@ -222,8 +231,11 @@ public sealed class Struct256Coder : ITinyhandCoder
     {
         ssb.AppendLine($"{ssb.FullObject} = {sourceObject};");
     }
-}
+}*/
 
+/// <summary>
+/// Generates the code for <see cref="string"/>.
+/// </summary>
 public sealed class StringCoder : ITinyhandCoder
 {
     public static readonly StringCoder Instance = new();
@@ -255,6 +267,9 @@ public sealed class StringCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <see cref="string"/>.
+/// </summary>
 public sealed class NullableStringCoder : ITinyhandCoder
 {
     public static readonly NullableStringCoder Instance = new();
@@ -286,6 +301,9 @@ public sealed class NullableStringCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <see cref="string"/>.
+/// </summary>
 public sealed class StringArrayCoder : ITinyhandCoder
 {
     public static readonly StringArrayCoder Instance = new();
@@ -317,6 +335,9 @@ public sealed class StringArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <see cref="string"/>.
+/// </summary>
 public sealed class NullableStringArrayCoder : ITinyhandCoder
 {
     public static readonly NullableStringArrayCoder Instance = new();
@@ -348,6 +369,9 @@ public sealed class NullableStringArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <see cref="string"/>.
+/// </summary>
 public sealed class StringListCoder : ITinyhandCoder
 {
     public static readonly StringListCoder Instance = new();
@@ -379,6 +403,9 @@ public sealed class StringListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <see cref="string"/>.
+/// </summary>
 public sealed class NullableStringListCoder : ITinyhandCoder
 {
     public static readonly NullableStringListCoder Instance = new();
@@ -410,6 +437,9 @@ public sealed class NullableStringListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <see cref="byte"/>, which is written as binary data.
+/// </summary>
 public sealed class UInt8ArrayCoder : ITinyhandCoder
 {
     public static readonly UInt8ArrayCoder Instance = new();
@@ -441,6 +471,9 @@ public sealed class UInt8ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <see cref="byte"/>, which is written as binary data.
+/// </summary>
 public sealed class NullableUInt8ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableUInt8ArrayCoder Instance = new();
@@ -472,6 +505,9 @@ public sealed class NullableUInt8ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>Utf8String</c>.
+/// </summary>
 public sealed class Utf8StringCoder : ITinyhandCoder
 {
     public static readonly Utf8StringCoder Instance = new();
@@ -503,6 +539,9 @@ public sealed class Utf8StringCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>Utf8String</c>.
+/// </summary>
 public sealed class NullableUtf8StringCoder : ITinyhandCoder
 {
     public static readonly NullableUtf8StringCoder Instance = new();
@@ -534,6 +573,9 @@ public sealed class NullableUtf8StringCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <see cref="byte"/>, which is written as binary data.
+/// </summary>
 public sealed class UInt8ListCoder : ITinyhandCoder
 {
     public static readonly UInt8ListCoder Instance = new();
@@ -588,6 +630,9 @@ public sealed class UInt8ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <see cref="byte"/>, which is written as binary data.
+/// </summary>
 public sealed class NullableUInt8ListCoder : ITinyhandCoder
 {
     public static readonly NullableUInt8ListCoder Instance = new();

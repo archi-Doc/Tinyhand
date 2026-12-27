@@ -9,6 +9,9 @@ using Microsoft.CodeAnalysis;
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// The subtypes of an abstract class or an interface that has a <c>TinyhandUnionAttribute</c>.
+/// </summary>
 public class TinyhandUnion
 {
     public static TinyhandUnion? CreateFromObject(TinyhandObject obj)
@@ -147,8 +150,9 @@ public class TinyhandUnion
         foreach (var x in this.UnionAttributes)
         {
             if (x.SubType is INamedTypeSymbol nts &&
-                this.Object.Body.TryGet(nts, out var obj) &&
-                this.Object.Body.TryGet(nts.ConstructedFrom, out var obj2) &&
+                !nts.IsUnboundGenericType &&
+                this.Object.Body.Add(nts) is { } obj &&
+                this.Object.Body.TryGet(nts.OriginalDefinition, out var obj2) &&
                 obj2.ObjectAttribute != null)
             {
                 if (obj == this.Object)
@@ -267,12 +271,12 @@ public class TinyhandUnion
             ssb.AppendLine($"var table = new ThreadSafeTypeKeyHashtable<{this.DelegateIdentifier}>();");
             foreach (var x in this.StringDictionary)
             {
-                ssb.AppendLine($"table.TryAdd(typeof({x.Value.FullName}), static (ref TinyhandWriter writer, ref {interfaceName} v, TinyhandSerializerOptions options) =>");
+                ssb.AppendLine($"table.TryAdd(typeof({x.Value.GlobalName}), static (ref TinyhandWriter writer, ref {interfaceName} v, TinyhandSerializerOptions options) =>");
                 ssb.AppendLine("{");
                 ssb.IncrementIndent();
 
                 ssb.AppendLine("writer.Write(" + x.Key + ");");
-                ssb.AppendLine($"TinyhandSerializer.SerializeObject(ref writer, Unsafe.As<{x.Value.FullName}>(v), options);");
+                ssb.AppendLine($"TinyhandSerializer.SerializeObject(ref writer, global::System.Runtime.CompilerServices.Unsafe.As<{x.Value.GlobalName}>(v), options);");
 
                 ssb.DecrementIndent();
                 ssb.AppendLine("});");
@@ -291,7 +295,7 @@ public class TinyhandUnion
             return;
         }
 
-        ssb.AppendLine($"if ({ssb.FullObject} == null) {{ writer.WriteNil(); return; }}");
+        ssb.AppendLine($"if ({ssb.FullObject} is null) {{ writer.WriteNil(); return; }}");
         ssb.AppendLine("writer.WriteMapHeader(1);"); // WriteArrayHeader(2) -> WriteMapHeader(1)
         ssb.AppendLine($"var type = {ssb.FullObject}.GetType();");
 
@@ -372,9 +376,9 @@ public class TinyhandUnion
                     ssb.AppendLine("case " + keyString + ":");
                     ssb.IncrementIndent();
 
-                    ssb.AppendLine($"var {name} = {ssb.FullObject} as {x.Value.FullName};");
+                    ssb.AppendLine($"var {name} = {ssb.FullObject} as {x.Value.GlobalName};");
                     ssb.AppendLine($"TinyhandSerializer.DeserializeObject(ref reader, ref {name}, options);");
-                    ssb.AppendLine($"{ssb.FullObject} = Unsafe.As<{this.Object.FullName + this.Object.QuestionMarkIfReferenceType}>({name});");
+                    ssb.AppendLine($"{ssb.FullObject} = global::System.Runtime.CompilerServices.Unsafe.As<{this.Object.GlobalName + this.Object.QuestionMarkIfReferenceType}>({name});");
                     ssb.AppendLine("return;");
 
                     ssb.DecrementIndent();

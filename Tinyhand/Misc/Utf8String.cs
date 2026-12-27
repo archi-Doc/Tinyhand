@@ -82,9 +82,11 @@ public readonly struct Utf8String : IEquatable<Utf8String>
     public bool Equals(Utf8String other)
         => this.Span.SequenceEqual(other.Span);
 
+    /// <inheritdoc/>
     public override bool Equals(object? obj)
         => obj is Utf8String other && this.Equals(other);
 
+    /// <inheritdoc/>
     public override int GetHashCode()
     {// (int)FarmHash.Hash64(this.Value);
         return unchecked((int)Arc.Crypto.XxHash3.Hash64(this.Span)); // Every byte counts: strings often differ only in the middle.

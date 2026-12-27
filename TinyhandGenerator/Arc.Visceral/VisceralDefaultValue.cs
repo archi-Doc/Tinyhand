@@ -5,6 +5,9 @@ using System.Globalization;
 
 namespace Arc.Visceral;
 
+/// <summary>
+/// Converts the arguments of attributes to default values, and default values to C# expressions.
+/// </summary>
 public static class VisceralDefaultValue
 {
     public static string GetEscapedString(string s)
@@ -317,6 +320,9 @@ public static class VisceralDefaultValue
     }
 }
 
+/// <summary>
+/// The name of an enum value, which is written to the generated code without quotation marks.
+/// </summary>
 public class EnumString
 {
     public EnumString(string name)

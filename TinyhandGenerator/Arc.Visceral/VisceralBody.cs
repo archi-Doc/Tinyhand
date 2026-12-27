@@ -14,6 +14,10 @@ using Microsoft.CodeAnalysis;
 
 namespace Arc.Visceral;
 
+/// <summary>
+/// Creates and caches the objects of one generator run, and reports diagnostics.
+/// </summary>
+/// <typeparam name="T">The type of the objects.</typeparam>
 public class VisceralBody<T>
     where T : VisceralObjectBase<T>, new()
 {
@@ -24,6 +28,7 @@ public class VisceralBody<T>
     // Per-run caches: never retain symbols from another compilation or generator invocation.
     private readonly Dictionary<ISymbol, string> fullNamePrefixes = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, string> regionalNamePrefixes = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, string> globalNamePrefixes = new(SymbolEqualityComparer.Default);
 
     public VisceralBody(GeneratorExecutionContext? context)
     {
@@ -292,6 +297,14 @@ public class VisceralBody<T>
 
     public string SymbolToFullName(ISymbol symbol, bool nullableAnnotation = false) => this.SymbolToName(symbol, NameFormat.AddNamespaceAndClass, nullableAnnotation);
 
+    /// <summary>
+    /// Gets the fully qualified name with <c>global::</c>, which cannot refer to another type or namespace in the generated code.
+    /// </summary>
+    /// <param name="symbol">The symbol of a type.</param>
+    /// <param name="nullableAnnotation"><see langword="true"/> to add the nullable annotations.</param>
+    /// <returns>The name for the generated code.</returns>
+    public string SymbolToGlobalName(ISymbol symbol, bool nullableAnnotation = false) => this.SymbolToName(symbol, NameFormat.AddGlobalNamespaceAndClass, nullableAnnotation);
+
     public string SymbolToRegionalName(ISymbol symbol, bool nullableAnnotation = false) => this.SymbolToName(symbol, NameFormat.AddClass, nullableAnnotation);
 
     public string SymbolToLocalName(ISymbol symbol, bool nullableAnnotation = false) => this.SymbolToName(symbol, NameFormat.None, nullableAnnotation);
@@ -367,6 +380,7 @@ public class VisceralBody<T>
         None, // Local
         AddClass, // Regional
         AddNamespaceAndClass, // Full
+        AddGlobalNamespaceAndClass, // global:: + Full
     }
 
     private string GetNamespaceClassPeriod(ISymbol symbol, NameFormat nameFormat)
@@ -382,9 +396,35 @@ public class VisceralBody<T>
             return string.Empty;
         }
 
-        var prefixes = nameFormat == NameFormat.AddNamespaceAndClass ? this.fullNamePrefixes : this.regionalNamePrefixes;
+        if (container is INamespaceSymbol { IsGlobalNamespace: true } && symbol is INamedTypeSymbol { TypeKind: TypeKind.Error })
+        {// The type may be created by another generator, and its namespace or containing type is unknown.
+            return string.Empty;
+        }
+
+        var prefixes = nameFormat switch
+        {
+            NameFormat.AddNamespaceAndClass => this.fullNamePrefixes,
+            NameFormat.AddGlobalNamespaceAndClass => this.globalNamePrefixes,
+            _ => this.regionalNamePrefixes,
+        };
+
         if (prefixes.TryGetValue(container, out var prefix))
         {
+            return prefix;
+        }
+
+        if (nameFormat == NameFormat.AddGlobalNamespaceAndClass)
+        {
+            if (symbol.ContainingType is not null)
+            {
+                prefix = this.SymbolToName(symbol.ContainingType, nameFormat, false) + ".";
+            }
+            else
+            {
+                prefix = symbol.ContainingNamespace.IsGlobalNamespace ? "global::" : $"global::{symbol.ContainingNamespace.ToDisplayString()}.";
+            }
+
+            prefixes.Add(container, prefix);
             return prefix;
         }
 
@@ -416,6 +456,7 @@ public class VisceralBody<T>
     private string SymbolToName(ISymbol symbol, NameFormat nameFormat, bool addNullableAnnotation)
     {
         StringBuilder sb;
+        var argumentFormat = nameFormat == NameFormat.AddGlobalNamespaceAndClass ? nameFormat : NameFormat.AddNamespaceAndClass;
 
         if (symbol is IMethodSymbol mb)
         {// Method
@@ -440,7 +481,7 @@ public class VisceralBody<T>
                         sb.Append(", ");
                     }
 
-                    sb.Append(this.SymbolToName(mb.TypeArguments[i], NameFormat.AddNamespaceAndClass, addNullableAnnotation));
+                    sb.Append(this.SymbolToName(mb.TypeArguments[i], argumentFormat, addNullableAnnotation));
                 }
 
                 sb.Append('>');
@@ -454,7 +495,7 @@ public class VisceralBody<T>
                     sb.Append(", ");
                 }
 
-                sb.Append(this.SymbolToName(mb.Parameters[i].Type, NameFormat.AddNamespaceAndClass, addNullableAnnotation));
+                sb.Append(this.SymbolToName(mb.Parameters[i].Type, argumentFormat, addNullableAnnotation));
             }
 
             sb.Append(')');
@@ -501,13 +542,13 @@ public class VisceralBody<T>
         }
         else if (symbol is ITypeParameterSymbol tps)
         {// Generic parameter
-            if (addNullableAnnotation && tps.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated)
-            {
-                return tps.Name + "?";
+            if (addNullableAnnotation && tps.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated && !tps.HasValueTypeConstraint)
+            {// T? of an unconstrained base class is T if the derived class has "where T : struct".
+                return VisceralHelper.ToIdentifier(tps.Name) + "?";
             }
             else
             {
-                return tps.Name;
+                return VisceralHelper.ToIdentifier(tps.Name);
             }
         }
 
@@ -515,7 +556,7 @@ public class VisceralBody<T>
         { // NamedType
             if (ts.TypeArguments.Length == 0)
             {
-                var name = ts.Name;
+                var name = VisceralHelper.ToIdentifier(ts.Name);
                 if (addNullableAnnotation && ts.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated && ts.TypeKind.IsReferenceType())
                 {
                     name += "?";
@@ -545,7 +586,7 @@ public class VisceralBody<T>
                         sb.Append(", ");
                     }
 
-                    sb.Append(this.SymbolToName(ts.TypeArguments[i], NameFormat.AddNamespaceAndClass, addNullableAnnotation));
+                    sb.Append(this.SymbolToName(ts.TypeArguments[i], argumentFormat, addNullableAnnotation));
                 }
 
                 sb.Append(')');
@@ -558,7 +599,7 @@ public class VisceralBody<T>
             else
             {// Generic Class
                 sb = new StringBuilder(this.GetNamespaceClassPeriod(symbol, nameFormat));
-                sb.Append(ts.Name);
+                sb.Append(VisceralHelper.ToIdentifier(ts.Name));
                 sb.Append('<');
                 for (var i = 0; i < ts.TypeArguments.Length; i++)
                 {
@@ -567,7 +608,7 @@ public class VisceralBody<T>
                         sb.Append(", ");
                     }
 
-                    sb.Append(this.SymbolToName(ts.TypeArguments[i], NameFormat.AddNamespaceAndClass, addNullableAnnotation));
+                    sb.Append(this.SymbolToName(ts.TypeArguments[i], argumentFormat, addNullableAnnotation));
                 }
 
                 sb.Append('>');

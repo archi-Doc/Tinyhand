@@ -687,6 +687,8 @@ public ref partial struct TinyhandReader
     /// Reads a date and time. A string is accepted too. If it has no offset, it is read as UTC.
     /// </summary>
     /// <returns>The value.</returns>
+    /// <exception cref="FormatException">The string is not a date and time.</exception>
+    /// <exception cref="ArgumentException">The binary value is out of the range of <see cref="DateTime"/>.</exception>
     public DateTime ReadDateTime()
     {
         if (this.remaining >= 10 && this.b == MessagePackCode.FixExt8 && Unsafe.Add(ref this.b, 1) == MessagePackExtensionCodes.DateTime)
@@ -760,7 +762,7 @@ public ref partial struct TinyhandReader
     }*/
 
     /// <summary>
-    /// Reads binary data without copying it. Strings are accepted too, for compatibility with old MessagePack data.
+    /// Reads binary data without copying it. Strings of old MessagePack data (fixstr, str 16, and str 32, but not str 8) are accepted too.
     /// </summary>
     /// <param name="span">The bytes. They refer to the data of the reader. The span is empty for nil.</param>
     /// <returns><see langword="true"/> if binary data was read; <see langword="false"/> if nil was read.</returns>
@@ -862,39 +864,33 @@ public ref partial struct TinyhandReader
     /// Reads a string or an identifier.
     /// </summary>
     /// <returns>The string, or null for nil.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public unsafe string? ReadString()
+    public string? ReadString()
     {
-        if (this.TryReadNil())
+        if (this.TryReadFixStringSpan(out var span))
         {
-            return null;
-        }
-        else if (this.NextCode == MessagePackCode.Ext32)
-        {
-            return this.ReadIdentifierUtf16();
+            return Encoding.UTF8.GetString(span);
         }
 
-        var byteLength = this.GetStringLengthInBytes();
-        var span = this.ReadRaw(byteLength);
-        this.ValidateStringPayload(span);
-        var value = Encoding.UTF8.GetString(span);
-        return value;
+        return this.ReadStringSlow();
     }
 
     /// <summary>
     /// Reads the next value if it is a string or an identifier.
     /// </summary>
     /// <returns>The string, or null if the next value has a different type. The reader does not move in this case.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public unsafe string? ReadStringIfPresent()
+    public string? ReadStringIfPresent()
     {
         var code = this.NextCode;
-        if (code == MessagePackCode.Ext32 ||
-            ((code & 0xe0) == MessagePackCode.MinFixStr) ||
+        if ((code & 0xe0) == MessagePackCode.MinFixStr ||
             code == MessagePackCode.Str8 ||
             code == MessagePackCode.Str16 ||
             code == MessagePackCode.Str32)
         {
+            return this.ReadString();
+        }
+        else if (code == MessagePackCode.Ext32 &&
+            (this.remaining < 6 || Unsafe.Add(ref this.b, 5) == MessagePackExtensionCodes.Identifier))
+        {// code[1], length[4], extcode[1]. ReadString() throws an exception if the header is incomplete.
             return this.ReadString();
         }
 
@@ -998,6 +994,11 @@ public ref partial struct TinyhandReader
     /// <returns>The bytes. They refer to the data of the reader.</returns>
     public ReadOnlySpan<byte> ReadStringSpan()
     {
+        if (this.TryReadFixStringSpan(out var fixSpan))
+        {
+            return fixSpan;
+        }
+
         if (this.TryReadNil())
         {
             return default;
@@ -1008,6 +1009,29 @@ public ref partial struct TinyhandReader
         var span = this.ReadRaw(length);
         this.ValidateStringPayload(span);
         return span;
+    }
+
+    /// <summary>
+    /// Reads the next value if it is the specified string. This method is called by generated code.
+    /// </summary>
+    /// <param name="encodedKey">The string with its header, as it is written by <see cref="TinyhandWriter.WriteString(ReadOnlySpan{byte})"/>. It must be valid UTF-8 text.</param>
+    /// <returns><see langword="true"/> if the string was read; <see langword="false"/> if the next value is different, or has a longer header than necessary. The reader does not move in this case.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryReadKey(ReadOnlySpan<byte> encodedKey)
+    {
+        if (this.remaining < encodedKey.Length ||
+            !MemoryMarshal.CreateReadOnlySpan(ref this.b, encodedKey.Length).SequenceEqual(encodedKey))
+        {
+            return false;
+        }
+
+        this.remaining -= encodedKey.Length;
+        this.b = ref Unsafe.Add(ref this.b, encodedKey.Length);
+        this.ReservePayload(encodedKey.Length <= MessagePackRange.MaxFixStringLength + 1 ? encodedKey.Length - 1 : GetPayloadLength(encodedKey.Length), true);
+        return true;
+
+        static int GetPayloadLength(int length) // The header has 2, 3, or 5 bytes.
+            => length <= byte.MaxValue + 2 ? length - 2 : (length <= ushort.MaxValue + 3 ? length - 3 : length - 5);
     }
 
     /// <summary>
@@ -1065,7 +1089,7 @@ public ref partial struct TinyhandReader
     /// Reads a string and converts it with <c>T.TryParse</c>. It is the counterpart of <see cref="TinyhandWriter.WriteStringConvertible{T}(T)"/>.
     /// </summary>
     /// <typeparam name="T">The type to convert to.</typeparam>
-    /// <param name="instance">The new value. Nil does not change it.</param>
+    /// <param name="instance">The new value. Nil does not change it. If the string is not valid and no exception is thrown, it is the result of the failed <c>T.TryParse</c>, which is usually null.</param>
     /// <exception cref="TinyhandException">The string is not valid, or has extra characters at the end, and <see cref="TinyhandSecurity.ValidateStringValues"/> is set.</exception>
     [SkipLocalsInit]
     public void ReadStringConvertible<T>(ref T? instance)
@@ -1159,6 +1183,49 @@ public ref partial struct TinyhandReader
         {
             throw new TinyhandException("The string or identifier contains invalid UTF-8.");
         }
+    }
+
+    private string? ReadStringSlow()
+    {
+        if (this.TryReadNil())
+        {
+            return null;
+        }
+        else if (this.NextCode == MessagePackCode.Ext32)
+        {
+            return this.ReadIdentifierUtf16();
+        }
+
+        var byteLength = this.GetStringLengthInBytes();
+        var span = this.ReadRaw(byteLength);
+        this.ValidateStringPayload(span);
+        var value = Encoding.UTF8.GetString(span);
+        return value;
+    }
+
+    /// <summary>
+    /// Reads the next value if it is a complete string of less than 32 bytes, which is the most frequent case.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadFixStringSpan(out ReadOnlySpan<byte> span)
+    {
+        if (this.remaining > 0)
+        {
+            var code = this.b;
+            var length = code & 0x1f;
+            if ((code & 0xe0) == MessagePackCode.MinFixStr && length < this.remaining)
+            {
+                this.ReservePayload(length, true);
+                span = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref this.b, 1), length);
+                this.remaining -= length + 1;
+                this.b = ref Unsafe.Add(ref this.b, length + 1);
+                this.ValidateStringPayload(span);
+                return true;
+            }
+        }
+
+        span = default;
+        return false;
     }
 
     private bool TrySkipPayload(int length, bool text)

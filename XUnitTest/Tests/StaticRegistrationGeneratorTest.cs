@@ -308,6 +308,97 @@ public partial class StaticRegistrationGeneratorTest
         }, cancellationToken)));
     }
 
+    [Theory]
+    [InlineData("new C().Pack()")]
+    [InlineData("((C?)new C())?.Pack()")]
+    [InlineData("Helper.Pack(new C())")]
+    [InlineData("new C().Property()")]
+    [InlineData("Helper.Part<C>()")]
+    [InlineData("Helper.Call(new C())")]
+    public void GenericHelpersAreFollowed(string expression)
+    {
+        var result = Generate($$"""
+            #nullable enable
+            using System.Collections.Generic;
+            public class C { }
+            public static partial class Helper
+            {
+                public static object Pack<T>(this T x) => new List<T[]>();
+                public static object Call<T>(T x) => x.Pack();
+                public static partial object Part<T>();
+                public static partial object Part<T>() => new List<T[]>();
+                extension<T>(T x)
+                {
+                    public object Property() => new List<T[]>();
+                }
+            }
+            public static class Consumer
+            {
+                public static object? Run() => {{expression}};
+            }
+            """, out var output);
+        AssertNoErrors(result, output);
+        Assert.Contains("RegisterListFormatter<global::C[]>()", GetRegistration(result));
+    }
+
+    [Theory]
+    [InlineData("file enum Local { A }", "public object X = Local.A;")]
+    [InlineData("file class Local : List<int> { }", "public object X = new Local();")]
+    [InlineData("file class Local : List<int> { }", "public object X = new List<Local>();")]
+    [InlineData("public class Local : List<int> { public required string Name { get; set; } }", "")]
+    [InlineData("public class Local : Dictionary<int, int> { public required string Name; }", "")]
+    [InlineData("public class Local : Base { } public class Base : List<int> { public required string Name; }", "")]
+    public void TypesWhichCannotBeRegistered(string declaration, string member)
+    {
+        var result = Generate($$"""
+            using System.Collections.Generic;
+            {{declaration}}
+            public class Consumer { {{member}} }
+            """, out var output);
+        AssertNoErrors(result, output);
+        Assert.DoesNotContain("Local", GetRegistration(result));
+    }
+
+    [Fact]
+    public void RequiredMembersSetByTheConstructor()
+    {
+        var result = Generate("""
+            using System.Collections.Generic;
+            using System.Diagnostics.CodeAnalysis;
+            public class Local : List<int> { [SetsRequiredMembers] public Local() { this.Name = "a"; } public required string Name { get; set; } }
+            """, out var output);
+        AssertNoErrors(result, output);
+        Assert.Contains("RegisterCollection<int, global::Local>()", GetRegistration(result));
+    }
+
+    [Theory]
+    [InlineData("Obsolete")]
+    [InlineData("Obsolete(\"text\")")]
+    [InlineData("Obsolete(\"text\", DiagnosticId = \"TEST001\")")]
+    [InlineData("System.Diagnostics.CodeAnalysis.Experimental(\"TEST001\")")]
+    public void MarkedTypesHaveNoWarnings(string attribute)
+    {
+        var result = Generate($$"""
+            using System;
+            using System.Collections.Generic;
+            [{{attribute}}] public class C { }
+            #pragma warning disable
+            public class Consumer { public object X = new List<C>(); }
+            """, out var output);
+        Assert.Empty(result.Diagnostics);
+        Assert.DoesNotContain(output.GetDiagnostics(TestContext.Current.CancellationToken), x => x.Severity >= DiagnosticSeverity.Warning);
+        Assert.Contains("RegisterListFormatter<global::C>()", GetRegistration(result));
+    }
+
+    private static void AssertNoErrors(GeneratorDriverRunResult result, Compilation output)
+    {
+        Assert.Empty(result.Diagnostics);
+        Assert.DoesNotContain(output.GetDiagnostics(TestContext.Current.CancellationToken), x => x.Severity == DiagnosticSeverity.Error);
+    }
+
+    private static string GetRegistration(GeneratorDriverRunResult result)
+        => string.Join("\n", result.GeneratedTrees.Select(x => x.ToString()));
+
     private static GeneratorDriverRunResult Generate(string source) => Generate(source, out _);
 
     private static GeneratorDriverRunResult Generate(string source, out Compilation output, params ISourceGenerator[] additionalGenerators)

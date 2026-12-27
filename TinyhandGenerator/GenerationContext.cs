@@ -5,6 +5,9 @@ using Arc.Visceral;
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// The state that is shared while the code for a compilation is generated.
+/// </summary>
 public class GenerationContext
 {
     public GenerationContext(string? assemblyName)
@@ -17,10 +20,6 @@ public class GenerationContext
     public string GeneratedClassFullName { get; }
 
     public string GeneratedClassName { get; }
-
-    public Queue<TinyhandObject> FormatterGenerationQueue { get; } = new();
-
-    public int FormatterCount { get; set; } = 0;
 
     public List<string> ModuleInitializerClasses { get; } = new();
 
@@ -38,7 +37,7 @@ public class GenerationContext
         }
 
         // Create new block.
-        block = new GeneratorBlock(blockKey, this.blockSerialNumber++);
+        block = new GeneratorBlock(this.blockSerialNumber++);
         this.keyToBlock[blockKey] = block;
         return true;
     }
@@ -55,17 +54,17 @@ public class GenerationContext
     private Dictionary<string, GeneratorBlock> keyToBlock = new();
 }
 
+/// <summary>
+/// A block of generated code, such as the methods for an array type, that is created only once.
+/// </summary>
 public class GeneratorBlock
 {
-    public string BlockKey { get; }
-
     public int SerialNumber { get; }
 
     public ScopingStringBuilder Ssb { get; }
 
-    public GeneratorBlock(string blockKey, int serialNumber)
+    public GeneratorBlock(int serialNumber)
     {
-        this.BlockKey = blockKey;
         this.SerialNumber = serialNumber;
         this.Ssb = new();
     }

@@ -239,6 +239,9 @@ public class ScopingStringBuilder
     private SortedSet<string> usingSystem = new();
     private SortedSet<string> usingOther = new();
 
+    /// <summary>
+    /// A scope of a <see cref="ScopingStringBuilder"/>. Dispose the scopes in the reverse order of their creation.
+    /// </summary>
     public class Scope : IScope
     {
         public Scope(ScopingStringBuilder ssb, bool hasBrace, bool indentFlag)
@@ -361,6 +364,9 @@ public class ScopingStringBuilder
         private ScopingStringBuilder ssb;
     }
 
+    /// <summary>
+    /// Represents a scope, which has an indent, and the name of the object that the code in the scope refers to.
+    /// </summary>
     public interface IScope : IDisposable
     {
         bool IsDisposed { get; }

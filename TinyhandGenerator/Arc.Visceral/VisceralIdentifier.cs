@@ -6,6 +6,9 @@ using System.Collections.Generic;
 
 namespace Arc.Visceral;
 
+/// <summary>
+/// Creates identifiers for the generated code that differ from the added ones.
+/// </summary>
 public class VisceralIdentifier
 {
     public static VisceralIdentifier Default = new VisceralIdentifier();

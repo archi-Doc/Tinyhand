@@ -2,7 +2,6 @@
 
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using Arc.Collections;
 using Tinyhand.IO;
 
@@ -485,7 +484,7 @@ internal sealed class UnorderedMapFormatter<TKey, TValue> : ITinyhandFormatter<U
 
         var keyFormatter = options.Resolver.GetFormatter<TKey>();
         var valueFormatter = options.Resolver.GetFormatter<TValue>();
-        var newValue = new UnorderedMap<TKey, TValue>(value.Capacity, value.Comparer, value.AllowDuplicates);
+        var newValue = new UnorderedMap<TKey, TValue>(value.Count, value.Comparer, value.AllowDuplicates);
         foreach (var x in value)
         {
             newValue.Add(keyFormatter.Clone(x.Key, options)!, valueFormatter.Clone(x.Value, options)!);
@@ -577,7 +576,7 @@ internal sealed class UnorderedSetFormatter<T> : ITinyhandFormatter<UnorderedSet
         }
 
         var formatter = options.Resolver.GetFormatter<T>();
-        var newValue = new UnorderedSet<T>(value.Capacity, value.Comparer, value.AllowDuplicates);
+        var newValue = new UnorderedSet<T>(value.Count, value.Comparer, value.AllowDuplicates);
         foreach (var x in value)
         {
             newValue.Add(formatter.Clone(x, options)!);

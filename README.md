@@ -226,7 +226,7 @@ Use these properties in `[TinyhandObject(...)]`. They apply to this type, but no
 
 Use field and property initializers for default values.
 
-- **Writing**: a member that is equal to its constant initializer is written as nil (`null` in text). Constant initializers are numbers, characters, non-empty strings, enum values, and `[]` for arrays. Structs always write all members. Set `SkipDefaultValues = false` to always write the values.
+- **Writing**: a member that is equal to its constant initializer is written as nil (`null` in text). Constant initializers are numbers, characters, non-empty strings, enum values, `[]` for arrays, and `null` for strings. Structs always write all members. Set `SkipDefaultValues = false` to always write the values.
 - **Reading**: nil members keep the value that the constructor or the initializer has set. Missing members do the same, with one exception: with string keys, a missing member is reset to its constant initializer (except `[]`) after reading. Do not set such a member in a constructor or in the setter of another member.
 - **Null**: for the same reason, a null member with a non-null initializer is read back as the initializer value. If null has a meaning, declare the member without an initializer.
 - **Missing non-nullable members**: with string keys, a missing non-nullable reference member that is still null becomes an empty string, an empty collection, or a new object. With integer keys it stays null, so always use initializers.
@@ -320,7 +320,7 @@ Callbacks are instance methods without parameters. A derived class does not inhe
 | `[TinyhandOnDeserializing]`, `[TinyhandOnDeserialized]` | Before and after the members are read |
 | `[TinyhandOnReconstructed]` | After `Reconstruct<T>()` |
 
-`LockMemberName` makes Tinyhand hold a lock while it writes or reads the object and calls the callbacks. The lock is a field or property of type `Lock`, `object`, or `Arc.Threading.SemaphoreLock`.
+`LockMemberName` makes Tinyhand hold a lock while it writes or reads the object and calls the callbacks. A new instance is read without the lock. The lock is a field or property of type `Lock`, `object`, or `Arc.Threading.SemaphoreLock`.
 
 ```csharp
 [TinyhandObject(LockMemberName = nameof(lockObject))]
@@ -413,7 +413,7 @@ Map = { a = 1, "key 2" = 2 }
 
 Read text with the options that were used to write it. In particular, text written with `ConvertToStrictString` must be read with `ConvertToStrictString`.
 
-**Errors.** Syntax errors, such as a missing `=` or an unclosed brace, have the position in `Message` (`Line: 3, Byte Position: 2, ...`). Values of a wrong type have it in `InnerException.Message` (`... (Line:1 BytePosition:8)`). Some errors, such as numbers that are too large, have no position. These mistakes are **not** reported:
+**Errors.** Syntax errors, such as a missing `=` or an unclosed brace, have the position in `Message` (`Line: 3, Byte Position: 2, ...`). Values of a wrong type have it in `InnerException.Message` (`... (Line:1 BytePosition:8)`). Some errors, such as numbers that are too large, and syntax errors in text that is longer than `MaximumInputBytes`, have no position. These mistakes are **not** reported:
 
 - Unknown keys and duplicate keys. `UntrustedData` rejects duplicate keys.
 - Extra values of an object with integer keys.
@@ -634,7 +634,7 @@ public partial class Job
 - Handle null when writing and nil when reading.
 - To allow later versions, read the number of elements and call `reader.Skip()` for the elements that you do not know.
 - Before you read a nested value or a collection, call `options.Security.IncrementDepth(ref reader)`, and decrement `reader.Depth` in a `finally` block. Call `reader.ReserveCollectionStorage<T>(count)` before you allocate a collection.
-- Built-in formatters take precedence over registered ones. To replace a built-in formatter, implement `IFormatterResolver`, pass other types on to `TinyhandSerializerOptions.Standard.Resolver`, and use `Standard with { Resolver = yourResolver }`. Generated code reads and writes simple members, such as `int`, `string`, `DateTime`, and enums, directly and does not ask the resolver for them.
+- Built-in formatters take precedence over registered ones. To replace a built-in formatter, implement `IFormatterResolver`, pass other types on to `TinyhandSerializerOptions.Standard.Resolver`, and use `Standard with { Resolver = yourResolver }`. Generated code reads and writes simple members, such as `int`, `string`, `DateTime`, and enums, directly and does not ask the resolver for them. The built-in formatters of arrays and lists of such types, such as `int[]` and `List<string>`, do not ask it either.
 
 ## NativeAOT and type registration
 
@@ -760,7 +760,7 @@ Compiler messages:
 | ID | Cause and solution |
 | --- | --- |
 | TG001, TG002 | The type or a containing type is not `partial`. |
-| TG004 | A property without a setter has a key. Add a setter, or use a readonly field. |
+| TG004 | A property without a setter has a key. Add a setter, or use a readonly field. Indexers, explicit interface implementations, and members of type `dynamic`, a pointer, or a fixed buffer cannot have a key. |
 | TG007 | A public member has no key. Add `[Key]` or `[IgnoreMember]`, or set `ImplicitMemberNameAsKey` or `ExplicitKeysOnly`. |
 | TG008, TG010, TG012 | Integer and string keys are mixed, or a key is used twice (also in base types). |
 | TG013, TG014 | There are large gaps between integer keys, or a key is not between 0 and 5000. |
@@ -769,8 +769,8 @@ Compiler messages:
 | TG039 | A key is reserved by the base type. |
 | TG041 to TG044 | The text file of `TinyhandGenerateMember` or `TinyhandGenerateHash` is missing or invalid. |
 | TG045, TG048 | `[MaxLength]` has no effect: the type is not supported, or the property is not generated. |
-| TG049 to TG051 | The member in `LockMemberName` does not exist, is not accessible, or is a value type. |
-| TG053, TG054 | A callback has parameters or is static, or has two callback attributes. |
+| TG049 to TG051 | The member in `LockMemberName` does not exist, is not accessible, is static, or is a value type. |
+| TG053, TG054 | A callback has parameters, is static or generic, is an explicit interface implementation, or has two callback attributes. |
 | TG059 | A readonly field has a key. Set `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. |
 | THAOT001 to THAOT004 | A type cannot be registered. See [NativeAOT notes](doc/NativeAOT.md). |
 

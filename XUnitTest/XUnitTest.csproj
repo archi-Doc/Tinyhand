@@ -26,6 +26,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Resources\strings.tinyhand" />
     <EmbeddedResource Include="Resources\strings2.tinyhand" />
+    <EmbeddedResource Include="*.cs;Internal\*.cs;ParserTests\*.cs;Tests\*.cs" LogicalName="Source/%(Filename)%(Extension)" WithCulture="false" />
   </ItemGroup>
 
   <ItemGroup>

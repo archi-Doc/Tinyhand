@@ -3,7 +3,6 @@
 using System;
 using System.Net;
 using Arc;
-using Arc.Collections;
 using Tinyhand.IO;
 
 namespace Tinyhand.Formatters;
@@ -71,7 +70,7 @@ public sealed class Struct256Formatter : ITinyhandFormatter<Struct256>
     public static readonly Struct256Formatter Instance = new();
 
     /// <summary>
-    /// Reads a value. This method is called by generated code.
+    /// Reads a value.
     /// </summary>
     /// <param name="reader">The reader.</param>
     /// <param name="options">The options.</param>

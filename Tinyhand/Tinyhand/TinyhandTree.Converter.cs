@@ -10,8 +10,6 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Arc;
-using Arc.Collections;
 using Arc.IO;
 using Tinyhand.IO;
 using Tinyhand.Tree;
@@ -30,7 +28,8 @@ namespace Tinyhand;
 /// </summary>
 /// <remarks>
 /// To convert between text and binary data of a known type, <see cref="TinyhandSerializer"/> is easier to use.<br/>
-/// Exceptions are not wrapped: invalid binary data causes a <see cref="TinyhandException"/>, an <see cref="System.IO.EndOfStreamException"/>, or an <see cref="MessagePack.LZ4.LZ4Exception"/>.
+/// Exceptions are not wrapped: invalid binary data causes a <see cref="TinyhandException"/>, an <see cref="System.IO.EndOfStreamException"/>, an <see cref="MessagePack.LZ4.LZ4Exception"/>,
+/// an <see cref="ArgumentException"/> (invalid date), or an <see cref="InsufficientExecutionStackException"/> (too many nested values).
 /// </remarks>
 public static partial class TinyhandTreeConverter
 {
@@ -1227,8 +1226,8 @@ AfterElement:
     /// <param name="utf8">The UTF-8 text.</param>
     /// <param name="position">The position in the binary data, in bytes.</param>
     /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
-    /// <returns>The position of the value that contains the byte, or the default value if there is none.</returns>
-    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
+    /// <returns>The position of the last value that starts at or before the byte, or the default value if there is none.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position in most cases.</exception>
     public static TinyhandUtf8LinePosition GetTextPositionFromBinaryPosition(ReadOnlySpan<byte> utf8, long position, bool omitTopLevelBracket = false)
     {
         var positions = new List<AtomPosition>();
@@ -1265,7 +1264,7 @@ AfterElement:
     /// <param name="utf8">The UTF-8 text.</param>
     /// <param name="writer">The writer that receives the binary data.</param>
     /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
-    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position in most cases.</exception>
     public static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, ref TinyhandWriter writer, bool omitTopLevelBracket = false)
     {
         var buffer = BinaryBuffer.Acquire();
@@ -1286,14 +1285,19 @@ AfterElement:
     /// <param name="utf8">UTF-8 text.</param>
     /// <param name="omitTopLevelBracket"><see langword="true"/> if the input omits its outer group delimiters.</param>
     /// <param name="buffer">The buffer that receives the binary.</param>
-    internal static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
+    /// <param name="maximumDiagnosticBytes">The position of an error is not searched if the text is longer, because this can use far more memory than the text.</param>
+    internal static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer, int maximumDiagnosticBytes = int.MaxValue)
     {
         bool isRegular;
         try
         {
             isRegular = FromUtf8ToBinaryFast(utf8, omitTopLevelBracket, ref buffer);
         }
-        catch (Exception ex) when (ex is TinyhandException or FormatException)
+        catch (FormatException ex) when (utf8.Length > maximumDiagnosticBytes)
+        {
+            throw new TinyhandException("Invalid Tinyhand syntax.", ex);
+        }
+        catch (Exception ex) when (ex is TinyhandException or FormatException && utf8.Length <= maximumDiagnosticBytes)
         {// The specialized lexer does not track positions,
             // so the reader, which recognizes the same syntax, reports the error with the exact position.
             // If the reader accepts the text, the lexer disagrees with it, and its own exception is rethrown.
@@ -1303,6 +1307,11 @@ AfterElement:
 
         if (!isRegular)
         {
+            if (utf8.Length > maximumDiagnosticBytes)
+            {
+                ThrowInvalidText();
+            }
+
             ThrowIrregularGroup(utf8);
         }
     }
@@ -1863,8 +1872,8 @@ AfterElement:
                 {
                     isMap = true;
                 }
-                else if (x.Type == ElementType.Modifier)
-                {// Modifiers have no binary representation.
+                else if (x.Type is ElementType.Modifier or ElementType.LineFeed or ElementType.Comment)
+                {// These elements have no binary representation.
                     count--;
                 }
             }
@@ -1887,7 +1896,7 @@ AfterElement:
                         FromAssignmentToBinary((Assignment)x, ref writer, state);
                     }
                 }
-                else if (x.Type != ElementType.Modifier)
+                else if (x.Type is not (ElementType.Modifier or ElementType.LineFeed or ElementType.Comment))
                 {
                     if (isMap)
                     {

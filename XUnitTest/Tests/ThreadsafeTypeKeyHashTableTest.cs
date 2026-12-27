@@ -36,4 +36,29 @@ public class ThreadsafeTypeKeyHashTableTest
         kv.Contains(new(typeof(int), 1)).IsTrue();
         kv.Contains(new(typeof(string), 2)).IsTrue();
     }
+
+    [Fact]
+    public void FactoryCanAddEntries()
+    {
+        var table = new ThreadSafeTypeKeyHashtable<int>();
+        var types = typeof(int).Assembly.GetTypes().Where(x => !x.IsGenericTypeDefinition && !x.IsByRefLike && x != typeof(void)).Take(400).ToArray();
+        foreach (var x in types)
+        {
+            table.GetOrAdd(x, type => table.GetOrAdd(type.MakeArrayType(), type => 1) + 1).Is(2);
+            table.TryAdd(x, type => throw new InvalidOperationException()).IsFalse(); // The key exists.
+        }
+
+        table.Keys.OrderBy(x => x.FullName).SequenceEqual(types.Concat(types.Select(x => x.MakeArrayType())).OrderBy(x => x.FullName)).IsTrue();
+        foreach (var x in types)
+        {
+            table.TryGetValue(x, out var value).IsTrue();
+            value.Is(2);
+            table.TryGetValue(x.MakeArrayType(), out value).IsTrue();
+            value.Is(1);
+        }
+
+        // The factory adds its own key.
+        table.TryAdd(typeof(System.Text.StringBuilder), type => table.GetOrAdd(type, x => 5) + 1).IsFalse();
+        table.GetOrAdd(typeof(System.Text.StringBuilder), x => 0).Is(5);
+    }
 }

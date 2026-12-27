@@ -2,8 +2,6 @@
 
 #pragma warning disable CS0649
 
-using System;
-
 namespace Tinyhand.Resolvers;
 
 /// <summary>

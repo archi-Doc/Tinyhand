@@ -14,6 +14,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Arc.Visceral;
 
+/// <summary>
+/// Specifies whether a type is generic, and whether its type arguments are known.
+/// </summary>
 public enum VisceralGenericsKind
 {
     NotSet = 0,

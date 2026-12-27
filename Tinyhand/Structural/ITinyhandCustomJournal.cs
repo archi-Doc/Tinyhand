@@ -14,6 +14,7 @@ public interface ITinyhandCustomJournal
 {
     /// <summary>
     /// Writes data in front of every record of this object. The default implementation writes nothing.
+    /// Generated code cannot read a record with this data, so <see cref="ReadCustomRecord(ref TinyhandReader)"/> must read the data and the rest of the record, also for generated properties.
     /// </summary>
     /// <param name="writer">The writer of the record.</param>
     void WriteCustomLocator(ref TinyhandWriter writer)

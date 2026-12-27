@@ -5,6 +5,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Provides coders for one-dimensional arrays.
+/// </summary>
 public sealed class ArrayResolver : ICoderResolver
 {
     /// <summary>
@@ -23,17 +26,21 @@ public sealed class ArrayResolver : ICoderResolver
             }
             else if (element.Object.DependsOnTypeParameter)
             {// The methods for arrays are not generic.
-                return new GenericArrayCoder(withNullable.Object.FullName, withNullable.Nullable);
+                return new GenericArrayCoder(withNullable.GlobalName, withNullable.Nullable);
             }
 
             var elementCoder = withNullable.Object.Body.CoderResolver.TryGetCoder(element);
-            return new ArrayCoder(withNullable.FullNameWithNullable.TrimEnd('?'), element, elementCoder, withNullable.Nullable);
+            var arrayCoder = new ArrayCoder(withNullable.GlobalNameWithNullable.TrimEnd('?'), element, elementCoder, withNullable.Nullable);
+            return element.Object.IsAccessibleInAssembly ? arrayCoder : new GenericArrayCoder(withNullable.GlobalName, withNullable.Nullable, element.Object.ContainsEnum ? arrayCoder : null);
         }
 
         return null;
     }
 }
 
+/// <summary>
+/// Generates the code for an array, which calls the generated methods for the array type.
+/// </summary>
 public class ArrayCoder : ITinyhandCoder
 {
     public ArrayCoder(string arrayName, WithNullable<TinyhandObject> element, ITinyhandCoder? elementCoder, NullableAnnotation nullableAnnotation)
@@ -133,7 +140,7 @@ public class ArrayCoder : ITinyhandCoder
             element = next;
         }
 
-        return $"new {element.FullNameWithNullable}[len]{ranks}";
+        return $"new {element.GlobalNameWithNullable}[len]{ranks}";
     }
 
     private void GenerateMethod(GenerationContext info)
@@ -165,7 +172,7 @@ public class ArrayCoder : ITinyhandCoder
             {
                 if (this.elementCoder == null)
                 {// use option.Resolver.GetFormatter<T>()
-                    ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.FullName}>();");
+                    ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.GlobalName}>();");
                 }
 
                 ssb.AppendLine($"writer.WriteArrayHeader({ssb.FullObject}.Length);");
@@ -202,15 +209,15 @@ public class ArrayCoder : ITinyhandCoder
             ssb.AppendLine("reader.ApplySecurity(options.Security);");
             if (this.elementCoder == null)
             {// use option.Resolver.GetFormatter<T>()
-                ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.FullName}>();");
+                ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.GlobalName}>();");
             }
 
             ssb.AppendLine("var len = reader.ReadArrayHeader();");
             ssb.AppendLine("options.Security.IncrementDepth(ref reader);");
             using (var scopeSecurityTry = ssb.ScopeBrace("try"))
             {
-                ssb.AppendLine($"reader.ReserveCollectionStorage<{this.element.FullNameWithNullable}>(len);");
-                ssb.AppendLine($"var array = len == 0 ? global::System.Array.Empty<{this.element.FullNameWithNullable}>() : {ArrayCreation(this.element)};");
+                ssb.AppendLine($"reader.ReserveCollectionStorage<{this.element.GlobalNameWithNullable}>(len);");
+                ssb.AppendLine($"var array = len == 0 ? global::System.Array.Empty<{this.element.GlobalNameWithNullable}>() : {ArrayCreation(this.element)};");
 
                 using (var c2 = ssb.ScopeBrace("for (int i = 0; i < array.Length; i++)"))
                 {
@@ -268,19 +275,27 @@ public class ArrayCoder : ITinyhandCoder
     private NullableAnnotation nullableAnnotation;
 }
 
+/// <summary>
+/// Generates the code for an array or a list whose element type depends on a type parameter, or cannot be accessed by the class of the generated methods. The code calls the formatter of the type.
+/// </summary>
 public class GenericArrayCoder : ITinyhandCoder
 {
-    public GenericArrayCoder(string arrayName, NullableAnnotation nullableAnnotation)
+    public GenericArrayCoder(string arrayName, NullableAnnotation nullableAnnotation, ITinyhandCoder? enumAsStringCoder = null)
     {
         this.arrayName = arrayName;
         this.nullableAnnotation = nullableAnnotation;
+        this.enumAsStringCoder = enumAsStringCoder;
     }
 
     public bool RequiresRefValue => false;
 
     public void CodeDeserialize(ScopingStringBuilder ssb, GenerationContext info, bool nilChecked = false)
     {
-        if (this.nullableAnnotation != NullableAnnotation.NotAnnotated)
+        if (info.EnumAsString && this.enumAsStringCoder is not null)
+        {// The formatters write the numbers.
+            this.enumAsStringCoder.CodeDeserialize(ssb, info, nilChecked);
+        }
+        else if (this.nullableAnnotation != NullableAnnotation.NotAnnotated)
         {// Nullable
             ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.arrayName}>().Deserialize(ref reader, options);");
         }
@@ -297,6 +312,12 @@ public class GenericArrayCoder : ITinyhandCoder
 
     public void CodeSerialize(ScopingStringBuilder ssb, GenerationContext info)
     {
+        if (info.EnumAsString && this.enumAsStringCoder is not null)
+        {// The formatters write the numbers.
+            this.enumAsStringCoder.CodeSerialize(ssb, info);
+            return;
+        }
+
         ssb.AppendLine($"options.Resolver.GetFormatter<{this.arrayName}>().Serialize(ref writer, {ssb.FullObject}, options);");
     }
 
@@ -307,4 +328,5 @@ public class GenericArrayCoder : ITinyhandCoder
 
     private string arrayName;
     private NullableAnnotation nullableAnnotation;
+    private ITinyhandCoder? enumAsStringCoder;
 }

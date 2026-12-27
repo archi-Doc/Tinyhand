@@ -388,7 +388,7 @@ public ref struct TinyhandUtf8Reader
     private int _position;
 
     /// <summary>
-    /// Gets the current position in the text, in bytes. The first position is 0.
+    /// Gets the current position in the text, in bytes. The first position is 0. A byte order mark is not counted.
     /// </summary>
     public int Position => this._position;
 
@@ -610,12 +610,9 @@ Token:
             b != TinyhandConstants.Slash &&
             b != TinyhandConstants.NumberSign)
         {
-            if (this.groupStack.TrySetIndent(this.bytePositionInLine - 1) is { } ex)
-            {
-                if (b != TinyhandConstants.CloseBrace)
-                {
-                    this.ThrowException(ex);
-                }
+            if (b != TinyhandConstants.CloseBrace && this.groupStack.TrySetIndent(this.bytePositionInLine - 1) is { } ex)
+            {// A closing brace can have any indentation. It closes the indented groups in its own group.
+                this.ThrowException(ex);
             }
 
             this.bytePositionInLine |= LineFeedFlag; // Set line feed flag.
@@ -838,12 +835,12 @@ Unexpected_Symbol:
     private void ReadComment()
     {
         var startPosition = this.Position;
-        this.AddPosition(1); // Skip slash.
-        if (this.Position == this.Length)
-        { // No data left.
-            return;
+        if (startPosition + 1 == this.Length)
+        { // A single slash is not a comment.
+            this.ThrowUnexpectedCharacterException(TinyhandConstants.Slash);
         }
 
+        this.AddPosition(1); // Skip slash.
         var b = this.buffer[this.Position];
         if (b == TinyhandConstants.Slash)
         { // Single line comment.
@@ -1106,6 +1103,7 @@ Unexpected_Symbol:
 
     /// <summary>
     /// Determines whether text contains characters that cannot be a part of an identifier. Such text must be quoted.
+    /// Other text can need quotation marks too: empty text, numbers, words such as <c>true</c> and <c>null</c>, and text that starts with <c>@</c>, <c>&amp;</c>, or <c>b'</c>.
     /// </summary>
     /// <param name="utf8">The UTF-8 text.</param>
     /// <returns><see langword="true"/> if there is such a character; otherwise, <see langword="false"/>.</returns>

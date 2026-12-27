@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using Arc;
 using Tinyhand;
 using Tinyhand.IO;
 using Tinyhand.Tree;
@@ -144,5 +145,157 @@ public class TextRegressionTest
     {
         // The exception was a plain System.Exception without the position.
         Assert.Contains(position, Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(text)).Message);
+    }
+
+    [Fact]
+    public void ClosingBraceCanHaveAnyIndentation()
+    {
+        // A closing brace that was indented by an even number of spaces added empty groups.
+        string[] texts = ["a = {1, 2\n@}", "a = {\n  1\n  2\n@}", "a = {\n@  1, 2}", "a =\n  b = {1, 2\n@}\n  c = 3", "a = {\n  b = {1\n@}\n@}"];
+        foreach (var text in texts)
+        {
+            var expected = Convert.ToHexString(ToBinary(text.Replace("@}", "}")));
+            for (var i = 0; i < 12; i++)
+            {
+                Assert.Equal(expected, Convert.ToHexString(ToBinary(text.Replace("@}", new string(' ', i) + "}"))));
+                Assert.Equal(expected, Convert.ToHexString(TreeToBinary(text.Replace("@}", new string(' ', i) + "}"))));
+            }
+        }
+
+        Assert.Equal<int[]>([[1], [2]], TinyhandSerializer.DeserializeFromString<List<int[]>>("{\n  {1}, {2}\n    }"));
+
+        static byte[] ToBinary(string text)
+        {
+            var writer = TinyhandWriter.CreateFromBytePool();
+            try
+            {
+                TinyhandTreeConverter.FromUtf8ToBinary(Encoding.UTF8.GetBytes(text.Replace("@", string.Empty)), ref writer, true);
+                return writer.FlushAndGetArray();
+            }
+            finally
+            {
+                writer.Dispose();
+            }
+        }
+
+        static byte[] TreeToBinary(string text)
+        {
+            TinyhandTreeConverter.FromElementToBinary(TinyhandParser.Parse(text.Replace("@", string.Empty)), out var binary, TinyhandSerializerOptions.Standard);
+            return binary;
+        }
+    }
+
+    [Theory]
+    [InlineData("{Number=5}")]
+    [InlineData("{ Number=5 }")]
+    [InlineData("{  Number = 5  }")]
+    [InlineData("{\n  Number = 5\n  Name = \"a\"\n}")]
+    [InlineData("{\nNumber = 5\nName = \"a\"\n}")]
+    [InlineData("{\tNumber=5, Name=a}")]
+    public void TextInBracesCanHaveWhiteSpace(string text)
+    {
+        // White space after the brace was an indentation of the first level.
+        foreach (var options in new[] { null, TinyhandSerializerOptions.ConvertToSimpleString, TinyhandSerializerOptions.ConvertToStrictString })
+        {
+            if (options?.Compose == TinyhandComposeOption.Strict && text.StartsWith("{\nN", StringComparison.Ordinal))
+            {// The strict format does not accept items without an indentation.
+                continue;
+            }
+
+            Assert.Equal(5, TinyhandSerializer.ParseOrDeserializeFromStringOrDefault<TextRegressionConvertible>(text, options)?.Number);
+        }
+    }
+
+    [Theory]
+    [InlineData("a = home/", 9)]
+    [InlineData("a = 1 /", 7)]
+    [InlineData("/", 1)]
+    public void SingleSlashAtTheEndIsNotAComment(string text, int position)
+    {
+        // The slash was dropped.
+        var ex = Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(text));
+        Assert.Contains($"Byte Position: {position}", ex.Message);
+        ex = Assert.Throws<TinyhandException>(() => TinyhandSerializer.DeserializeFromString<RegressionText>(text));
+        Assert.Contains($"Byte Position: {position}", ex.Message);
+
+        // The other comments can end with the text.
+        Assert.Equal(1, TinyhandSerializer.DeserializeFromString<RegressionText>("Number = 1 //")!.Number);
+        Assert.Equal(1, TinyhandSerializer.DeserializeFromString<RegressionText>("Number = 1 #")!.Number);
+    }
+
+    [Fact]
+    public void ContextualElementsHaveNoBinaryRepresentation()
+    {
+        // The header included the comments and line feeds.
+        var array = new Group();
+        array.Add(new LongValue(1));
+        array.Add(new Comment("// c"u8.ToArray()));
+        array.Add(new LineFeed());
+        array.Add(new LongValue(2));
+        TinyhandTreeConverter.FromElementToBinary(array, out var binary, TinyhandSerializerOptions.Standard);
+        Assert.Equal([0x92, 1, 2], binary);
+
+        var map = (Group)TinyhandParser.Parse("a = 1, b = 2");
+        map.Add(new Comment("// c"u8.ToArray()));
+        TinyhandTreeConverter.FromElementToBinary(map, out binary, TinyhandSerializerOptions.Standard);
+        Assert.Equal([0x82, 0xA1, (byte)'a', 1, 0xA1, (byte)'b', 2], binary);
+    }
+
+    [Fact]
+    public void IndentedTextInBracesKeepsItsValue()
+    {// Both "null in Items" and "Items = null" are valid, and the text without the braces decides.
+        Assert.Equal([null], TinyhandSerializer.ParseOrDeserializeFromStringOrDefault<TextRegressionConvertible>("{Items=\n  null\n}")!.Items);
+    }
+
+    [Fact]
+    public void ErrorInTextOverTheLimitIsATinyhandException()
+    {// The length of the Base64 string is not valid.
+        var options = TinyhandSerializerOptions.ConvertToString;
+        options = options with { Security = options.Security.WithLimits(TinyhandDeserializationLimits.UntrustedData with { MaximumInputBytes = 5 }) };
+        Assert.Throws<TinyhandException>(() => TinyhandSerializer.DeserializeFromUtf8<byte[]>("b\"A\" // comment"u8, options));
+    }
+
+    [Theory]
+    [InlineData("{", "")]
+    [InlineData("", "=")]
+    [InlineData("", "}")]
+    public void PositionOfAnErrorIsNotSearchedInTextOverTheLimit(string start, string end)
+    {
+        // The syntax tree for the message used far more memory than the text.
+        var utf8 = Encoding.UTF8.GetBytes(start + string.Concat(Enumerable.Repeat("1 ", 100_000)) + end);
+        var options = TinyhandSerializerOptions.ConvertToString;
+        Assert.Contains("Byte Position", Assert.Throws<TinyhandException>(() => TinyhandSerializer.DeserializeFromUtf8<int[]>(utf8, options)).Message);
+
+        options = options with { Security = options.Security.WithLimits(TinyhandDeserializationLimits.UntrustedData with { MaximumInputBytes = 1_000 }) };
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<TinyhandException>(() => TinyhandSerializer.DeserializeFromUtf8<int[]>(utf8, options));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 500_000);
+    }
+}
+
+[TinyhandObject(ImplicitMemberNameAsKey = true)]
+public partial class TextRegressionConvertible : IStringConvertible<TextRegressionConvertible>
+{
+    public int Number { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public List<string?>? Items { get; set; }
+
+    static int IStringConvertible<TextRegressionConvertible>.MaxStringLength => 100;
+
+    static bool IStringConvertible<TextRegressionConvertible>.TryParse(ReadOnlySpan<char> source, out TextRegressionConvertible? @object, out int charsRead, IConversionOptions? conversionOptions)
+    {
+        @object = default;
+        charsRead = 0;
+        return false;
+    }
+
+    int IStringConvertible<TextRegressionConvertible>.GetStringLength() => -1;
+
+    bool IStringConvertible<TextRegressionConvertible>.TryFormat(Span<char> destination, out int charsWritten, IConversionOptions? conversionOptions)
+    {
+        charsWritten = 0;
+        return false;
     }
 }

@@ -11,6 +11,9 @@ using Tinyhand.Tree;
 
 namespace Tinyhand;
 
+/// <summary>
+/// Writes a language file with the layout and the keys of a reference file, and the strings of the target file.
+/// </summary>
 public class TinyhandProcessCore_LanguageFile : IProcessCore
 {
     public static string StaticName => "language file";

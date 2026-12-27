@@ -10,8 +10,14 @@ using Tinyhand.Tree;
 
 namespace Tinyhand;
 
+/// <summary>
+/// Writes the lines of a text file, except empty lines, as an array of strings in the binary or text format.
+/// </summary>
 public class TinyhandProcessCore_TextToTinyhand : IProcessCore
 {
+    /// <summary>
+    /// Specifies the format of the output file.
+    /// </summary>
     public enum Format
     {
         Compressed,

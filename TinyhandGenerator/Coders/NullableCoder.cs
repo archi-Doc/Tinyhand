@@ -5,6 +5,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Provides coders for nullable value types.
+/// </summary>
 public sealed class NullableResolver : ICoderResolver
 {
     /// <summary>
@@ -36,6 +39,9 @@ public sealed class NullableResolver : ICoderResolver
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable value type, which uses the coder of the underlying type.
+/// </summary>
 public class NullableCoder : ITinyhandCoder
 {
     public NullableCoder(WithNullable<TinyhandObject> element, ITinyhandCoder? elementCoder)
@@ -54,7 +60,7 @@ public class NullableCoder : ITinyhandCoder
         {
             if (this.elementCoder == null)
             {// use option.Resolver.GetFormatter<T>()
-                ssb.AppendLine($"options.Resolver.GetFormatter<{this.element.FullNameWithNullable}>().Serialize(ref writer, {ssb.FullObject}, options);");
+                ssb.AppendLine($"options.Resolver.GetFormatter<{this.element.GlobalNameWithNullable}>().Serialize(ref writer, {ssb.FullObject}, options);");
             }
             else
             {// use Coder
@@ -89,8 +95,23 @@ public class NullableCoder : ITinyhandCoder
                 this.elementCoder.CodeDeserialize(ssb, info, true);
                 return;
             }
+            else if (this.elementCoder is ObjectCoder)
+            {// The object coder may write a string, so it reads the string as well.
+                using (ssb.ScopeBrace(string.Empty))
+                {
+                    ssb.AppendLine($"{this.element.GlobalNameWithNullable} nv = default;");
+                    using (ssb.ScopeFullObject("nv"))
+                    {
+                        this.elementCoder.CodeDeserialize(ssb, info, true);
+                    }
 
-            ssb.AppendLine($"options.Resolver.GetFormatter<{this.element.FullNameWithNullable}?>().Deserialize(ref reader, ref {ssb.FullObject}, options);");
+                    ssb.AppendLine($"{ssb.FullObject} = nv;");
+                }
+
+                return;
+            }
+
+            ssb.AppendLine($"options.Resolver.GetFormatter<{this.element.GlobalNameWithNullable}?>().Deserialize(ref reader, ref {ssb.FullObject}, options);");
 
             /*if (this.elementCoder == null)
             {// use option.Resolver.GetFormatter<T>()
@@ -110,7 +131,13 @@ public class NullableCoder : ITinyhandCoder
 
     public void CodeClone(ScopingStringBuilder ssb, GenerationContext info, string sourceObject)
     {
-        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.element.FullNameWithNullable}?>().Clone({sourceObject}, options)!;");
+        if (this.elementCoder is EnumCoder)
+        {
+            ssb.AppendLine($"{ssb.FullObject} = {sourceObject};");
+            return;
+        }
+
+        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.element.GlobalNameWithNullable}?>().Clone({sourceObject}, options)!;");
     }
 
     private WithNullable<TinyhandObject> element;

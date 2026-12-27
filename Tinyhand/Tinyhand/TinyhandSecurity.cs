@@ -48,6 +48,7 @@ public partial class TinyhandSecurity
     /// The nesting limit is higher (500), because the free stack space is checked too.
     /// For text, use <c>TinyhandSerializerOptions.ConvertToString with { Security = TinyhandSecurity.UntrustedData }</c>.<br/>
     /// Dictionaries and sets with <see cref="object"/> keys, or with other key types that have no collision-resistant hash, cause an exception. See <see cref="GetHashCollisionResistantEqualityComparer{T}"/>.
+    /// Maps that are read as <see cref="object"/>, for example in a <c>Dictionary&lt;string, object&gt;</c>, also cause this exception.
     /// </remarks>
     public static readonly TinyhandSecurity UntrustedData = new TinyhandSecurity
     {
@@ -93,6 +94,9 @@ public partial class TinyhandSecurity
     /// <summary>
     /// Gets a value indicating whether dictionaries and sets use hash codes that an attacker cannot predict. Unsupported key types are rejected. The value is true for <see cref="UntrustedData"/>.
     /// </summary>
+    /// <remarks>
+    /// The comparer that was set by an initializer is replaced, so a dictionary that ignores the case of its keys becomes case-sensitive.
+    /// </remarks>
     public bool HashCollisionResistant { get; private set; }
 
     /// <summary>
