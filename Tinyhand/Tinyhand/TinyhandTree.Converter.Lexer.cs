@@ -5,8 +5,10 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 #pragma warning disable SA1202
 
@@ -120,7 +122,6 @@ public static partial class TinyhandTreeConverter
 
         byte b;
         byte cls;
-        int start; // The string to write.
         int count;
 
         if (omitTopLevelBracket)
@@ -218,32 +219,43 @@ Dispatch:
                 goto Loop;
 
             case CharClass.Quote: // "string" or 'string'
-                start = p + 1;
-                if (length - start >= 2 && Unsafe.Add(ref src, start) == b && Unsafe.Add(ref src, start + 1) == b)
-                { // """Triple quoted string""". Multi-line literal.
-                    start += 2;
-                    count = FindEndOfLiteral(utf8, start, b) - start;
-                    p = start + count + 3;
-                    goto WriteString;
+                if (Vector256.IsHardwareAccelerated && length - p > Vector256<byte>.Count)
+                {// Most of the strings are short: copy 32 bytes and find the end, without a branch that depends on the length.
+                    array = EnsureCapacity(ref buffer, array, position, Vector256<byte>.Count + 1);
+                    var vector = Vector256.LoadUnsafe(ref src, (nuint)(p + 1));
+                    ref var destination = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
+                    vector.StoreUnsafe(ref destination, 1);
+                    count = BitOperations.TrailingZeroCount(GetEndOfRunMask(vector, b));
+                    if (count < Vector256<byte>.Count && Unsafe.Add(ref src, p + 1 + count) == b && count != 0)
+                    {
+                        destination = (byte)(MessagePackCode.MinFixStr | count);
+                        position += count + 1;
+                        p += count + 2;
+                        goto ItemWritten;
+                    }
+                }
+                else if (Vector128.IsHardwareAccelerated && length - p > Vector128<byte>.Count)
+                {// Near the end of the text, or without 256-bit vectors.
+                    array = EnsureCapacity(ref buffer, array, position, Vector128<byte>.Count + 1);
+                    var vector = Vector128.LoadUnsafe(ref src, (nuint)(p + 1));
+                    ref var destination = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
+                    vector.StoreUnsafe(ref destination, 1);
+                    count = BitOperations.TrailingZeroCount(GetEndOfRunMask(vector, b));
+                    if (count < Vector128<byte>.Count && Unsafe.Add(ref src, p + 1 + count) == b && count != 0)
+                    {
+                        destination = (byte)(MessagePackCode.MinFixStr | count);
+                        position += count + 1;
+                        p += count + 2;
+                        goto ItemWritten;
+                    }
                 }
 
-                count = TinyhandTextScanner.FindEndOfShortString(utf8, start, b);
-                if (count < 0)
                 {
-                    count = FindEndOfString(utf8, start, b);
+                    p = WriteString(utf8, p + 1, ref buffer, position, out var newPosition);
+                    position = newPosition;
+                    array = buffer.Array;
+                    goto ItemWritten;
                 }
-
-                if (count >= 0)
-                {// Verbatim.
-                    p = count + 1;
-                    count -= start;
-                    goto WriteString;
-                }
-
-                p = ~count + 1;
-                position = WriteEscapedString(utf8.Slice(start, ~count - start), ref buffer, position);
-                array = buffer.Array;
-                goto ItemWritten;
 
             case CharClass.Digit:
                 {
@@ -338,71 +350,83 @@ Indent:
 
 Number:
         {// General number: sign, fraction, exponent, long digit runs.
-            var q = ScanToken(ref src, p, length);
             array = EnsureCapacity(ref buffer, array, position, 9);
-            var newPosition = WriteNumber(utf8.Slice(p, q - p), array, position);
-            if (newPosition < 0)
+            var end = WriteNumber(utf8, p, array, position, out var newPosition);
+            if (end < 0)
             {// Not a number: an identifier such as "123abc".
                 goto RawToken;
             }
 
             position = newPosition;
-            p = q;
+            p = end;
             goto ItemWritten;
         }
 
 RawToken:
         {// identifier, null, true, false, double.NaN, double.PositiveInfinity, double.NegativeInfinity
-            start = p;
-            p = ScanToken(ref src, p, length);
-            count = p - start;
-            Debug.Assert(count > 0, "The first byte is neither a white space nor a delimiter.");
-            if (count is 4 or 5)
-            {
-                var v = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, start));
-                if (!BitConverter.IsLittleEndian)
-                {
-                    v = BinaryPrimitives.ReverseEndianness(v);
-                }
+            if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && length - p >= Vector128<byte>.Count)
+            {// Most of the identifiers are short: copy 16 bytes and find the end at the same time.
+                array = EnsureCapacity(ref buffer, array, position, Vector128<byte>.Count + 1);
+                var vector = Vector128.LoadUnsafe(ref Unsafe.Add(ref src, p));
+                ref var destination = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
+                vector.StoreUnsafe(ref destination, 1);
+                count = BitOperations.TrailingZeroCount(GetDelimiterMask(vector));
+                if (count < Vector128<byte>.Count && Unsafe.Add(ref src, p + count) < 0x80)
+                {// The token ends with an ordinary delimiter.
+                    if ((uint)(count - 4) <= 1)
+                    {
+                        var code = GetLiteralCode(vector.AsUInt64().ToScalar() << (64 - (count * 8)));
+                        if (code != 0)
+                        {
+                            destination = (byte)code;
+                            position++;
+                            p += count;
+                            goto ItemWritten;
+                        }
+                    }
 
-                byte code;
-                if (count == 4)
-                {// "null" or "true"
-                    code = v == 0x6C6C756E ? MessagePackCode.Nil : v == 0x65757274 ? MessagePackCode.True : (byte)0;
-                }
-                else
-                {// "false"
-                    code = v == 0x736C6166 && Unsafe.Add(ref src, start + 4) == (byte)'e' ? MessagePackCode.False : (byte)0;
-                }
-
-                if (code != 0)
-                {
-                    array = EnsureCapacity(ref buffer, array, position, 1);
-                    array[position++] = code;
-                    goto ItemWritten;
+                    if (b != (byte)'d' || count < TinyhandConstants.DoubleNaNSpan.Length)
+                    {
+                        destination = (byte)(MessagePackCode.MinFixStr | count);
+                        position += count + 1;
+                        p += count;
+                        goto ItemWritten;
+                    }
                 }
             }
-            else if (b == (byte)'d' && count >= TinyhandConstants.DoubleNaNSpan.Length)
+
             {
-                if (TryGetNonFinite(utf8.Slice(start, count), out var doubleValue))
+                p = WriteToken(utf8, p, ref buffer, position, out var newPosition);
+                position = newPosition;
+                array = buffer.Array;
+            }
+        }
+
+ItemWritten:
+        group.ItemCount++;
+        if (p < length)
+        {// What usually follows: "=", or ", ".
+            b = Unsafe.Add(ref src, p);
+            if (b == TinyhandConstants.EqualsSign)
+            {
+                if (!group.HasKey)
                 {
-                    array = EnsureCapacity(ref buffer, array, position, 9);
-                    array[position] = MessagePackCode.Float64;
-                    BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), doubleValue);
-                    position += 9;
-                    goto ItemWritten;
+                    return false;
+                }
+
+                group.AssignmentCount++;
+                p++;
+            }
+            else if (b == TinyhandConstants.Separator)
+            {
+                p++;
+                if (p < length && Unsafe.Add(ref src, p) == TinyhandConstants.Space)
+                {
+                    p++;
                 }
             }
         }
 
-WriteString:
-        array = EnsureCapacity(ref buffer, array, position, count + 5);
-        position = WriteStringHeader(array, position, count);
-        CopySmall(ref Unsafe.Add(ref src, start), count, array, position);
-        position += count;
-
-ItemWritten:
-        group.ItemCount++;
         goto Loop;
 
 Group:
@@ -511,54 +535,228 @@ Done:
     }
 
     /// <summary>
-    /// Finds the closing quotes of a multi-line literal.
+    /// Writes a string that is long, has escape sequences, or is at the end of the text.
     /// </summary>
+    /// <param name="utf8">The text.</param>
+    /// <param name="start">The position after the opening quote.</param>
+    /// <param name="buffer">The buffer.</param>
+    /// <param name="position">The position in the buffer.</param>
+    /// <param name="newPosition">The position after the string in the buffer.</param>
+    /// <returns>The position after the closing quote.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int FindEndOfLiteral(ReadOnlySpan<byte> utf8, int position, byte quote)
+    private static int WriteString(ReadOnlySpan<byte> utf8, int start, ref BinaryBuffer buffer, int position, out int newPosition)
     {
-        position = TinyhandTextScanner.FindEndOfLiteral(utf8, position, quote);
-        if (position >= utf8.Length || utf8[position] != quote)
-        {
-            ThrowInvalidText();
+        ref var src = ref MemoryMarshal.GetReference(utf8);
+        var length = utf8.Length;
+        var array = buffer.Array;
+        var quote = Unsafe.Add(ref src, start - 1);
+        if (length - start >= 2 && Unsafe.Add(ref src, start) == quote && Unsafe.Add(ref src, start + 1) == quote)
+        {// """Triple quoted string""". Multi-line literal.
+            start += 2;
+            var end = TinyhandTextScanner.FindEndOfLiteral(utf8, start, quote);
+            if (end >= length || Unsafe.Add(ref src, end) != quote)
+            {
+                ThrowInvalidText();
+            }
+
+            var literal = utf8.Slice(start, end - start);
+            array = EnsureCapacity(ref buffer, array, position, literal.Length + 5);
+            position = WriteStringHeader(array, position, literal.Length);
+            literal.CopyTo(array.AsSpan(position));
+            newPosition = position + literal.Length;
+            return end + 3;
         }
 
-        return position;
+        var p = FindEndOfRun(ref src, start, length, quote); // The end of the string, or its first escape sequence.
+        var count = p - start;
+        if (p < length && Unsafe.Add(ref src, p) == quote)
+        {// Verbatim.
+            array = EnsureCapacity(ref buffer, array, position, count + 5 + Vector256<byte>.Count);
+            position = WriteStringHeader(array, position, count);
+            newPosition = position + count;
+            ref var from = ref Unsafe.Add(ref src, start);
+            ref var to = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
+            if (count > 256 || length - p < Vector256<byte>.Count)
+            {
+                Unsafe.CopyBlockUnaligned(ref to, ref from, (uint)count);
+            }
+            else
+            {// The bytes behind the string are overwritten later.
+                for (var i = 0; i < count; i += Vector256<byte>.Count)
+                {
+                    Vector256.LoadUnsafe(ref from, (nuint)i).StoreUnsafe(ref to, (nuint)i);
+                }
+            }
+
+            return p + 1;
+        }
+
+        // Copy the string, find its end, and replace the escape sequences in one pass. The length of the header is not known yet, so it is estimated.
+        const int MaxHeaderLength = 5;
+        var expectedHeaderLength = GetStringHeaderLength(count + 1);
+        var contentPosition = position + expectedHeaderLength;
+        array = EnsureCapacity(ref buffer, array, contentPosition, count);
+        utf8.Slice(start, count).CopyTo(array.AsSpan(contentPosition));
+        var q = contentPosition + count;
+        while (true)
+        {
+            array = EnsureCapacity(ref buffer, array, q, Vector256<byte>.Count + MaxHeaderLength);
+            if (Vector256.IsHardwareAccelerated && length - p >= Vector256<byte>.Count)
+            {
+                var vector = Vector256.LoadUnsafe(ref src, (nuint)p);
+                vector.StoreUnsafe(ref MemoryMarshal.GetArrayDataReference(array), (nuint)q);
+                var mask = GetEndOfRunMask(vector, quote);
+                if (mask == 0)
+                {
+                    p += Vector256<byte>.Count;
+                    q += Vector256<byte>.Count;
+                    continue;
+                }
+
+                var run = BitOperations.TrailingZeroCount(mask);
+                p += run;
+                q += run;
+            }
+            else if (Vector128.IsHardwareAccelerated && length - p >= Vector128<byte>.Count)
+            {
+                var vector = Vector128.LoadUnsafe(ref src, (nuint)p);
+                vector.StoreUnsafe(ref MemoryMarshal.GetArrayDataReference(array), (nuint)q);
+                var mask = GetEndOfRunMask(vector, quote);
+                if (mask == 0)
+                {
+                    p += Vector128<byte>.Count;
+                    q += Vector128<byte>.Count;
+                    continue;
+                }
+
+                var run = BitOperations.TrailingZeroCount(mask);
+                p += run;
+                q += run;
+            }
+            else if (p >= length)
+            {// The closing quote is missing.
+                ThrowInvalidText();
+            }
+
+            var b = Unsafe.Add(ref src, p++);
+            if (b == quote)
+            {
+                break;
+            }
+            else if (b == TinyhandConstants.BackSlash)
+            {
+                if (p >= length)
+                {
+                    ThrowInvalidText();
+                }
+
+                b = Unsafe.Add(ref src, p++);
+                if (b == (byte)'u')
+                {// \uXXXX, or \uXXXX\uXXXX if the first one is a high surrogate.
+                    var sequence = utf8.Slice(p - 2);
+                    var sequenceLength = sequence.Length >= 6 && (sequence[2] | 0x20) == 'd' && (sequence[3] | 0x20) is '8' or '9' or 'a' or 'b' ? 12 : 6;
+                    TinyhandHelper.Unescape(sequence.Slice(0, Math.Min(sequence.Length, sequenceLength)), array.AsSpan(q), out var written); // Throws if the sequence is not valid.
+                    p += sequenceLength - 2;
+                    q += written;
+                    continue;
+                }
+
+                b = b switch
+                {
+                    (byte)'n' => TinyhandConstants.LineFeed,
+                    (byte)'r' => TinyhandConstants.CarriageReturn,
+                    (byte)'t' => TinyhandConstants.Tab,
+                    (byte)'b' => TinyhandConstants.Backspace,
+                    (byte)'f' => TinyhandConstants.FormFeed,
+                    _ => b, // Any other escaped character stands for itself.
+                };
+            }
+            else if (b < TinyhandConstants.Space)
+            {
+                ThrowInvalidText();
+            }
+
+            Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), q++) = b;
+        }
+
+        count = q - contentPosition;
+        var headerLength = GetStringHeaderLength(count);
+        if (headerLength != expectedHeaderLength)
+        {
+            Array.Copy(array, contentPosition, array, position + headerLength, count);
+        }
+
+        newPosition = WriteStringHeader(array, position, count) + count;
+        return p;
     }
 
     /// <summary>
-    /// Finds the closing quote of a single-line string.
+    /// Finds the first quote, backslash, or control character.
     /// </summary>
-    /// <returns>The position, or its bitwise complement if the string has escape sequences.</returns>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int FindEndOfString(ReadOnlySpan<byte> utf8, int position, byte quote)
-    {
-        position = TinyhandTextScanner.FindEndOfString(utf8, position, quote, out var hasEscape);
-        if (position >= utf8.Length || utf8[position] != quote)
+    /// <returns>The position, or the length of the text.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FindEndOfRun(ref byte src, int p, int length, byte quote)
+    {// Not p += TrailingZeroCount(mask) for every vector: the next read would have to wait for it.
+        uint mask;
+        if (Vector256.IsHardwareAccelerated)
         {
-            ThrowInvalidText();
+            for (; length - p >= Vector256<byte>.Count; p += Vector256<byte>.Count)
+            {
+                mask = GetEndOfRunMask(Vector256.LoadUnsafe(ref src, (nuint)p), quote);
+                if (mask != 0)
+                {
+                    return p + BitOperations.TrailingZeroCount(mask);
+                }
+            }
         }
 
-        return hasEscape ? ~position : position;
+        if (Vector128.IsHardwareAccelerated && length >= Vector128<byte>.Count)
+        {
+            for (; length - p >= Vector128<byte>.Count; p += Vector128<byte>.Count)
+            {
+                mask = GetEndOfRunMask(Vector128.LoadUnsafe(ref src, (nuint)p), quote);
+                if (mask != 0)
+                {
+                    return p + BitOperations.TrailingZeroCount(mask);
+                }
+            }
+
+            // The last bytes of the text, together with bytes before them.
+            mask = GetEndOfRunMask(Vector128.LoadUnsafe(ref src, (nuint)(length - Vector128<byte>.Count)), quote) >> (Vector128<byte>.Count - (length - p));
+            return mask != 0 ? p + BitOperations.TrailingZeroCount(mask) : length;
+        }
+
+        while (p < length)
+        {
+            var b = Unsafe.Add(ref src, p);
+            if (b == quote || b == TinyhandConstants.BackSlash || b < TinyhandConstants.Space)
+            {
+                break;
+            }
+
+            p++;
+        }
+
+        return p;
     }
 
     /// <summary>
-    /// Unescapes a string straight into the buffer. The unescaped string is never longer than the escaped one.
+    /// Gets a bit for every quote, backslash, and control character.
     /// </summary>
-    /// <returns>The position after the string.</returns>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int WriteEscapedString(ReadOnlySpan<byte> utf8, ref BinaryBuffer buffer, int position)
-    {
-        var array = EnsureCapacity(ref buffer, buffer.Array, position, utf8.Length + 5);
-        var headerLength = GetStringHeaderLength(utf8.Length);
-        TinyhandHelper.Unescape(utf8, array.AsSpan(position + headerLength, utf8.Length), out var written);
-        var actualHeaderLength = GetStringHeaderLength(written);
-        if (actualHeaderLength != headerLength)
-        {
-            Array.Copy(array, position + headerLength, array, position + actualHeaderLength, written);
-        }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetEndOfRunMask(Vector128<byte> vector, byte quote)
+        => (Vector128.Equals(vector, Vector128.Create(quote)) |
+            Vector128.Equals(vector, Vector128.Create(TinyhandConstants.BackSlash)) |
+            Vector128.LessThan(vector, Vector128.Create(TinyhandConstants.Space))).ExtractMostSignificantBits();
 
-        return WriteStringHeader(array, position, written) + written;
-    }
+    /// <summary>
+    /// Gets a bit for every quote, backslash, and control character.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetEndOfRunMask(Vector256<byte> vector, byte quote)
+        => (Vector256.Equals(vector, Vector256.Create(quote)) |
+            Vector256.Equals(vector, Vector256.Create(TinyhandConstants.BackSlash)) |
+            Vector256.LessThan(vector, Vector256.Create(TinyhandConstants.Space))).ExtractMostSignificantBits();
 
     /// <summary>
     /// Writes b"Base64".
@@ -572,9 +770,10 @@ Done:
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int WriteBinary(ReadOnlySpan<byte> utf8, int start, ref BinaryBuffer buffer, int position, out int newPosition)
     {
-        var end = FindEndOfString(utf8, start, utf8[start - 1]);
-        if (end < 0)
-        {// An escape sequence.
+        var quote = utf8[start - 1];
+        var end = TinyhandTextScanner.FindEndOfString(utf8, start, quote, out var hasEscape);
+        if (hasEscape || end >= utf8.Length || utf8[end] != quote)
+        {
             ThrowInvalidText();
         }
 
@@ -625,12 +824,71 @@ Done:
     }
 
     /// <summary>
+    /// Writes a token that is long, is at the end of the text, or contains a byte of a multi-byte character that looks like a white space: an identifier, null, true, false, or a floating-point number that is not finite.
+    /// </summary>
+    /// <returns>The position after the token.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WriteToken(ReadOnlySpan<byte> utf8, int start, ref BinaryBuffer buffer, int position, out int newPosition)
+    {
+        var end = ScanToken(ref MemoryMarshal.GetReference(utf8), start, utf8.Length);
+        var token = utf8.Slice(start, end - start);
+        Debug.Assert(token.Length > 0, "The first byte is neither a white space nor a delimiter.");
+        var array = EnsureCapacity(ref buffer, buffer.Array, position, token.Length + 9);
+        var code = token.Length is 4 or 5 ? GetLiteralCode(((ulong)BinaryPrimitives.ReadUInt32LittleEndian(token) << (64 - (token.Length * 8))) | (token.Length == 5 ? (ulong)token[4] << 56 : 0)) : 0;
+        if (code != 0)
+        {
+            array[position] = (byte)code;
+            newPosition = position + 1;
+        }
+        else if (token[0] == (byte)'d' && TryGetNonFinite(token, out var doubleValue))
+        {
+            array[position] = MessagePackCode.Float64;
+            BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), doubleValue);
+            newPosition = position + 9;
+        }
+        else
+        {
+            position = WriteStringHeader(array, position, token.Length);
+            token.CopyTo(array.AsSpan(position));
+            newPosition = position + token.Length;
+        }
+
+        return end;
+    }
+
+    /// <summary>
+    /// Gets the code of null, true, and false without a branch, because the values are often unpredictable.
+    /// </summary>
+    /// <param name="word">The four or five characters. The last one is in the highest byte, and the bytes below the first one are 0.</param>
+    /// <returns>The code, or 0 if the word is another one.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetLiteralCode(ulong word)
+        => (-(word == 0x6C6C_756E_0000_0000 ? 1 : 0) & MessagePackCode.Nil) |
+            (-(word == 0x6575_7274_0000_0000 ? 1 : 0) & MessagePackCode.True) |
+            (-(word == 0x6573_6C61_6600_0000 ? 1 : 0) & MessagePackCode.False);
+
+    /// <summary>
     /// Writes a number that is not a short run of digits.
     /// </summary>
+    /// <param name="utf8">The text.</param>
+    /// <param name="start">The position of the number.</param>
+    /// <param name="array">The buffer. 9 bytes must be available.</param>
+    /// <param name="position">The position in the buffer.</param>
+    /// <param name="newPosition">The position after the number in the buffer.</param>
     /// <returns>The position after the number, or -1 if the token is an identifier.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int WriteNumber(ReadOnlySpan<byte> token, byte[] array, int position)
+    private static int WriteNumber(ReadOnlySpan<byte> utf8, int start, byte[] array, int position, out int newPosition)
     {
+        var end = ScanToken(ref MemoryMarshal.GetReference(utf8), start, utf8.Length);
+        var token = utf8.Slice(start, end - start);
+        newPosition = position + 9;
+        if (TryParseDouble(token, out var doubleResult))
+        {
+            array[position] = MessagePackCode.Float64;
+            BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), doubleResult);
+            return end;
+        }
+
         var isDouble = false;
         foreach (var x in token)
         {
@@ -651,11 +909,11 @@ Done:
         // The whole token must be consumed; otherwise a value like "1.2.3" would silently become 1.2.
         if (isDouble)
         {
-            if (Utf8Parser.TryParse(token, out double doubleResult, out var bytesConsumed) && bytesConsumed == token.Length)
+            if (Utf8Parser.TryParse(token, out doubleResult, out var bytesConsumed) && bytesConsumed == token.Length)
             {
                 array[position] = MessagePackCode.Float64;
                 BinaryPrimitives.WriteDoubleBigEndian(array.AsSpan(position + 1), doubleResult);
-                return position + 9;
+                return end;
             }
         }
         else
@@ -663,12 +921,14 @@ Done:
             if (TinyhandUtf8Reader.TryParseInt64Fast(token, out var longResult) ||
                 (Utf8Parser.TryParse(token, out longResult, out var bytesConsumed) && bytesConsumed == token.Length))
             {// long
-                return WriteInt64(array, position, longResult);
+                newPosition = WriteInt64(array, position, longResult);
+                return end;
             }
 
             if (Utf8Parser.TryParse(token, out ulong ulongResult, out bytesConsumed) && bytesConsumed == token.Length)
             {// Maybe ulong...
-                return WriteUInt64(array, position, ulongResult);
+                newPosition = WriteUInt64(array, position, ulongResult);
+                return end;
             }
         }
 
@@ -705,6 +965,24 @@ Done:
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int ScanToken(ref byte src, int position, int length)
     {
+        while (Vector128.IsHardwareAccelerated && length - position >= Vector128<byte>.Count)
+        {
+            var mask = GetDelimiterMask(Vector128.LoadUnsafe(ref src, (nuint)position));
+            if (mask == 0)
+            {
+                position += Vector128<byte>.Count;
+                continue;
+            }
+
+            position += BitOperations.TrailingZeroCount(mask);
+            if (Unsafe.Add(ref src, position) < 0x80 || GetWhiteSpaceLength(ref src, position, length, out _) > 0)
+            {
+                return position;
+            }
+
+            position++;
+        }
+
         for (; position < length; position++)
         {
             // UTF-8 first byte table. 0:other, 1:may be white space, 2:white space, 3:delimiters
@@ -771,39 +1049,6 @@ Done:
         }
 
         return 0;
-    }
-
-    /// <summary>
-    /// Copies bytes that are usually few (an identifier or a key) without the overhead of a memmove call.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void CopySmall(ref byte source, int length, byte[] array, int position)
-    {
-        ref byte destination = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
-        if (length > 16)
-        {
-            Unsafe.CopyBlockUnaligned(ref destination, ref source, (uint)length);
-        }
-        else if (length >= 8)
-        {// The two copies may overlap.
-            var first = Unsafe.ReadUnaligned<ulong>(ref source);
-            var last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, length - 8));
-            Unsafe.WriteUnaligned(ref destination, first);
-            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 8), last);
-        }
-        else if (length >= 4)
-        {
-            var first = Unsafe.ReadUnaligned<uint>(ref source);
-            var last = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, length - 4));
-            Unsafe.WriteUnaligned(ref destination, first);
-            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 4), last);
-        }
-        else if (length > 0)
-        {
-            destination = source;
-            Unsafe.Add(ref destination, length >> 1) = Unsafe.Add(ref source, length >> 1);
-            Unsafe.Add(ref destination, length - 1) = Unsafe.Add(ref source, length - 1);
-        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

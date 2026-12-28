@@ -8,8 +8,10 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Arc.IO;
 using Tinyhand.IO;
 using Tinyhand.Tree;
@@ -36,7 +38,12 @@ public static partial class TinyhandTreeConverter
     private const int InitialBufferSize = 32 * 1024;
     private const int InitialStackDepth = 64;
     private const int OutputSpanHint = 256;
-    private const int MaxFormattedNumberLength = 32;
+    private const int SmallNumberReserve = 1 + 4 + 2; // The sign, the four bytes that WriteSmallNumber writes, and the text after the number.
+    private const int LiteralReserve = 8;
+    private const int MaxShortStringLength = 32; // Strings of up to this length are copied with one or two vectors.
+    private const int ShortStringReserve = 1 + MaxShortStringLength + 1 + 2;
+    private const int MaxShortIndentLevel = 15;
+    private const int ShortIndentReserve = 32;
 
     [InlineArray(InitialStackDepth)]
     private struct InitialStack
@@ -51,27 +58,65 @@ public static partial class TinyhandTreeConverter
     private static byte[]? initialBuffer;
 
     /// <summary>
-    /// The bytes that must be escaped inside a quoted string.
+    /// Maps the bytes up to the backslash to their escape sequences (the first character in the lowest byte, and the length in the highest one), or 0 when the byte needs no escaping.
     /// </summary>
 #pragma warning disable SA1214 // Readonly fields should appear before non-readonly fields
-    private static readonly SearchValues<byte> EscapeSearchValues = SearchValues.Create("\"\\\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"u8);
+    private static readonly ulong[] EscapeTable = CreateEscapeTable();
 #pragma warning restore SA1214 // Readonly fields should appear before non-readonly fields
 
-    /// <summary>
-    /// Maps a byte to the character that follows the backslash in its escape sequence, or 0 when the byte needs no escaping.
-    /// </summary>
-    private static readonly byte[] EscapeTable = CreateEscapeTable();
-
-    private static byte[] CreateEscapeTable()
+    private static ulong[] CreateEscapeTable()
     {
-        var table = new byte[256];
-        table[TinyhandConstants.Quote] = TinyhandConstants.Quote;
-        table[TinyhandConstants.BackSlash] = TinyhandConstants.BackSlash;
-        table[TinyhandConstants.Backspace] = (byte)'b';
-        table[TinyhandConstants.FormFeed] = (byte)'f';
-        table[TinyhandConstants.LineFeed] = (byte)'n';
-        table[TinyhandConstants.CarriageReturn] = (byte)'r';
-        table[TinyhandConstants.Tab] = (byte)'t';
+        var table = new ulong[TinyhandConstants.BackSlash + 1];
+        for (var i = 0; i < TinyhandConstants.Space; i++)
+        {// \u00XX
+            table[i] = (6UL << 56) | ((ulong)"0123456789abcdef"u8[i & 0xF] << 40) | ((ulong)"0123456789abcdef"u8[i >> 4] << 32) | 0x3030_755C;
+        }
+
+        Set(TinyhandConstants.Quote, TinyhandConstants.Quote);
+        Set(TinyhandConstants.BackSlash, TinyhandConstants.BackSlash);
+        Set(TinyhandConstants.Backspace, (byte)'b');
+        Set(TinyhandConstants.FormFeed, (byte)'f');
+        Set(TinyhandConstants.LineFeed, (byte)'n');
+        Set(TinyhandConstants.CarriageReturn, (byte)'r');
+        Set(TinyhandConstants.Tab, (byte)'t');
+        return table;
+
+        void Set(byte value, byte escaped)
+            => table[value] = (2UL << 56) | ((ulong)escaped << 8) | TinyhandConstants.BackSlash;
+    }
+
+    /// <summary>
+    /// Maps the first byte of a string to the lengths (one bit for each length from 0 to 31) that need the complete check of <see cref="IsValidIdentifier"/>:
+    /// an empty string, reserved words, "double.NaN", and bytes that cannot start an identifier.
+    /// </summary>
+    private static readonly uint[] IdentifierLengthTable = CreateIdentifierLengthTable();
+
+    private static uint[] CreateIdentifierLengthTable()
+    {
+        var table = new uint[256];
+        table.AsSpan().Fill(1);
+        table.AsSpan(0, 0x20).Fill(uint.MaxValue);
+        table.AsSpan('0', 10).Fill(uint.MaxValue);
+        table[TinyhandConstants.Plus] = uint.MaxValue;
+        table[TinyhandConstants.Hyphen] = uint.MaxValue;
+        table[TinyhandConstants.ModifierPrefix] = uint.MaxValue;
+        table[TinyhandConstants.IdentifierPrefix] = uint.MaxValue;
+        table[TinyhandConstants.Utf8Bom[0]] = uint.MaxValue;
+
+        // null, true, false, and the names of the modifiers.
+        table['n'] |= 1 << 4;
+        table['t'] |= 1 << 4;
+        table['f'] |= 1 << 5;
+        table['b'] |= 1 << 4; // bool
+        table['i'] |= 1 << 3; // i32, i64
+        table['u'] |= 1 << 3; // u32, u64
+        table['s'] |= 1 << 6; // single, string
+        table['d'] |= uint.MaxValue << 6; // double, double.NaN, double.PositiveInfinity, double.NegativeInfinity
+        table['k'] |= 1 << 3; // key
+        table['a'] |= 1 << 5; // array
+        table['m'] |= 1 << 3; // map
+        table['r'] |= 1 << 8; // required
+        table['o'] |= 1 << 8; // optional
         return table;
     }
 
@@ -238,525 +283,636 @@ public static partial class TinyhandTreeConverter
 
     /// <summary>
     /// Converts one MessagePack element (including the content of arrays and maps) to text.<br/>
-    /// The output is written to <paramref name="destination"/> from <paramref name="destinationPosition"/>; when the span is full,
+    /// The output is written to <paramref name="destinationSpan"/> from <paramref name="destinationPosition"/>; when the span is full,
     /// the written part is committed to <paramref name="writer"/> and a new span is acquired.<br/>
     /// Nested containers are tracked with an explicit stack instead of recursion.
     /// </summary>
+    /// <remarks>
+    /// The position in the text (<c>d</c>), the span, and the state of the innermost group (<c>entry</c>) change with every element, so they are local variables that never have their address taken: rare elements work on copies.<br/>
+    /// Every element makes sure that two more bytes fit, so that the text after it (<c>=</c> or <c>, </c>) needs no check.
+    /// The labels stand for the state: only <c>Key</c> and <c>PendingValue</c> are reached with pending text of <paramref name="groupWriter"/>.
+    /// </remarks>
     /// <returns><see langword="true"/> if the element is a primitive; otherwise, <see langword="false"/>.</returns>
-    private static bool ConvertElementToUtf8(ReadOnlySpan<byte> source, ref int sourcePosition, ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, scoped ref TinyhandGroupWriter groupWriter, bool omitTopLevelBracket, bool convertToIdentifier)
+    private static bool ConvertElementToUtf8(ReadOnlySpan<byte> source, ref int sourcePosition, ref TinyhandRawWriter writer, ref Span<byte> destinationSpan, ref int destinationPosition, scoped ref TinyhandGroupWriter groupWriter, bool omitTopLevelBracket, bool convertToIdentifier)
     {
         ref byte src = ref MemoryMarshal.GetReference(source);
         var length = source.Length;
         var p = sourcePosition;
+        var destination = destinationSpan;
+        var d = destinationPosition;
 
         var compose = groupWriter.ComposeOption;
         var indent = groupWriter.IsIndentEnabled;
         var keyToIdentifier = compose != TinyhandComposeOption.Simple;
         var commaBetweenPairs = compose == TinyhandComposeOption.Simple || compose == TinyhandComposeOption.Strict;
 
-        // Stack entry: (remaining items << 2) | (is map ? 2 : 0) | (bracket omitted ? 1 : 0).
+        // (remaining items << 2) | (is map ? 2 : 0) | (bracket omitted ? 1 : 0). The stack has the entries of the outer groups. The element itself is the only item of the outermost entry.
+        long entry = 1 << 2;
         Unsafe.SkipInit(out InitialStack initialStack); // Unlike stackalloc, it does not prevent the tiered compilation.
         Span<long> stack = initialStack;
-        long[]? rentedStack = null;
+        long[]? rentedStack = null; // It is not returned if an exception is thrown.
         var depth = 0;
         var toIdentifier = convertToIdentifier;
-        var isPrimitive = false;
+        bool isPrimitive;
         long count;
         int n;
+        byte code;
 
-        try
+        if (!groupWriter.HasPending)
         {
-Next:
+            goto Value;
+        }
+
+PendingValue:
+        {
             if (p >= length)
             {
                 ThrowEndOfStream();
             }
 
-            var code = Unsafe.Add(ref src, p++);
-            if (code <= MessagePackCode.MaxFixInt)
-            {// Positive fixint
-                FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                Ensure(ref writer, ref destination, ref destinationPosition, 3);
-                WriteSmallNumber(destination, ref destinationPosition, code);
-                isPrimitive = true;
-                goto AfterElement;
+            code = Unsafe.Add(ref src, p);
+            if (!IsGroup(code))
+            {// The brackets of nested groups are written together.
+                Ensure(ref writer, ref destination, ref d, TinyhandGroupWriter.MaxFlushLength);
+                d += groupWriter.FlushCore(destination.Slice(d));
             }
-            else if (code >= MessagePackCode.MinNegativeFixInt)
-            {// Negative fixint (-32 to -1)
-                FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                Ensure(ref writer, ref destination, ref destinationPosition, 3);
-                destination[destinationPosition++] = TinyhandConstants.Hyphen;
-                WriteSmallNumber(destination, ref destinationPosition, (uint)(-(int)(sbyte)code));
-                isPrimitive = true;
-                goto AfterElement;
+        }
+
+Value:
+        if (p >= length)
+        {
+            ThrowEndOfStream();
+        }
+
+        code = Unsafe.Add(ref src, p++);
+        if (code <= MessagePackCode.MaxFixInt)
+        {// Positive fixint
+            Ensure(ref writer, ref destination, ref d, SmallNumberReserve);
+            d += WriteSmallNumber(ref At(destination, d), code);
+            goto AfterPrimitive;
+        }
+        else if (code >= MessagePackCode.MinNegativeFixInt)
+        {// Negative fixint (-32 to -1)
+            Ensure(ref writer, ref destination, ref d, SmallNumberReserve);
+            At(destination, d++) = TinyhandConstants.Hyphen;
+            d += WriteSmallNumber(ref At(destination, d), (uint)(-(int)(sbyte)code));
+            goto AfterPrimitive;
+        }
+        else if (code < MessagePackCode.Nil)
+        {// 0x80 - 0xbf
+            if (code >= MessagePackCode.MinFixStr)
+            {
+                n = code & 0x1F;
+                goto Str;
             }
-            else if (code < MessagePackCode.Nil)
-            {// 0x80 - 0xbf
-                if (code <= MessagePackCode.MaxFixMap)
-                {
-                    count = code & 0x0F;
-                    goto Map;
-                }
-                else if (code <= MessagePackCode.MaxFixArray)
-                {
-                    count = code & 0x0F;
-                    goto Array;
-                }
-                else
-                {
-                    n = code & 0x1F;
+
+            count = code & 0x0F;
+            if (code <= MessagePackCode.MaxFixMap)
+            {
+                goto Map;
+            }
+
+            goto Array;
+        }
+        else
+        {// 0xc0 - 0xdf: dense switch -> jump table.
+            switch (code)
+            {
+                case MessagePackCode.Nil:
+                    Ensure(ref writer, ref destination, ref d, LiteralReserve);
+                    Unsafe.WriteUnaligned(ref At(destination, d), Unsafe.ReadUnaligned<uint>(ref MemoryMarshal.GetReference(TinyhandConstants.NullSpan)));
+                    d += 4;
+                    goto AfterPrimitive;
+
+                case MessagePackCode.False:
+                case MessagePackCode.True:
+                    {// No branch: the value is often unpredictable.
+                        var isTrue = code & 1;
+                        Ensure(ref writer, ref destination, ref d, LiteralReserve);
+                        Unsafe.WriteUnaligned(ref At(destination, d), Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref MemoryMarshal.GetReference("false\0\0\0true\0\0\0\0"u8), isTrue * 8)));
+                        d += 5 - isTrue;
+                        goto AfterPrimitive;
+                    }
+
+                case MessagePackCode.Bin8:
+                    n = ReadUInt8(ref src, ref p, length);
+                    goto Bin;
+
+                case MessagePackCode.Bin16:
+                    n = ReadUInt16(ref src, ref p, length);
+                    goto Bin;
+
+                case MessagePackCode.Bin32:
+                    n = ReadLength32(ref src, ref p, length);
+                    goto Bin;
+
+                case MessagePackCode.Ext8:
+                case MessagePackCode.Ext16:
+                case MessagePackCode.Ext32:
+                case MessagePackCode.FixExt1:
+                case MessagePackCode.FixExt2:
+                case MessagePackCode.FixExt4:
+                case MessagePackCode.FixExt8:
+                case MessagePackCode.FixExt16:
+                    {// Extensions are rare.
+                        var span = destination;
+                        var position = d;
+                        p += WriteExtension(source.Slice(p - 1), ref writer, ref span, ref position) - 1;
+                        destination = span;
+                        d = position;
+                        goto AfterPrimitive;
+                    }
+
+                case MessagePackCode.Float32:
+                    Ensure(ref writer, ref destination, ref d, MaxFormattedNumberLength + 2);
+                    d += WriteSingle(ref At(destination, d), BitConverter.UInt32BitsToSingle(ReadUInt32(ref src, ref p, length)));
+                    goto AfterPrimitive;
+
+                case MessagePackCode.Float64:
+                    Ensure(ref writer, ref destination, ref d, MaxFormattedNumberLength + 2);
+                    d += WriteDouble(ref At(destination, d), BitConverter.UInt64BitsToDouble(ReadUInt64(ref src, ref p, length)));
+                    goto AfterPrimitive;
+
+                case MessagePackCode.UInt8:
+                    Ensure(ref writer, ref destination, ref d, SmallNumberReserve);
+                    d += WriteSmallNumber(ref At(destination, d), ReadUInt8(ref src, ref p, length));
+                    goto AfterPrimitive;
+
+                case MessagePackCode.UInt16:
+                    count = ReadUInt16(ref src, ref p, length);
+                    goto Int64;
+
+                case MessagePackCode.UInt32:
+                    count = ReadUInt32(ref src, ref p, length);
+                    goto Int64;
+
+                case MessagePackCode.UInt64:
+                    {
+                        Ensure(ref writer, ref destination, ref d, MaxFormattedNumberLength + 2);
+                        d += WriteUInt64(ref At(destination, d), ReadUInt64(ref src, ref p, length));
+                        goto AfterPrimitive;
+                    }
+
+                case MessagePackCode.Int8:
+                    count = (sbyte)ReadUInt8(ref src, ref p, length);
+                    goto Int64;
+
+                case MessagePackCode.Int16:
+                    count = (short)ReadUInt16(ref src, ref p, length);
+                    goto Int64;
+
+                case MessagePackCode.Int32:
+                    count = (int)ReadUInt32(ref src, ref p, length);
+                    goto Int64;
+
+                case MessagePackCode.Int64:
+                    count = (long)ReadUInt64(ref src, ref p, length);
+                    goto Int64;
+
+                case MessagePackCode.Str8:
+                    n = ReadUInt8(ref src, ref p, length);
                     goto Str;
-                }
+
+                case MessagePackCode.Str16:
+                    n = ReadUInt16(ref src, ref p, length);
+                    goto Str;
+
+                case MessagePackCode.Str32:
+                    n = ReadLength32(ref src, ref p, length);
+                    goto Str;
+
+                case MessagePackCode.Array16:
+                    count = ReadUInt16(ref src, ref p, length);
+                    goto Array;
+
+                case MessagePackCode.Array32:
+                    count = ReadUInt32(ref src, ref p, length);
+                    goto Array;
+
+                case MessagePackCode.Map16:
+                    count = ReadUInt16(ref src, ref p, length);
+                    goto Map;
+
+                case MessagePackCode.Map32:
+                    count = ReadUInt32(ref src, ref p, length);
+                    goto Map;
+
+                default: // MessagePackCode.NeverUsed
+                    throw new TinyhandException($"code is invalid. code: {code} format: {MessagePackCode.ToFormatName(code)}");
             }
-            else
-            {// 0xc0 - 0xdf: dense switch -> jump table.
-                switch (code)
-                {
-                    case MessagePackCode.Nil:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        Ensure(ref writer, ref destination, ref destinationPosition, 4);
-                        TinyhandConstants.NullSpan.CopyTo(destination.Slice(destinationPosition));
-                        destinationPosition += 4;
-                        isPrimitive = true;
-                        goto AfterElement;
+        }
 
-                    case MessagePackCode.False:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        Ensure(ref writer, ref destination, ref destinationPosition, 5);
-                        TinyhandConstants.FalseSpan.CopyTo(destination.Slice(destinationPosition));
-                        destinationPosition += 5;
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.True:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        Ensure(ref writer, ref destination, ref destinationPosition, 4);
-                        TinyhandConstants.TrueSpan.CopyTo(destination.Slice(destinationPosition));
-                        destinationPosition += 4;
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.Bin8:
-                        n = ReadUInt8(ref src, ref p, length);
-                        goto Bin;
-
-                    case MessagePackCode.Bin16:
-                        n = ReadUInt16(ref src, ref p, length);
-                        goto Bin;
-
-                    case MessagePackCode.Bin32:
-                        n = ReadLength32(ref src, ref p, length);
-                        goto Bin;
-
-                    case MessagePackCode.Ext8:
-                    case MessagePackCode.Ext16:
-                    case MessagePackCode.Ext32:
-                    case MessagePackCode.FixExt1:
-                    case MessagePackCode.FixExt2:
-                    case MessagePackCode.FixExt4:
-                    case MessagePackCode.FixExt8:
-                    case MessagePackCode.FixExt16:
-                        goto Ext;
-
-                    case MessagePackCode.Float32:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteSingle(ref writer, ref destination, ref destinationPosition, BitConverter.UInt32BitsToSingle(ReadUInt32(ref src, ref p, length)));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.Float64:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteDouble(ref writer, ref destination, ref destinationPosition, BitConverter.UInt64BitsToDouble(ReadUInt64(ref src, ref p, length)));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.UInt8:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        Ensure(ref writer, ref destination, ref destinationPosition, 3);
-                        WriteSmallNumber(destination, ref destinationPosition, ReadUInt8(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.UInt16:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteUInt64(ref writer, ref destination, ref destinationPosition, ReadUInt16(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.UInt32:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteUInt64(ref writer, ref destination, ref destinationPosition, ReadUInt32(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.UInt64:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteUInt64(ref writer, ref destination, ref destinationPosition, ReadUInt64(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.Int8:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteInt64(ref writer, ref destination, ref destinationPosition, (sbyte)ReadUInt8(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.Int16:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteInt64(ref writer, ref destination, ref destinationPosition, (short)ReadUInt16(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.Int32:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteInt64(ref writer, ref destination, ref destinationPosition, (int)ReadUInt32(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.Int64:
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        WriteInt64(ref writer, ref destination, ref destinationPosition, (long)ReadUInt64(ref src, ref p, length));
-                        isPrimitive = true;
-                        goto AfterElement;
-
-                    case MessagePackCode.Str8:
-                        n = ReadUInt8(ref src, ref p, length);
-                        goto Str;
-
-                    case MessagePackCode.Str16:
-                        n = ReadUInt16(ref src, ref p, length);
-                        goto Str;
-
-                    case MessagePackCode.Str32:
-                        n = ReadLength32(ref src, ref p, length);
-                        goto Str;
-
-                    case MessagePackCode.Array16:
-                        count = ReadUInt16(ref src, ref p, length);
-                        goto Array;
-
-                    case MessagePackCode.Array32:
-                        count = ReadUInt32(ref src, ref p, length);
-                        goto Array;
-
-                    case MessagePackCode.Map16:
-                        count = ReadUInt16(ref src, ref p, length);
-                        goto Map;
-
-                    case MessagePackCode.Map32:
-                        count = ReadUInt32(ref src, ref p, length);
-                        goto Map;
-
-                    default: // MessagePackCode.NeverUsed
-                        throw new TinyhandException($"code is invalid. code: {code} format: {MessagePackCode.ToFormatName(code)}");
-                }
+Int64:
+        {
+            Ensure(ref writer, ref destination, ref d, MaxFormattedNumberLength + 2);
+            var value = (ulong)count;
+            if (count < 0)
+            {
+                At(destination, d++) = TinyhandConstants.Hyphen;
+                value = 0 - value;
             }
+
+            d += WriteUInt64(ref At(destination, d), value);
+            goto AfterPrimitive;
+        }
 
 Str:
+        {
+            if (length - p < n)
             {
-                if (length - p < n)
-                {
-                    ThrowEndOfStream();
-                }
-
-                var utf8 = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref src, p), n);
-                p += n;
-                FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                if (toIdentifier && IsValidIdentifier(utf8))
-                {
-                    Ensure(ref writer, ref destination, ref destinationPosition, n);
-                    utf8.CopyTo(destination.Slice(destinationPosition));
-                    destinationPosition += n;
-                }
-                else
-                {
-                    WriteQuotedString(ref writer, ref destination, ref destinationPosition, utf8);
-                }
-
-                isPrimitive = true;
-                goto AfterElement;
+                ThrowEndOfStream();
             }
+
+            if (n <= MaxShortStringLength && length - p >= Vector128<byte>.Count && Vector128.IsHardwareAccelerated && !toIdentifier)
+            {// The string is copied and searched at the same time. Two copies of 16 bytes can overlap; bytes behind the string are overwritten later.
+                Ensure(ref writer, ref destination, ref d, ShortStringReserve);
+                ref var from = ref Unsafe.Add(ref src, p);
+                ref var to = ref At(destination, d);
+                to = TinyhandConstants.Quote;
+                var vector = Vector128.LoadUnsafe(ref from);
+                vector.StoreUnsafe(ref to, 1);
+                var escapes = GetEscapeMask(vector) & (uint)((1UL << n) - 1);
+                if (n > Vector128<byte>.Count)
+                {
+                    vector = Vector128.LoadUnsafe(ref from, (nuint)(n - Vector128<byte>.Count));
+                    vector.StoreUnsafe(ref to, (nuint)(n - Vector128<byte>.Count + 1));
+                    escapes |= GetEscapeMask(vector);
+                }
+
+                if (escapes == 0)
+                {
+                    Unsafe.Add(ref to, n + 1) = TinyhandConstants.Quote;
+                    d += n + 2;
+                    p += n;
+                    goto AfterPrimitive;
+                }
+            }
+
+            {
+                var span = destination;
+                var position = d;
+                WriteString(ref writer, ref span, ref position, ref Unsafe.Add(ref src, p), n, length - p, toIdentifier);
+                destination = span;
+                d = position;
+                p += n;
+                goto AfterPrimitive;
+            }
+        }
 
 Bin:
+        {
+            if (length - p < n)
             {
-                if (length - p < n)
-                {
-                    ThrowEndOfStream();
-                }
-
-                var binary = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref src, p), n);
-                p += n;
-                FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-
-                var encodedLength = Arc.Crypto.FastBase64Url.GetEncodedLength(n);
-                Ensure(ref writer, ref destination, ref destinationPosition, encodedLength + 3);
-                destination[destinationPosition] = (byte)'b';
-                destination[destinationPosition + 1] = TinyhandConstants.Quote;
-                Arc.Crypto.FastBase64Url.Encode(binary, destination.Slice(destinationPosition + 2, encodedLength));
-                destinationPosition += encodedLength + 2;
-                destination[destinationPosition++] = TinyhandConstants.Quote;
-
-                isPrimitive = true;
-                goto AfterElement;
+                ThrowEndOfStream();
             }
 
-Ext:
-            {
-                FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-
-                // Extensions are rare; TinyhandReader is used for the header and the timestamp decoding.
-                var extReader = new TinyhandReader(source.Slice(p - 1));
-                var extHeader = extReader.ReadExtensionFormatHeader();
-                if (extHeader.TypeCode == MessagePackExtensionCodes.DateTime)
-                {// DateTime
-                    var dt = extReader.ReadDateTime(extHeader);
-                    if (dt.Kind != DateTimeKind.Utc)
-                    {
-                        dt = dt.ToUniversalTime();
-                    }
-
-                    // Do not use stackalloc here: this code runs once per element without returning, so the stack would overflow.
-                    WriteQuotedValue(ref writer, ref destination, ref destinationPosition, dt, "o");
-                }
-                else if (extHeader.TypeCode == MessagePackExtensionCodes.Identifier)
-                {// Identifier
-                    var identifier = extReader.ReadRaw((int)extHeader.Length);
-                    if (IsValidIdentifier(identifier))
-                    {
-                        Ensure(ref writer, ref destination, ref destinationPosition, identifier.Length);
-                        identifier.CopyTo(destination.Slice(destinationPosition));
-                        destinationPosition += identifier.Length;
-                    }
-                    else
-                    {// An enum name can be "A, B" ([Flags]) or "8" (undefined value).
-                        WriteQuotedString(ref writer, ref destination, ref destinationPosition, identifier);
-                    }
-                }
-                else if (extHeader is { TypeCode: MessagePackExtensionCodes.Int128, Length: 16 })
-                {// An integer literal is limited to 64 bits. TinyhandReader reads the value from the string.
-                    WriteQuotedValue(ref writer, ref destination, ref destinationPosition, BinaryPrimitives.ReadInt128BigEndian(extReader.ReadRaw(16)), default);
-                }
-                else if (extHeader is { TypeCode: MessagePackExtensionCodes.UInt128, Length: 16 })
-                {
-                    WriteQuotedValue(ref writer, ref destination, ref destinationPosition, BinaryPrimitives.ReadUInt128BigEndian(extReader.ReadRaw(16)), default);
-                }
-                else
-                {// "[TypeCode,\"Base64\"]"
-                    var data = extReader.ReadRaw((int)extHeader.Length);
-                    WriteExtensionAsString(ref writer, ref destination, ref destinationPosition, extHeader.TypeCode, data);
-                }
-
-                p = p - 1 + extReader.Consumed;
-                isPrimitive = true;
-                goto AfterElement;
-            }
+            var span = destination;
+            var position = d;
+            WriteBinary(ref writer, ref span, ref position, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref src, p), n));
+            destination = span;
+            d = position;
+            p += n;
+            goto AfterPrimitive;
+        }
 
 Array:
+        {
+            // Each element needs at least one byte.
+            if ((ulong)count > (ulong)(length - p))
             {
-                // Each element needs at least one byte.
-                if ((ulong)count > (ulong)(length - p))
-                {
-                    ThrowEndOfStream();
-                }
-
-                long entry = count << 2;
-                if (depth == 0 && omitTopLevelBracket)
-                {
-                    if (count == 0)
-                    {
-                        isPrimitive = false;
-                        goto AfterElement;
-                    }
-
-                    entry |= 1;
-                }
-                else
-                {
-                    if (count == 0)
-                    {// {}
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        if (groupWriter.IndentLevel >= TinyhandGroupStack.MaxDepth)
-                        {// It cannot be read back, like any other group at this depth.
-                            TinyhandGroupStack.ThrowIndentationDepthException();
-                        }
-
-                        Ensure(ref writer, ref destination, ref destinationPosition, 2);
-                        destination[destinationPosition] = TinyhandConstants.OpenBrace;
-                        destination[destinationPosition + 1] = TinyhandConstants.CloseBrace;
-                        destinationPosition += 2;
-                        isPrimitive = false;
-                        goto AfterElement;
-                    }
-
-                    if (indent)
-                    {
-                        groupWriter.AddOpen();
-                    }
-                    else
-                    {
-                        Ensure(ref writer, ref destination, ref destinationPosition, 1);
-                        destination[destinationPosition++] = TinyhandConstants.OpenBrace;
-                    }
-                }
-
-                if (depth == stack.Length)
-                {
-                    GrowStack(ref stack, ref rentedStack);
-                }
-
-                stack[depth++] = entry;
-                toIdentifier = false;
-                goto Next;
+                ThrowEndOfStream();
             }
+
+            count <<= 2;
+            goto Group;
+        }
 
 Map:
+        {
+            // Each key/value pair needs at least two bytes.
+            if ((ulong)count * 2 > (ulong)(length - p))
             {
-                // Each key/value pair needs at least two bytes.
-                if ((ulong)count * 2 > (ulong)(length - p))
+                ThrowEndOfStream();
+            }
+
+            count = (count << 3) | 2; // (count * 2) << 2 | IsMap
+        }
+
+Group:
+        {
+            toIdentifier = false;
+            if (depth == 0 && omitTopLevelBracket)
+            {
+                if (count < 4)
                 {
-                    ThrowEndOfStream();
+                    goto AfterGroup;
                 }
 
-                long entry = (count << 3) | 2; // (count * 2) << 2 | IsMap
-                if (depth == 0 && omitTopLevelBracket)
-                {
-                    if (count == 0)
-                    {
-                        isPrimitive = false;
-                        goto AfterElement;
+                count |= 1;
+            }
+            else
+            {
+                if (count < 4)
+                {// {}
+                    FlushGroup(ref writer, ref destination, ref d, ref groupWriter);
+                    if (groupWriter.IndentLevel >= TinyhandGroupStack.MaxDepth)
+                    {// It cannot be read back, like any other group at this depth.
+                        TinyhandGroupStack.ThrowIndentationDepthException();
                     }
 
-                    entry |= 1;
+                    Ensure(ref writer, ref destination, ref d, 4);
+                    At(destination, d) = TinyhandConstants.OpenBrace;
+                    At(destination, d + 1) = TinyhandConstants.CloseBrace;
+                    d += 2;
+                    goto AfterGroup;
+                }
+
+                if (indent)
+                {
+                    groupWriter.AddOpen();
                 }
                 else
                 {
-                    if (count == 0)
-                    {// {}
-                        FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                        if (groupWriter.IndentLevel >= TinyhandGroupStack.MaxDepth)
-                        {// It cannot be read back, like any other group at this depth.
-                            TinyhandGroupStack.ThrowIndentationDepthException();
-                        }
-
-                        Ensure(ref writer, ref destination, ref destinationPosition, 2);
-                        destination[destinationPosition] = TinyhandConstants.OpenBrace;
-                        destination[destinationPosition + 1] = TinyhandConstants.CloseBrace;
-                        destinationPosition += 2;
-                        isPrimitive = false;
-                        goto AfterElement;
-                    }
-
-                    if (indent)
-                    {
-                        groupWriter.AddOpen();
-                    }
-                    else
-                    {
-                        Ensure(ref writer, ref destination, ref destinationPosition, 1);
-                        destination[destinationPosition++] = TinyhandConstants.OpenBrace;
-                    }
+                    Ensure(ref writer, ref destination, ref d, 1);
+                    At(destination, d++) = TinyhandConstants.OpenBrace;
                 }
+            }
 
-                if (depth == stack.Length)
+            if (depth == stack.Length)
+            {
+                GrowStack(ref stack, ref rentedStack);
+            }
+
+            stack[depth++] = entry;
+            entry = count;
+            if ((entry & 2) != 0)
+            {
+                goto Key;
+            }
+
+            if (indent || groupWriter.HasPending)
+            {
+                goto PendingValue;
+            }
+
+            goto Value;
+        }
+
+NextLine:
+        {// The next key after a primitive value: no text is pending.
+            var level = groupWriter.IndentLevel;
+            if (Vector128.IsHardwareAccelerated && level <= MaxShortIndentLevel && p < length && Unsafe.Add(ref src, p) - (uint)MessagePackCode.MinFixStr <= MessagePackRange.MaxFixStringLength)
+            {// A line feed and up to 31 spaces.
+                Ensure(ref writer, ref destination, ref d, ShortIndentReserve);
+                ref var to = ref At(destination, d);
+                Vector128.Create(TinyhandConstants.Space).StoreUnsafe(ref to);
+                to = TinyhandConstants.LineFeed;
+                if (level >= Vector128<byte>.Count / 2)
                 {
-                    GrowStack(ref stack, ref rentedStack);
+                    Vector128.Create(TinyhandConstants.Space).StoreUnsafe(ref to, (nuint)Vector128<byte>.Count);
                 }
 
-                stack[depth++] = entry;
+                d += (level * 2) + 1;
+                goto ShortKey;
+            }
+
+            groupWriter.AddLineFeed();
+        }
+
+Key:
+        {// The next key of a map. Text can be pending.
+            if (p >= length)
+            {
+                ThrowEndOfStream();
+            }
+
+            if (Unsafe.Add(ref src, p) - (uint)MessagePackCode.MinFixStr > MessagePackRange.MaxFixStringLength)
+            {// Not a short string.
                 toIdentifier = keyToIdentifier;
-                goto Next;
+                goto PendingValue;
             }
 
-AfterElement:
-            while (true)
+            if (groupWriter.HasPending)
             {
-                if (depth == 0)
-                {
-                    sourcePosition = p;
-                    return isPrimitive;
-                }
-
-                ref var top = ref stack[depth - 1];
-                var entry = top - 4; // One item consumed.
-                top = entry;
-                var remaining = entry >> 2;
-                if (remaining > 0)
-                {
-                    if ((entry & 2) != 0)
-                    {// Map
-                        if ((remaining & 1) != 0)
-                        {// A key has been written -> "="
-                            if (!isPrimitive)
-                            {// Close the indented group first.
-                                FlushGroup(ref writer, ref destination, ref destinationPosition, ref groupWriter);
-                            }
-
-                            Ensure(ref writer, ref destination, ref destinationPosition, 1);
-                            destination[destinationPosition++] = TinyhandConstants.EqualsSign;
-                            toIdentifier = false;
-                        }
-                        else
-                        {// A value has been written -> ", " or next line
-                            if (commaBetweenPairs)
-                            {
-                                Ensure(ref writer, ref destination, ref destinationPosition, 2);
-                                destination[destinationPosition] = TinyhandConstants.Separator;
-                                destination[destinationPosition + 1] = TinyhandConstants.Space;
-                                destinationPosition += 2;
-                            }
-                            else
-                            {
-                                groupWriter.AddLineFeed();
-                            }
-
-                            toIdentifier = keyToIdentifier;
-                        }
-                    }
-                    else
-                    {// Array
-                        if (!indent || isPrimitive)
-                        {
-                            Ensure(ref writer, ref destination, ref destinationPosition, 2);
-                            destination[destinationPosition] = TinyhandConstants.Separator;
-                            destination[destinationPosition + 1] = TinyhandConstants.Space;
-                            destinationPosition += 2;
-                        }
-                        else
-                        {
-                            groupWriter.AddLineFeed();
-                        }
-
-                        toIdentifier = false;
-                    }
-
-                    goto Next;
-                }
-
-                // The container is complete.
-                depth--;
-                if ((entry & 1) == 0)
-                {
-                    if (indent)
-                    {
-                        groupWriter.AddClose();
-                    }
-                    else
-                    {
-                        Ensure(ref writer, ref destination, ref destinationPosition, 1);
-                        destination[destinationPosition++] = TinyhandConstants.CloseBrace;
-                    }
-                }
-
-                isPrimitive = false;
+                FlushGroup(ref writer, ref destination, ref d, ref groupWriter);
             }
         }
-        finally
+
+ShortKey:
+        {// The next byte is the header of a short string.
+            n = Unsafe.Add(ref src, p++) & 0x1F;
+            if (length - p < n)
+            {
+                ThrowEndOfStream();
+            }
+
+            if (!keyToIdentifier)
+            {
+                goto Str;
+            }
+
+            if (length - p >= Vector128<byte>.Count && Vector128.IsHardwareAccelerated)
+            {// The key is copied and searched at the same time.
+                Ensure(ref writer, ref destination, ref d, ShortStringReserve);
+                ref var from = ref Unsafe.Add(ref src, p);
+                ref var to = ref At(destination, d);
+                var vector = Vector128.LoadUnsafe(ref from);
+                vector.StoreUnsafe(ref to);
+                var invalid = GetNonIdentifierMask(vector) & ((1u << n) - 1);
+                if (n > Vector128<byte>.Count)
+                {
+                    vector = Vector128.LoadUnsafe(ref from, (nuint)(n - Vector128<byte>.Count));
+                    vector.StoreUnsafe(ref to, (nuint)(n - Vector128<byte>.Count));
+                    invalid |= GetNonIdentifierMask(vector);
+                }
+
+                invalid |= (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(IdentifierLengthTable), from) >> n) & 1;
+                if (invalid == 0)
+                {
+                    Unsafe.Add(ref to, n) = TinyhandConstants.EqualsSign;
+                    d += n + 1;
+                    p += n;
+                    entry -= 4;
+                    goto Value;
+                }
+            }
+
+            toIdentifier = true;
+            goto Str;
+        }
+
+AfterPrimitive:
+        {// Two bytes can be written without a check.
+            entry -= 4;
+            if (entry < 4)
+            {
+                isPrimitive = true;
+                goto EndOfGroup;
+            }
+
+            if ((entry & 2) == 0)
+            {// Array
+                goto Comma;
+            }
+
+            if ((entry & 4) != 0)
+            {// A key has been written -> "="
+                At(destination, d++) = TinyhandConstants.EqualsSign;
+                toIdentifier = false;
+                goto Value;
+            }
+
+            // A value has been written -> ", " or next line
+            if (!commaBetweenPairs)
+            {
+                goto NextLine;
+            }
+
+            WriteSeparator(ref At(destination, d));
+            d += 2;
+            goto Key;
+        }
+
+Comma:
         {
-            if (rentedStack is not null)
-            {
-                ArrayPool<long>.Shared.Return(rentedStack);
-            }
+            WriteSeparator(ref At(destination, d));
+            d += 2;
+            goto Value;
         }
+
+AfterGroup:
+        {
+            entry -= 4;
+            if (entry < 4)
+            {
+                isPrimitive = false;
+                goto EndOfGroup;
+            }
+
+            if ((entry & 2) == 0)
+            {// Array
+                if (indent)
+                {
+                    groupWriter.AddLineFeed();
+                    goto PendingValue;
+                }
+
+                Ensure(ref writer, ref destination, ref d, 2);
+                goto Comma;
+            }
+
+            if ((entry & 4) != 0)
+            {// A key has been written -> "=". Close the indented group first.
+                FlushGroup(ref writer, ref destination, ref d, ref groupWriter);
+                Ensure(ref writer, ref destination, ref d, 1);
+                At(destination, d++) = TinyhandConstants.EqualsSign;
+                goto Value;
+            }
+
+            // A value has been written -> ", " or next line
+            if (commaBetweenPairs)
+            {
+                Ensure(ref writer, ref destination, ref d, 2);
+                WriteSeparator(ref At(destination, d));
+                d += 2;
+            }
+            else
+            {
+                groupWriter.AddLineFeed();
+            }
+
+            goto Key;
+        }
+
+EndOfGroup:
+        {
+            if (depth == 0)
+            {
+                if (rentedStack is not null)
+                {
+                    ArrayPool<long>.Shared.Return(rentedStack);
+                }
+
+                sourcePosition = p;
+                destinationSpan = destination;
+                destinationPosition = d;
+                return isPrimitive;
+            }
+
+            if ((entry & 1) == 0)
+            {
+                if (indent)
+                {
+                    groupWriter.AddClose();
+                }
+                else
+                {
+                    Ensure(ref writer, ref destination, ref d, 1);
+                    At(destination, d++) = TinyhandConstants.CloseBrace;
+                }
+            }
+
+            entry = stack[--depth];
+            goto AfterGroup;
+        }
+    }
+
+    /// <summary>
+    /// Gets the position in the span without a check. <see cref="Ensure"/> must have been called.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref byte At(Span<byte> span, int position)
+        => ref Unsafe.Add(ref MemoryMarshal.GetReference(span), position);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteSeparator(ref byte destination)
+    {
+        destination = TinyhandConstants.Separator;
+        Unsafe.Add(ref destination, 1) = TinyhandConstants.Space;
+    }
+
+    /// <summary>
+    /// Determines whether the code starts an array or a map (or is invalid). The pending text is not written before a group: an empty group does it itself, and other groups add a bracket to it.
+    /// </summary>
+    private static bool IsGroup(byte code)
+        => (code >= MessagePackCode.MinFixMap && code <= MessagePackCode.MaxFixArray) || (code >= MessagePackCode.Array16 && code <= MessagePackCode.Map32) || code == MessagePackCode.NeverUsed;
+
+    /// <summary>
+    /// Gets a bit for every byte that must be escaped in a quoted string.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetEscapeMask(Vector128<byte> vector)
+        => (Vector128.Equals(vector, Vector128.Create(TinyhandConstants.Quote)) |
+            Vector128.Equals(vector, Vector128.Create(TinyhandConstants.BackSlash)) |
+            Vector128.LessThan(vector, Vector128.Create(TinyhandConstants.Space))).ExtractMostSignificantBits();
+
+    /// <summary>
+    /// Gets a bit for every byte that cannot be a part of an identifier, or that can be the first byte of a multi-byte white space: the delimiters and the single quote.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetNonIdentifierMask(Vector128<byte> vector)
+        => GetMask(vector, Vector128.Create((byte)2, 0, 2 | 8 | 16, 2 | 16, 0, 0, 0, 2, 2, 1 | 2, 1, 1 | 4, 1 | 2, 1 | 4, 0, 2));
+
+    /// <summary>
+    /// Gets a bit for every byte that ends a token (white space and delimiters), or that can be the first byte of a multi-byte white space.
+    /// It gives the same result as <see cref="TinyhandConstants.FirstByteTable"/> for 16 bytes at once.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetDelimiterMask(Vector128<byte> vector)
+        => GetMask(vector, Vector128.Create((byte)2, 0, 2 | 8 | 16, 2 | 16, 0, 0, 0, 0, 2, 1 | 2, 1, 1 | 4, 1 | 2, 1 | 4, 0, 2));
+
+    /// <summary>
+    /// Classifies 16 bytes. Each byte is looked up with its lower and its upper four bits, and the two results have a common bit only for the bytes of the class:<br/>
+    /// 1: 09-0D, 2: 20 22 23 27 28 29 2C 2F, 4: 3B 3D 7B 7D, 8: C2, 16: E2 E3.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetMask(Vector128<byte> vector, Vector128<byte> lowTable)
+    {
+        var low = Vector128.ShuffleNative(lowTable, vector & Vector128.Create((byte)0x0F));
+        var high = Vector128.ShuffleNative(
+            Vector128.Create((byte)1, 0, 2, 4, 0, 0, 0, 4, 0, 0, 0, 0, 8, 0, 16, 0),
+            Vector128.ShiftRightLogical(vector.AsUInt16(), 4).AsByte() & Vector128.Create((byte)0x0F));
+        return ~Vector128.Equals(low & high, Vector128<byte>.Zero).ExtractMostSignificantBits() & 0xFFFF;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -857,181 +1013,179 @@ AfterElement:
     }
 
     /// <summary>
-    /// Writes a number from 0 to 999 (3 bytes must be available).
+    /// Writes a string: without quotes if it is a key and can be read back as an identifier, or else surrounded by quotes.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteSmallNumber(Span<byte> destination, ref int destinationPosition, uint value)
+    /// <param name="writer">The writer.</param>
+    /// <param name="destination">The current span of the writer.</param>
+    /// <param name="destinationPosition">The position in the span.</param>
+    /// <param name="source">The first byte of the string.</param>
+    /// <param name="length">The length of the string.</param>
+    /// <param name="available">The number of bytes that can be read: the string and the data behind it.</param>
+    /// <param name="toIdentifier"><see langword="true"/> if the string is a key.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteString(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, ref byte source, int length, int available, bool toIdentifier)
     {
-        if (value < 10)
+        if (toIdentifier)
         {
-            destination[destinationPosition] = (byte)('0' + value);
-            destinationPosition += 1;
-        }
-        else if (value < 100)
-        {
-            var tens = value / 10;
-            destination[destinationPosition] = (byte)('0' + tens);
-            destination[destinationPosition + 1] = (byte)('0' + (value - (tens * 10)));
-            destinationPosition += 2;
-        }
-        else
-        {
-            var hundreds = value / 100;
-            var rest = value - (hundreds * 100);
-            var tens = rest / 10;
-            destination[destinationPosition] = (byte)('0' + hundreds);
-            destination[destinationPosition + 1] = (byte)('0' + tens);
-            destination[destinationPosition + 2] = (byte)('0' + (rest - (tens * 10)));
-            destinationPosition += 3;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteUInt64(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, ulong value)
-    {
-        Ensure(ref writer, ref destination, ref destinationPosition, TinyhandConstants.MaximumFormatUInt64Length);
-        Utf8Formatter.TryFormat(value, destination.Slice(destinationPosition), out var written);
-        destinationPosition += written;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteInt64(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, long value)
-    {
-        Ensure(ref writer, ref destination, ref destinationPosition, TinyhandConstants.MaximumFormatInt64Length);
-        Utf8Formatter.TryFormat(value, destination.Slice(destinationPosition), out var written);
-        destinationPosition += written;
-    }
-
-    private static void WriteSingle(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, float value)
-    {
-        Ensure(ref writer, ref destination, ref destinationPosition, MaxFormattedNumberLength);
-        if (float.IsFinite(value))
-        {
-            if (value == 0 && float.IsNegative(value))
-            {// "-0" would be read back as the integer 0.
-                TinyhandConstants.NegativeZeroSpan.CopyTo(destination.Slice(destinationPosition));
-                destinationPosition += TinyhandConstants.NegativeZeroSpan.Length;
+            var utf8 = MemoryMarshal.CreateReadOnlySpan(ref source, length);
+            if (IsValidIdentifier(utf8))
+            {
+                Ensure(ref writer, ref destination, ref destinationPosition, length + 2);
+                utf8.CopyTo(destination.Slice(destinationPosition));
+                destinationPosition += length;
                 return;
             }
-
-            Utf8Formatter.TryFormat(value, destination.Slice(destinationPosition), out var written);
-            destinationPosition += written;
         }
-        else
-        {
-            WriteNonFinite(destination, ref destinationPosition, float.IsNaN(value), float.IsPositiveInfinity(value));
-        }
-    }
 
-    private static void WriteDouble(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, double value)
-    {
-        Ensure(ref writer, ref destination, ref destinationPosition, MaxFormattedNumberLength);
-        if (double.IsFinite(value))
-        {
-            if (value == 0 && double.IsNegative(value))
-            {// "-0" would be read back as the integer 0.
-                TinyhandConstants.NegativeZeroSpan.CopyTo(destination.Slice(destinationPosition));
-                destinationPosition += TinyhandConstants.NegativeZeroSpan.Length;
-                return;
+        if (length >= Vector256<byte>.Count && Vector128.IsHardwareAccelerated)
+        {// The string is copied and searched at the same time. The last copy overlaps the one before.
+            Ensure(ref writer, ref destination, ref destinationPosition, checked(length + 4));
+            ref var to = ref At(destination, destinationPosition);
+            to = TinyhandConstants.Quote;
+            to = ref Unsafe.Add(ref to, 1);
+            var last = length - Vector256<byte>.Count;
+            var i = 0;
+            while (true)
+            {
+                var vector = Vector256.LoadUnsafe(ref source, (nuint)i);
+                vector.StoreUnsafe(ref to, (nuint)i);
+                var escapes = Vector256.Equals(vector, Vector256.Create(TinyhandConstants.Quote)) |
+                    Vector256.Equals(vector, Vector256.Create(TinyhandConstants.BackSlash)) |
+                    Vector256.LessThan(vector, Vector256.Create(TinyhandConstants.Space));
+                if (escapes != Vector256<byte>.Zero)
+                {
+                    break;
+                }
+
+                if (i == last)
+                {// Nothing to escape.
+                    Unsafe.Add(ref to, length) = TinyhandConstants.Quote;
+                    destinationPosition += length + 2;
+                    return;
+                }
+
+                i = Math.Min(i + Vector256<byte>.Count, last);
             }
 
-            Utf8Formatter.TryFormat(value, destination.Slice(destinationPosition), out var written);
-            destinationPosition += written;
+            destinationPosition += i + 1;
+            source = ref Unsafe.Add(ref source, i);
+            length -= i;
+            available -= i;
         }
         else
         {
-            WriteNonFinite(destination, ref destinationPosition, double.IsNaN(value), double.IsPositiveInfinity(value));
+            Ensure(ref writer, ref destination, ref destinationPosition, 1);
+            At(destination, destinationPosition++) = TinyhandConstants.Quote;
         }
-    }
 
-    private static void WriteNonFinite(Span<byte> destination, ref int destinationPosition, bool isNaN, bool isPositiveInfinity)
-    {
-        var span = isNaN
-            ? TinyhandConstants.DoubleNaNSpan
-            : isPositiveInfinity ? TinyhandConstants.DoublePositiveInfinitySpan : TinyhandConstants.DoubleNegativeInfinitySpan;
-        span.CopyTo(destination.Slice(destinationPosition));
-        destinationPosition += span.Length;
+        WriteEscapedString(ref writer, ref destination, ref destinationPosition, ref source, length, available);
     }
 
     /// <summary>
-    /// Writes a string surrounded by quotes, escaping the characters that need it.
+    /// Writes b"Base64".
     /// </summary>
-    private static void WriteQuotedString(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, scoped ReadOnlySpan<byte> utf8)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteBinary(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, scoped ReadOnlySpan<byte> binary)
     {
-        var index = utf8.IndexOfAny(EscapeSearchValues);
-        if (index < 0)
-        {// Nothing to escape: a single copy.
-            Ensure(ref writer, ref destination, ref destinationPosition, utf8.Length + 2);
-            destination[destinationPosition++] = TinyhandConstants.Quote;
-            utf8.CopyTo(destination.Slice(destinationPosition));
-            destinationPosition += utf8.Length;
-            destination[destinationPosition++] = TinyhandConstants.Quote;
-            return;
-        }
-
-        WriteEscapedString(ref writer, ref destination, ref destinationPosition, utf8, index);
+        var encodedLength = Arc.Crypto.FastBase64Url.GetEncodedLength(binary.Length);
+        Ensure(ref writer, ref destination, ref destinationPosition, encodedLength + 5);
+        destination[destinationPosition] = (byte)'b';
+        destination[destinationPosition + 1] = TinyhandConstants.Quote;
+        Arc.Crypto.FastBase64Url.Encode(binary, destination.Slice(destinationPosition + 2, encodedLength));
+        destinationPosition += encodedLength + 2;
+        destination[destinationPosition++] = TinyhandConstants.Quote;
     }
 
+    /// <summary>
+    /// Writes an extension. <see cref="TinyhandReader"/> is used for the header and the timestamp decoding.
+    /// </summary>
+    /// <returns>The number of bytes that were read from <paramref name="source"/>.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void WriteEscapedString(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, scoped ReadOnlySpan<byte> utf8, int firstEscape)
+    private static int WriteExtension(ReadOnlySpan<byte> source, ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition)
     {
-        ReadOnlySpan<byte> table = EscapeTable;
+        var extReader = new TinyhandReader(source);
+        var extHeader = extReader.ReadExtensionFormatHeader();
+        if (extHeader.TypeCode == MessagePackExtensionCodes.DateTime)
+        {// DateTime
+            var dt = extReader.ReadDateTime(extHeader);
+            if (dt.Kind != DateTimeKind.Utc)
+            {
+                dt = dt.ToUniversalTime();
+            }
 
-        // Count the escapes so that the whole string fits in one span.
-        var extra = 0;
-        for (var i = firstEscape; i < utf8.Length; i++)
+            // Do not use stackalloc here: this code runs once per element without returning, so the stack would overflow.
+            WriteQuotedValue(ref writer, ref destination, ref destinationPosition, dt, "o");
+        }
+        else if (extHeader.TypeCode == MessagePackExtensionCodes.Identifier)
+        {// Identifier. An enum name can be "A, B" ([Flags]) or "8" (undefined value).
+            var identifier = extReader.ReadRaw((int)extHeader.Length);
+            WriteString(ref writer, ref destination, ref destinationPosition, ref MemoryMarshal.GetReference(identifier), identifier.Length, identifier.Length, true);
+        }
+        else if (extHeader is { TypeCode: MessagePackExtensionCodes.Int128, Length: 16 })
+        {// An integer literal is limited to 64 bits. TinyhandReader reads the value from the string.
+            WriteQuotedValue(ref writer, ref destination, ref destinationPosition, BinaryPrimitives.ReadInt128BigEndian(extReader.ReadRaw(16)), default);
+        }
+        else if (extHeader is { TypeCode: MessagePackExtensionCodes.UInt128, Length: 16 })
         {
-            if (table[utf8[i]] != 0)
-            {
-                extra = checked(extra + 1);
-            }
-            else if (utf8[i] < 0x20)
-            {
-                extra = checked(extra + 5);
-            }
+            WriteQuotedValue(ref writer, ref destination, ref destinationPosition, BinaryPrimitives.ReadUInt128BigEndian(extReader.ReadRaw(16)), default);
+        }
+        else
+        {// "[TypeCode,\"Base64\"]"
+            var data = extReader.ReadRaw((int)extHeader.Length);
+            WriteExtensionAsString(ref writer, ref destination, ref destinationPosition, extHeader.TypeCode, data);
         }
 
-        Ensure(ref writer, ref destination, ref destinationPosition, checked(utf8.Length + extra + 2));
-        var span = destination;
-        var position = destinationPosition;
-        span[position++] = TinyhandConstants.Quote;
+        return extReader.Consumed;
+    }
 
-        var from = 0;
-        var index = firstEscape;
-        while (true)
+    /// <summary>
+    /// Writes the characters of a string, escaping those that need it, and the closing quote.
+    /// </summary>
+    private static void WriteEscapedString(ref TinyhandRawWriter writer, ref Span<byte> destinationSpan, ref int destinationPosition, ref byte source, int length, int available)
+    {
+        ref var table = ref MemoryMarshal.GetArrayDataReference(EscapeTable);
+        var destination = destinationSpan;
+        var d = destinationPosition;
+        var i = 0;
+        while (i < length)
         {
-            utf8.Slice(from, index - from).CopyTo(span.Slice(position));
-            position += index - from;
-            var escaped = table[utf8[index]];
-            if (escaped != 0)
+            Ensure(ref writer, ref destination, ref d, Vector128<byte>.Count + 8);
+            if (available - i >= Vector128<byte>.Count && Vector128.IsHardwareAccelerated)
+            {// Copy the characters in front of the next one to escape.
+                var vector = Vector128.LoadUnsafe(ref source, (nuint)i);
+                vector.StoreUnsafe(ref At(destination, d));
+                var run = BitOperations.TrailingZeroCount(GetEscapeMask(vector) | (1u << Vector128<byte>.Count));
+                if (run >= length - i)
+                {// The vector contains the end of the string.
+                    d += length - i;
+                    break;
+                }
+
+                d += run;
+                i += run;
+                if (run == Vector128<byte>.Count)
+                {
+                    continue;
+                }
+            }
+
+            var b = Unsafe.Add(ref source, i++);
+            var escape = b <= TinyhandConstants.BackSlash ? Unsafe.Add(ref table, b) : 0;
+            if (escape == 0)
             {
-                span[position] = TinyhandConstants.BackSlash;
-                span[position + 1] = escaped;
-                position += 2;
+                At(destination, d++) = b;
             }
             else
             {
-                "\\u00"u8.CopyTo(span.Slice(position));
-                span[position + 4] = "0123456789abcdef"u8[utf8[index] >> 4];
-                span[position + 5] = "0123456789abcdef"u8[utf8[index] & 0xf];
-                position += 6;
+                WriteDigits(ref At(destination, d), escape);
+                d += (int)(escape >> 56);
             }
-
-            from = index + 1;
-
-            var next = utf8.Slice(from).IndexOfAny(EscapeSearchValues);
-            if (next < 0)
-            {
-                break;
-            }
-
-            index = from + next;
         }
 
-        utf8.Slice(from).CopyTo(span.Slice(position));
-        position += utf8.Length - from;
-        span[position++] = TinyhandConstants.Quote;
-        destinationPosition = position;
+        Ensure(ref writer, ref destination, ref d, 3);
+        At(destination, d++) = TinyhandConstants.Quote;
+        destinationSpan = destination;
+        destinationPosition = d;
     }
 
     /// <summary>
@@ -1050,7 +1204,7 @@ AfterElement:
 
     private static void WriteExtensionAsString(ref TinyhandRawWriter writer, ref Span<byte> destination, ref int destinationPosition, byte typeCode, scoped ReadOnlySpan<byte> data)
     {// "[TypeCode,\"Base64\"]"
-        var maxLength = Base64.GetMaxEncodedToUtf8Length(data.Length) + 16;
+        var maxLength = Base64.GetMaxEncodedToUtf8Length(data.Length) + 18;
         Ensure(ref writer, ref destination, ref destinationPosition, maxLength);
         var span = destination;
         var position = destinationPosition;

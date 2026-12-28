@@ -3,6 +3,7 @@
 using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Arc;
 using Arc.Collections;
 using Arc.IO;
@@ -462,6 +463,27 @@ public static partial class TinyhandSerializer
     public static T? DeserializeFromString<T>(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
     {
         const int MaxSizeWithoutCounting = 1024 * 1024;
+        const int StackBufferSize = 768;
+
+        if (utf16.Length <= StackBufferSize / TinyhandConstants.MaxExpansionFactorWhileTranscoding)
+        {// Very short text does not need the pool.
+            Span<byte> stackBuffer = stackalloc byte[StackBufferSize];
+            var written = 0;
+            try
+            {
+                if (Ascii.FromUtf16(utf16, stackBuffer, out written) != OperationStatus.Done)
+                {// Other characters, or an unpaired surrogate.
+                    written = stackBuffer.Length; // Everything is cleared if an exception is thrown.
+                    written = TinyhandHelper.GetUtf8FromText(utf16, stackBuffer);
+                }
+
+                return DeserializeFromUtf8<T>(stackBuffer.Slice(0, written), options);
+            }
+            finally
+            {
+                stackBuffer.Slice(0, written).Clear();
+            }
+        }
 
         // Short text uses the maximum size; the bytes of longer text are counted to avoid renting far more than necessary.
         var maximumByteCount = utf16.Length <= (MaxSizeWithoutCounting / TinyhandConstants.MaxExpansionFactorWhileTranscoding)
