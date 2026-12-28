@@ -50,6 +50,7 @@ public class Program
         var switcher = new BenchmarkSwitcher(new[]
         {
             typeof(AllocationAuditBenchmark),
+            typeof(IoBenchmark),
             typeof(Utf8Benchmark),
             typeof(GeneratedCodeBenchmark),
             typeof(Utf8ConverterBenchmark),

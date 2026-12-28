@@ -241,7 +241,19 @@ public ref partial struct TinyhandReader
     /// </summary>
     /// <returns><see langword="true"/> if the value was skipped; <see langword="false"/> if the data ends too early. The position is then undefined.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The data contains an unknown code.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TrySkip()
+    {
+        if (this.remaining == 0)
+        {
+            return false;
+        }
+
+        var size = FixedSizes[this.b];
+        return size != 0 ? this.TryAdvance(size) : this.TrySkipVariable();
+    }
+
+    private bool TrySkipVariable()
     {
         // Flatten nested containers into a count of pending values. No recursion or stack buffer is needed.
         long pending = 1;
@@ -267,7 +279,7 @@ public ref partial struct TinyhandReader
 
             if ((code & 0xf0) == MessagePackCode.MinFixArray)
             {
-                this.Advance(1);
+                this.AdvanceUnchecked(1);
                 this.ReserveCollection(code & 0x0f, false);
                 pending += code & 0x0f;
                 continue;
@@ -275,7 +287,7 @@ public ref partial struct TinyhandReader
 
             if ((code & 0xf0) == MessagePackCode.MinFixMap)
             {
-                this.Advance(1);
+                this.AdvanceUnchecked(1);
                 this.ReserveCollection(code & 0x0f, true);
                 pending += (code & 0x0f) * 2;
                 continue;
@@ -283,7 +295,7 @@ public ref partial struct TinyhandReader
 
             if ((code & 0xe0) == MessagePackCode.MinFixStr)
             {
-                this.Advance(1);
+                this.AdvanceUnchecked(1);
                 this.ReservePayload(code & 0x1f, true);
                 if (!this.TrySkipPayload(code & 0x1f, true))
                 {
@@ -383,7 +395,7 @@ public ref partial struct TinyhandReader
         }
 
         var span = MemoryMarshal.CreateReadOnlySpan(ref this.b, length);
-        this.Advance(length);
+        this.AdvanceUnchecked(length);
         return span;
     }
 
@@ -774,6 +786,7 @@ public ref partial struct TinyhandReader
     /// </summary>
     /// <param name="span">The bytes. They refer to the data of the reader. The span is empty for nil.</param>
     /// <returns><see langword="true"/> if binary data was read; <see langword="false"/> if nil was read.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryReadBytes(out ReadOnlySpan<byte> span)
     {
         if (this.TryReadNil())
@@ -1148,6 +1161,7 @@ public ref partial struct TinyhandReader
     /// </summary>
     /// <returns>The number of bytes. It is not compared with the remaining data.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is neither binary data nor one of the strings that <see cref="TryReadBytes"/> accepts.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadBinHeader()
     {
         ThrowInsufficientBufferUnless(this.TryReadBinHeader(out int length));
@@ -1457,7 +1471,7 @@ public ref partial struct TinyhandReader
             this.ValidateStringPayload(MemoryMarshal.CreateReadOnlySpan(ref this.b, length));
         }
 
-        this.Advance(length);
+        this.AdvanceUnchecked(length);
         return true;
     }
 
@@ -1616,6 +1630,7 @@ public ref partial struct TinyhandReader
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryReadBinHeader(out int length)
     {
         if (!this.TryReadBinHeaderCore(out length))
@@ -1627,6 +1642,7 @@ public ref partial struct TinyhandReader
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryReadBinHeaderCore(out int length)
     {
         if (!this.TryRead(out byte code))

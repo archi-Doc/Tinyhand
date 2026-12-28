@@ -155,6 +155,66 @@ public class IoBoundaryTest
     }
 
     [Fact]
+    public void IntegerReadsIgnoreFollowingBytes()
+    {
+        foreach (var source in Encodings.AsSpan(0, 8))
+        {
+            foreach (var number in new[] { 1, source.Signed ? -33 : 128 })
+            {
+                var encoded = Encode(source.Code, source.Size, number);
+                byte[] bytes = [.. encoded, 0xff, 0x80, 0xfe, 0x01, 0xaa, 0x55, 0x7f, 0x00];
+                var reader = new TinyhandReader(bytes);
+                Assert.Equal(number, reader.ReadInt32());
+                Assert.Equal(encoded.Length, reader.Consumed);
+
+                reader = new TinyhandReader(bytes);
+                Assert.Equal(number, reader.ReadInt64());
+                Assert.Equal(encoded.Length, reader.Consumed);
+
+                reader = new TinyhandReader(bytes);
+                Assert.Equal(number >= 0, reader.TryReadUInt64(out var value));
+                Assert.Equal(number >= 0 ? (ulong)number : 0UL, value);
+                Assert.Equal(number >= 0 ? encoded.Length : 0, reader.Consumed);
+            }
+        }
+
+        for (var code = 0x80; code < MessagePackCode.MinNegativeFixInt; code++)
+        {
+            if (code is >= MessagePackCode.UInt8 and <= MessagePackCode.Int64)
+            {
+                continue;
+            }
+
+            var bytes = new byte[9];
+            bytes[0] = (byte)code;
+            var reader = new TinyhandReader(bytes);
+            Assert.False(reader.TryReadUInt64(out var value));
+            Assert.Equal(0UL, value);
+            Assert.Equal(0, reader.Consumed);
+            Assert.Throws<TinyhandUnexpectedCodeException>(() => new TinyhandReader(bytes).ReadInt64());
+        }
+    }
+
+    [Fact]
+    public void CompactBytesUseTheShortestEncoding()
+    {
+        for (var bits = 0; bits <= byte.MaxValue; bits++)
+        {
+            var unsigned = (byte)bits;
+            var signed = unchecked((sbyte)bits);
+            using var writer = TinyhandWriter.CreateFromBytePool();
+            writer.Write(unsigned);
+            writer.Write(signed);
+            var reader = new TinyhandReader(writer);
+            Assert.Equal(unsigned, reader.ReadUInt8());
+            Assert.Equal(unsigned <= 127 ? 1 : 2, reader.Consumed);
+            Assert.Equal(signed >= -32 ? 1 : 2, reader.Remaining);
+            Assert.Equal(signed, reader.ReadInt8());
+            Assert.True(reader.End);
+        }
+    }
+
+    [Fact]
     public void IdentifiersRejectEveryTruncatedPrefix()
     {
         using var writer = TinyhandWriter.CreateFromBytePool();
@@ -284,6 +344,57 @@ public class IoBoundaryTest
                 Assert.Equal(expected, reader.ReadString());
                 Assert.True(reader.End);
             }
+        }
+    }
+
+    [Fact]
+    public void Utf16BlocksMatchRuntimeEncoding()
+    {
+        const string ThreeByte = "\u0800\u0fff\u1234\u3000\u65e5\u9fff\uabcd\ud7ff";
+        Check((ThreeByte + "\ud83d\ude42" + ThreeByte).ToCharArray());
+        Check((ThreeByte[..7] + "\ud83d\ude42" + ThreeByte).ToCharArray());
+        foreach (var length in new[] { 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 85, 86, 255, 256, 1024, 1025 })
+        {
+            var characters = new char[length];
+            for (var i = 0; i < length; i++)
+            {
+                characters[i] = ThreeByte[i % ThreeByte.Length];
+            }
+
+            Check(characters);
+            foreach (var index in new[] { 0, 7, 8, 15, 31, 32, length - 1 })
+            {
+                if (index >= length)
+                {
+                    continue;
+                }
+
+                foreach (var c in new[] { 'A', '\u07ff', '\ud800', '\udfff', '\ue000', '\uffff' })
+                {
+                    characters[index] = c;
+                    Check(characters);
+                }
+
+                characters[index] = ThreeByte[index % ThreeByte.Length];
+            }
+
+            for (var i = 0; i < length; i++)
+            {
+                characters[i] = (char)(i % 128);
+            }
+
+            Check(characters);
+            characters[^1] = '\u3000';
+            Check(characters);
+        }
+
+        static void Check(char[] characters)
+        {
+            using var writer = TinyhandWriter.CreateFromBytePool();
+            writer.Write(characters.AsSpan());
+            var reader = new TinyhandReader(writer);
+            Assert.True(reader.ReadStringSpan().SequenceEqual(Encoding.UTF8.GetBytes(characters)));
+            Assert.True(reader.End);
         }
     }
 

@@ -513,14 +513,11 @@ public ref struct TinyhandWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(byte value)
     {
-        if (value <= MessagePackCode.MaxFixInt)
-        {
-            this.writer.Append(1) = value;
-        }
-        else
-        {
-            this.WriteCode(MessagePackCode.UInt8, value);
-        }
+        // A fixint overwrites the prefix. Other values follow it.
+        var extra = value >> 7;
+        ref byte destination = ref this.writer.Append(1 + extra);
+        destination = MessagePackCode.UInt8;
+        Unsafe.Add(ref destination, extra) = value;
     }
 
     /// <summary>
@@ -539,14 +536,10 @@ public ref struct TinyhandWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(sbyte value)
     {
-        if (value >= MessagePackRange.MinFixNegativeInt)
-        {
-            this.writer.Append(1) = unchecked((byte)value);
-        }
-        else
-        {
-            this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
-        }
+        var extra = (int)(unchecked((uint)(value - MessagePackRange.MinFixNegativeInt)) >> 31);
+        ref byte destination = ref this.writer.Append(1 + extra);
+        destination = MessagePackCode.Int8;
+        Unsafe.Add(ref destination, extra) = unchecked((byte)value);
     }
 
     /// <summary>
@@ -1251,7 +1244,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Encodes 16 or more characters if all of them are ASCII characters. It stores no more bytes than characters.
+    /// Encodes 32 or more characters if all of them are ASCII characters. It stores no more bytes than characters.
     /// </summary>
     /// <param name="source">The first character.</param>
     /// <param name="length">The number of characters.</param>
@@ -1260,6 +1253,20 @@ public ref struct TinyhandWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryEncodeAscii(ref char source, int length, ref byte destination)
     {
+        if (Avx2.IsSupported)
+        {
+            var end = (nuint)(uint)(length - 32);
+            for (nuint i = 0; i < end; i += 32)
+            {
+                if (!TryEncodeAscii32(ref source, ref destination, i))
+                {
+                    return false;
+                }
+            }
+
+            return TryEncodeAscii32(ref source, ref destination, end);
+        }
+
         var last = (nuint)(uint)(length - 16);
         for (nuint i = 0; i < last; i += 16)
         {
@@ -1270,6 +1277,23 @@ public ref struct TinyhandWriter
         }
 
         return TryEncodeAscii16(ref source, ref destination, last); // It overlaps the previous part unless the length is a multiple of 16.
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryEncodeAscii32(ref char source, ref byte destination, nuint offset)
+    {
+        ref ushort characters = ref Unsafe.As<char, ushort>(ref source);
+        var lower = Vector256.LoadUnsafe(ref characters, offset);
+        var upper = Vector256.LoadUnsafe(ref characters, offset + 16);
+        if (((lower | upper) & Vector256.Create((ushort)0xFF80)) != Vector256<ushort>.Zero)
+        {
+            return false;
+        }
+
+        // Pack works within 128-bit lanes. Swap the middle two 64-bit blocks.
+        var packed = Avx2.PackUnsignedSaturate(lower.AsInt16(), upper.AsInt16());
+        Avx2.Permute4x64(packed.AsUInt64(), 0xD8).AsByte().StoreUnsafe(ref destination, offset);
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1287,8 +1311,24 @@ public ref struct TinyhandWriter
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EncodeThreeByteCharacters(Vector128<ushort> chars, ref byte destination)
+    {
+        // Each lane holds the first two UTF-8 bytes or the third byte. Interleave them
+        // into two overlapping stores (bytes 0..15 and 8..23).
+        var pairs = (Vector128.Create((ushort)0x80E0) | (chars >> 12) | ((chars << 2) & Vector128.Create((ushort)0x3F00))).AsByte();
+        var tails = (Vector128.Create((ushort)0x80) | (chars & Vector128.Create((ushort)0x3F))).AsByte();
+        const byte X = 0xFF;
+        var first = Ssse3.Shuffle(pairs, Vector128.Create((byte)0, 1, X, 2, 3, X, 4, 5, X, 6, 7, X, 8, 9, X, 10)) |
+            Ssse3.Shuffle(tails, Vector128.Create(X, X, 0, X, X, 2, X, X, 4, X, X, 6, X, X, 8, X));
+        var last = Ssse3.Shuffle(pairs, Vector128.Create(X, 6, 7, X, 8, 9, X, 10, 11, X, 12, 13, X, 14, 15, X)) |
+            Ssse3.Shuffle(tails, Vector128.Create((byte)4, X, X, 6, X, X, 8, X, X, 10, X, X, 12, X, X, 14));
+        first.StoreUnsafe(ref destination);
+        last.StoreUnsafe(ref destination, 8);
+    }
+
     /// <summary>
-    /// Encodes characters one by one if there is no invalid surrogate. It can store one more byte than the maximum size (3 bytes per character).
+    /// Encodes characters if there is no invalid surrogate. It can store one more byte than the maximum size (3 bytes per character).
     /// </summary>
     /// <param name="source">The first character.</param>
     /// <param name="length">The number of characters.</param>
@@ -1298,7 +1338,24 @@ public ref struct TinyhandWriter
     private static int TryEncodeCharacters(ref char source, int length, ref byte destination)
     {
         nuint count = 0;
-        for (nuint i = 0; i < (uint)length; i++)
+        nuint i = 0;
+        if (Ssse3.IsSupported && length >= 8 && source >= 0x800)
+        {
+            for (; i + 8 <= (uint)length; i += 8)
+            {
+                var chars = Vector128.LoadUnsafe(ref Unsafe.As<char, ushort>(ref source), i);
+                // U+0800 through U+D7FF always encode as three bytes and exclude surrogates.
+                if (!Vector128.LessThanAll(chars - Vector128.Create((ushort)0x800), Vector128.Create((ushort)0xD000)))
+                {
+                    break;
+                }
+
+                EncodeThreeByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                count += 24;
+            }
+        }
+
+        for (; i < (uint)length; i++)
         {
             uint c = Unsafe.Add(ref source, i);
             ref byte next = ref Unsafe.Add(ref destination, count);
