@@ -94,6 +94,17 @@ public class FormatterBoundaryTest
     }
 
     [Fact]
+    public void NilIsReadAsNullByTheArrayMethods()
+    {
+        // Generated code tests nil before it calls these methods, and nothing in the library reads byte[] as an array of numbers.
+        var reader = new TinyhandReader([MessagePackCode.Nil, MessagePackCode.Nil, 0x91, MessagePackCode.Nil]);
+        Assert.Null(Builtin.DeserializeNullableStringArray(ref reader));
+        Assert.Null(Builtin.DeserializeUInt8Array(ref reader));
+        Assert.Equal([string.Empty], Builtin.DeserializeNullableStringArray(ref reader)!); // A nil element is an empty string.
+        Assert.True(reader.End);
+    }
+
+    [Fact]
     public void StringArrayMembersKeepNull()
     {
         var value = new StringArrayMembers { Array = ["a", string.Empty], NullableArray = ["b"], ArrayOfNullable = ["c", null], NullableArrayOfNullable = [null, "d"], List = ["e"], };
@@ -186,6 +197,19 @@ public class FormatterBoundaryTest
         Reject(new TwoDimensionalArrayFormatter<int>(), "92019105", "9401019105C0", "93020293010101", "93FFFF9105", "9302009105", "93CE00010000CE0001000090");
         Reject(new ThreeDimensionalArrayFormatter<int>(), "9301019105", "940101029105", "94FFFF019105", "9400FFFF90", "94CE00010000CE00010000CE0001000090", "94CE00400000CE00400000CE0010000090");
         Reject(new FourDimensionalArrayFormatter<int>(), "940101019105", "95010101029105", "95FFFF01019105", "95FFFFFFFF9105", "95CE00010000CE00010000CE00010000CE0001000090", "95CE7FFFFFFFCE7FFFFFFFCE7FFFFFFFCE7FFFFFFF90");
+
+        // The product of the lengths is 0, but the runtime cannot create such an array (it threw OutOfMemoryException).
+        Reject(new TwoDimensionalArrayFormatter<int>(), "93CE7FFFFFFF0090", "9300CE7FFFFFFF90", "93CE7FFFFFC80090");
+        Reject(new ThreeDimensionalArrayFormatter<int>(), "94CE00010000CE000100000090");
+        Reject(new FourDimensionalArrayFormatter<int>(), "95CE00010000CE00010000000090");
+
+        // Arrays without elements that the runtime can create.
+        Assert.Equal(5, Deserialize(new TwoDimensionalArrayFormatter<int>(), TinyhandSerializer.Serialize(new int[0, 5]))!.GetLength(1));
+        Assert.Equal(5, Deserialize(new TwoDimensionalArrayFormatter<int>(), TinyhandSerializer.Serialize(new int[5, 0]))!.GetLength(0));
+        Assert.Equal(Array.MaxLength, Deserialize(new TwoDimensionalArrayFormatter<int>(), Convert.FromHexString("93CE7FFFFFC70090"))!.GetLength(0));
+        Assert.Equal(65536, Deserialize(new ThreeDimensionalArrayFormatter<int>(), Convert.FromHexString("9400CE00010000CE0001000090"))!.GetLength(2));
+        Assert.Equal(65535, Deserialize(new ThreeDimensionalArrayFormatter<int>(), Convert.FromHexString("94CE00010000CDFFFF0090"))!.GetLength(1));
+        Assert.Equal(2, Deserialize(new FourDimensionalArrayFormatter<int>(), TinyhandSerializer.Serialize(new int[2, 0, 3, 4]))!.GetLength(0));
 
         static void Reject<T>(ITinyhandFormatter<T> formatter, params string[] hex)
         {

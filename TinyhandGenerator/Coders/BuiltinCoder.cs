@@ -525,7 +525,8 @@ public sealed class Utf8StringCoder : ITinyhandCoder
 
     public void CodeDeserialize(ScopingStringBuilder ssb, GenerationContext info, bool nilChecked)
     {
-        ssb.AppendLine($"{ssb.FullObject} = new(reader.ReadBytesToArray());");
+        // A string is read as it is written: the reader of binary data rejects str 8. Binary data is accepted too, as it always was.
+        ssb.AppendLine($"{ssb.FullObject} = reader.NextMessagePackType == global::Tinyhand.MessagePackType.Binary ? new global::Tinyhand.Utf8String(reader.ReadBytesToArray()) : new global::Tinyhand.Utf8String(reader.ReadStringSpan());");
     }
 
     public void CodeReconstruct(ScopingStringBuilder ssb, GenerationContext info)
@@ -559,7 +560,8 @@ public sealed class NullableUtf8StringCoder : ITinyhandCoder
 
     public void CodeDeserialize(ScopingStringBuilder ssb, GenerationContext info, bool nilChecked)
     {
-        ssb.AppendLine($"{ssb.FullObject} = reader.ReadBytesToNullableArray() is {{}} array ? new(array) : null;");
+        // See Utf8StringCoder.
+        ssb.AppendLine($"{ssb.FullObject} = reader.TryReadNil() ? null : (reader.NextMessagePackType == global::Tinyhand.MessagePackType.Binary ? new global::Tinyhand.Utf8String(reader.ReadBytesToArray()) : new global::Tinyhand.Utf8String(reader.ReadStringSpan()));");
     }
 
     public void CodeReconstruct(ScopingStringBuilder ssb, GenerationContext info)

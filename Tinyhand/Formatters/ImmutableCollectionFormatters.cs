@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Tinyhand.IO;
 using Tinyhand.Resolvers;
@@ -52,6 +53,18 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
         }
         else
         {
+            if (typeof(T) != typeof(byte) &&
+                !RuntimeHelpers.IsReferenceOrContainsReferences<T>() &&
+                reader.NextCode != MessagePackCode.MinFixArray && // An empty array is read below, without a formatter.
+                BuiltinResolver.Instance.TryGetFormatter<T[]>() is { } arrayFormatter &&
+                CollectionCloneHelper.CanCopy(options.Resolver.GetFormatter<T>()))
+            {// The formatter of the array reads primitive types faster, as it writes them in Serialize(). A string[] would turn nil elements into empty strings.
+                T[]? array = default;
+                arrayFormatter.Deserialize(ref reader, ref array, options);
+                value = array is { Length: > 0 } ? ImmutableCollectionsMarshal.AsImmutableArray(array) : ImmutableArray<T>.Empty;
+                return;
+            }
+
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<T>(len);
             if (len == 0)
@@ -232,6 +245,11 @@ internal class ImmutableSortedDictionaryFormatter<TKey, TValue> : DictionaryForm
     protected override ImmutableSortedDictionary<TKey, TValue>.Builder Create(ImmutableSortedDictionary<TKey, TValue>? reuse, int count, TinyhandSerializerOptions options)
         => ImmutableSortedDictionary.CreateBuilder(reuse?.KeyComparer, reuse?.ValueComparer);
 
+    protected override ImmutableSortedDictionary<TKey, TValue>.Builder CreateForClone(ImmutableSortedDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
+    {
+        return this.Create(source, count, options); // Keeps the comparers.
+    }
+
     protected override ImmutableSortedDictionary<TKey, TValue>.Enumerator GetSourceEnumerator(ImmutableSortedDictionary<TKey, TValue> source)
     {
         return source.GetEnumerator();
@@ -255,6 +273,11 @@ internal class ImmutableSortedSetFormatter<T> : CollectionFormatterBase<T, Immut
     protected override ImmutableSortedSet<T>.Builder Create(int count, TinyhandSerializerOptions options)
     {
         return ImmutableSortedSet.CreateBuilder<T>();
+    }
+
+    protected override ImmutableSortedSet<T>.Builder CreateForClone(ImmutableSortedSet<T> source, int count, TinyhandSerializerOptions options)
+    {
+        return this.CreateForDeserialize(source, count, options); // Keeps the comparer.
     }
 
     protected override ImmutableSortedSet<T>.Builder CreateForDeserialize(ImmutableSortedSet<T>? existing, int count, TinyhandSerializerOptions options)

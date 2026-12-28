@@ -52,13 +52,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<byte>(len);
-            var array = len == 0 ? Array.Empty<byte>() : new byte[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadUInt8();
+                return Array.Empty<byte>();
             }
 
+            var array = new byte[len];
+            ReadUInt8Span(ref reader, array);
             return array;
         }
     }
@@ -98,9 +98,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<byte>(len);
             var list = new List<byte>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadUInt8());
+                CollectionsMarshal.SetCount(list, len);
+                ReadUInt8Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -166,13 +167,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<sbyte>(len);
-            var array = len == 0 ? Array.Empty<sbyte>() : new sbyte[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadInt8();
+                return Array.Empty<sbyte>();
             }
 
+            var array = new sbyte[len];
+            ReadInt8Span(ref reader, array);
             return array;
         }
     }
@@ -212,9 +213,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<sbyte>(len);
             var list = new List<sbyte>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadInt8());
+                CollectionsMarshal.SetCount(list, len);
+                ReadInt8Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -280,13 +282,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<ushort>(len);
-            var array = len == 0 ? Array.Empty<ushort>() : new ushort[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadUInt16();
+                return Array.Empty<ushort>();
             }
 
+            var array = new ushort[len];
+            ReadUInt16Span(ref reader, array);
             return array;
         }
     }
@@ -326,9 +328,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<ushort>(len);
             var list = new List<ushort>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadUInt16());
+                CollectionsMarshal.SetCount(list, len);
+                ReadUInt16Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -394,13 +397,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<short>(len);
-            var array = len == 0 ? Array.Empty<short>() : new short[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadInt16();
+                return Array.Empty<short>();
             }
 
+            var array = new short[len];
+            ReadInt16Span(ref reader, array);
             return array;
         }
     }
@@ -440,9 +443,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<short>(len);
             var list = new List<short>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadInt16());
+                CollectionsMarshal.SetCount(list, len);
+                ReadInt16Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -508,13 +512,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<uint>(len);
-            var array = len == 0 ? Array.Empty<uint>() : new uint[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadUInt32();
+                return Array.Empty<uint>();
             }
 
+            var array = new uint[len];
+            ReadUInt32Span(ref reader, array);
             return array;
         }
     }
@@ -554,9 +558,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<uint>(len);
             var list = new List<uint>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadUInt32());
+                CollectionsMarshal.SetCount(list, len);
+                ReadUInt32Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -622,13 +627,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<int>(len);
-            var array = len == 0 ? Array.Empty<int>() : new int[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadInt32();
+                return Array.Empty<int>();
             }
 
+            var array = new int[len];
+            ReadInt32Span(ref reader, array);
             return array;
         }
     }
@@ -668,9 +673,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<int>(len);
             var list = new List<int>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadInt32());
+                CollectionsMarshal.SetCount(list, len);
+                ReadInt32Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -736,13 +742,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<ulong>(len);
-            var array = len == 0 ? Array.Empty<ulong>() : new ulong[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadUInt64();
+                return Array.Empty<ulong>();
             }
 
+            var array = new ulong[len];
+            ReadUInt64Span(ref reader, array);
             return array;
         }
     }
@@ -782,9 +788,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<ulong>(len);
             var list = new List<ulong>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadUInt64());
+                CollectionsMarshal.SetCount(list, len);
+                ReadUInt64Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -850,13 +857,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<long>(len);
-            var array = len == 0 ? Array.Empty<long>() : new long[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadInt64();
+                return Array.Empty<long>();
             }
 
+            var array = new long[len];
+            ReadInt64Span(ref reader, array);
             return array;
         }
     }
@@ -896,9 +903,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<long>(len);
             var list = new List<long>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadInt64());
+                CollectionsMarshal.SetCount(list, len);
+                ReadInt64Span(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -964,13 +972,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<float>(len);
-            var array = len == 0 ? Array.Empty<float>() : new float[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadSingle();
+                return Array.Empty<float>();
             }
 
+            var array = new float[len];
+            ReadSingleSpan(ref reader, array);
             return array;
         }
     }
@@ -1010,9 +1018,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<float>(len);
             var list = new List<float>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadSingle());
+                CollectionsMarshal.SetCount(list, len);
+                ReadSingleSpan(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -1078,13 +1087,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<double>(len);
-            var array = len == 0 ? Array.Empty<double>() : new double[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadDouble();
+                return Array.Empty<double>();
             }
 
+            var array = new double[len];
+            ReadDoubleSpan(ref reader, array);
             return array;
         }
     }
@@ -1124,9 +1133,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<double>(len);
             var list = new List<double>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadDouble());
+                CollectionsMarshal.SetCount(list, len);
+                ReadDoubleSpan(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -1192,13 +1202,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<bool>(len);
-            var array = len == 0 ? Array.Empty<bool>() : new bool[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadBoolean();
+                return Array.Empty<bool>();
             }
 
+            var array = new bool[len];
+            ReadBooleanSpan(ref reader, array);
             return array;
         }
     }
@@ -1238,9 +1248,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<bool>(len);
             var list = new List<bool>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadBoolean());
+                CollectionsMarshal.SetCount(list, len);
+                ReadBooleanSpan(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -1306,13 +1317,13 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<char>(len);
-            var array = len == 0 ? Array.Empty<char>() : new char[len];
-            var span = array.AsSpan();
-            for (var i = 0; i < span.Length; i++)
+            if (len == 0)
             {
-                span[i] = reader.ReadChar();
+                return Array.Empty<char>();
             }
 
+            var array = new char[len];
+            ReadCharSpan(ref reader, array);
             return array;
         }
     }
@@ -1352,9 +1363,10 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<char>(len);
             var list = new List<char>(len);
-            for (int i = 0; i < len; i++)
+            if (len > 0)
             {
-                list.Add(reader.ReadChar());
+                CollectionsMarshal.SetCount(list, len);
+                ReadCharSpan(ref reader, CollectionsMarshal.AsSpan(list));
             }
 
             return list;
@@ -1757,6 +1769,36 @@ public static partial class Builtin
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, byte value) => writer.Write(value);
 
+    private static void ReadUInt8Span(ref TinyhandReader reader, Span<byte> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 2)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 2); // The decoder reads 2 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadUInt8();
+        }
+    }
+
     private static void WriteInt8Span(ref TinyhandWriter writer, ReadOnlySpan<sbyte> value)
     {
         writer.WriteArrayHeader(value.Length);
@@ -1785,6 +1827,36 @@ public static partial class Builtin
 
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, sbyte value) => writer.Write(value);
+
+    private static void ReadInt8Span(ref TinyhandReader reader, Span<sbyte> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 2)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 2); // The decoder reads 2 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadInt8();
+        }
+    }
 
     private static void WriteUInt16Span(ref TinyhandWriter writer, ReadOnlySpan<ushort> value)
     {
@@ -1815,6 +1887,36 @@ public static partial class Builtin
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, ushort value) => writer.Write(value);
 
+    private static void ReadUInt16Span(ref TinyhandReader reader, Span<ushort> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 3)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 3); // The decoder reads 3 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadUInt16();
+        }
+    }
+
     private static void WriteInt16Span(ref TinyhandWriter writer, ReadOnlySpan<short> value)
     {
         writer.WriteArrayHeader(value.Length);
@@ -1843,6 +1945,36 @@ public static partial class Builtin
 
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, short value) => writer.Write(value);
+
+    private static void ReadInt16Span(ref TinyhandReader reader, Span<short> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 3)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 3); // The decoder reads 3 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadInt16();
+        }
+    }
 
     private static void WriteUInt32Span(ref TinyhandWriter writer, ReadOnlySpan<uint> value)
     {
@@ -1873,6 +2005,36 @@ public static partial class Builtin
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, uint value) => writer.Write(value);
 
+    private static void ReadUInt32Span(ref TinyhandReader reader, Span<uint> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 5)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 5); // The decoder reads 5 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadUInt32();
+        }
+    }
+
     private static void WriteInt32Span(ref TinyhandWriter writer, ReadOnlySpan<int> value)
     {
         writer.WriteArrayHeader(value.Length);
@@ -1901,6 +2063,36 @@ public static partial class Builtin
 
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, int value) => writer.Write(value);
+
+    private static void ReadInt32Span(ref TinyhandReader reader, Span<int> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 5)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 5); // The decoder reads 5 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadInt32();
+        }
+    }
 
     private static void WriteUInt64Span(ref TinyhandWriter writer, ReadOnlySpan<ulong> value)
     {
@@ -1931,6 +2123,36 @@ public static partial class Builtin
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, ulong value) => writer.Write(value);
 
+    private static void ReadUInt64Span(ref TinyhandReader reader, Span<ulong> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 9)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 9); // The decoder reads 9 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadUInt64();
+        }
+    }
+
     private static void WriteInt64Span(ref TinyhandWriter writer, ReadOnlySpan<long> value)
     {
         writer.WriteArrayHeader(value.Length);
@@ -1959,6 +2181,36 @@ public static partial class Builtin
 
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, long value) => writer.Write(value);
+
+    private static void ReadInt64Span(ref TinyhandReader reader, Span<long> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 9)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 9); // The decoder reads 9 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadInt64();
+        }
+    }
 
     private static void WriteSingleSpan(ref TinyhandWriter writer, ReadOnlySpan<float> value)
     {
@@ -1989,6 +2241,36 @@ public static partial class Builtin
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, float value) => writer.Write(value);
 
+    private static void ReadSingleSpan(ref TinyhandReader reader, Span<float> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 5)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 5); // The decoder reads 5 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadSingle();
+        }
+    }
+
     private static void WriteDoubleSpan(ref TinyhandWriter writer, ReadOnlySpan<double> value)
     {
         writer.WriteArrayHeader(value.Length);
@@ -2018,6 +2300,36 @@ public static partial class Builtin
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, double value) => writer.Write(value);
 
+    private static void ReadDoubleSpan(ref TinyhandReader reader, Span<double> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 9)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 9); // The decoder reads 9 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadDouble();
+        }
+    }
+
     private static void WriteBooleanSpan(ref TinyhandWriter writer, ReadOnlySpan<bool> value)
     {
         writer.WriteArrayHeader(value.Length);
@@ -2034,6 +2346,36 @@ public static partial class Builtin
 
             writer.Advance((int)Unsafe.ByteOffset(ref start, ref destination));
             value = value.Slice(count);
+        }
+    }
+
+    private static void ReadBooleanSpan(ref TinyhandReader reader, Span<bool> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 1)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 1); // The decoder reads 1 byte, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadBoolean();
         }
     }
 
@@ -2065,6 +2407,36 @@ public static partial class Builtin
 
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, char value) => writer.Write(value);
+
+    private static void ReadCharSpan(ref TinyhandReader reader, Span<char> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= 3)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - 3); // The decoder reads 3 bytes or less, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.ReadChar();
+        }
+    }
 
     private static void WriteDateTimeSpan(ref TinyhandWriter writer, ReadOnlySpan<DateTime> value)
     {

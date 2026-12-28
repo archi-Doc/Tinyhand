@@ -9,12 +9,12 @@ namespace Tinyhand.IO;
 public ref partial struct TinyhandReader
 {
     /// <summary>
-    /// Applies the limits and checks of a security policy to this reader. Methods of <see cref="TinyhandSerializer"/> call it automatically.
+    /// Applies the size limits (<see cref="TinyhandSecurity.Limits"/>) and the string validation (<see cref="TinyhandSecurity.ValidateStringValues"/>) of a security policy to this reader. Methods of <see cref="TinyhandSerializer"/> call it automatically.
     /// </summary>
     /// <param name="security">The security policy.</param>
-    /// <exception cref="TinyhandException">The data is larger than <see cref="TinyhandDeserializationLimits.MaximumInputBytes"/>, or the reader already has different limits.</exception>
+    /// <exception cref="TinyhandException">The remaining data is larger than <see cref="TinyhandDeserializationLimits.MaximumInputBytes"/>, or the reader already has different limits.</exception>
     /// <remarks>
-    /// Custom code that creates a reader calls this method before it reads data. All copies of the reader share the limits, and repeated calls with the same policy do not reset them.
+    /// Custom code that creates a reader calls this method before it reads data. Copies of the reader that are made afterwards share the limits, and repeated calls with the same policy do not reset them.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ApplySecurity(TinyhandSecurity security)

@@ -3,6 +3,8 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Text;
 using System.Threading.Tasks;
 using Xunit;
@@ -174,6 +176,26 @@ public class HashedStringTest
         Assert.Equal("Mon", HashedString.FromEnum(DayOfWeek.Monday));
         Assert.Equal(HashedString.NotFoundMessage, HashedString.FromEnum(DayOfWeek.Friday));
         Assert.Equal(0, TestHelper.MeasureAllocation(static () => HashedString.FromEnum(DayOfWeek.Monday)));
+    }
+
+    [Theory]
+    [InlineData(HashedString.MaxKeyLength)] // The identifier fills the buffer of FromEnum().
+    [InlineData(HashedString.MaxKeyLength + 1)]
+    [InlineData(500)]
+    public void LongEnumIdentifierIsFound(int length)
+    {
+        using var restore = new RestoreCulture();
+        var name = new string('a', length - "LongKind.".Length);
+        Load(null, $"LongKind = {{ {name} = \"{length}\" }}");
+
+        // Such a name is too long for the source code.
+        var module = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("HashedStringTest"), AssemblyBuilderAccess.Run).DefineDynamicModule("HashedStringTest");
+        var builder = module.DefineEnum("LongKind", TypeAttributes.Public, typeof(int));
+        builder.DefineLiteral(name, 1);
+        var type = builder.CreateType();
+        var fromEnum = typeof(HashedString).GetMethod(nameof(HashedString.FromEnum))!.MakeGenericMethod(type);
+        Assert.Equal(length.ToString(CultureInfo.InvariantCulture), fromEnum.Invoke(null, [Enum.ToObject(type, 1)]));
+        Assert.Equal(HashedString.NotFoundMessage, fromEnum.Invoke(null, [Enum.ToObject(type, 2)]));
     }
 
     [Fact]

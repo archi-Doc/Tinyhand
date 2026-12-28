@@ -157,6 +157,28 @@ public class MiscRegressionTest
     }
 
     [Fact]
+    public void TypeTableSnapshotsInsideAFactoryAreComplete()
+    {
+        var table = new ThreadSafeTypeKeyHashtable<int>();
+        for (var i = 0; i < 200; i += 2)
+        {
+            var index = i;
+            Assert.Equal(index, table.GetOrAdd(Types[index], _ =>
+            {// The factory runs inside the lock, adds another entry, and reads the snapshots.
+                Assert.True(table.TryAdd(Types[index + 1], index + 1));
+                Assert.Equal(index + 1, table.Keys.Length);
+                Assert.Equal(index + 1, table.Values.Length);
+                Assert.Equal(index + 1, table.ToArray().Length);
+                Assert.DoesNotContain(null, table.Keys);
+                return index;
+            }));
+            Assert.Equal(index + 2, table.Keys.Length);
+        }
+
+        Assert.Equal(Enumerable.Range(0, 200), table.Values.Order());
+    }
+
+    [Fact]
     public void ParserExceptionsAreNotPropagated()
     {
         TinyhandTypeIdentifier.RegisterStringConvertible<ThrowingParserClass>();

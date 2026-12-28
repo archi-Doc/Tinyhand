@@ -33,10 +33,10 @@ public static class TinyhandTreeHelper
     }
 
     /// <summary>
-    /// Determines whether a value means true: <c>true</c>, a number greater than 0, or the string "true" in any case.
+    /// Determines whether a value means true: <c>true</c>, a number greater than 0, or the quoted string "true" in any letter case.
     /// </summary>
     /// <param name="element">The value.</param>
-    /// <returns><see langword="true"/> if it does; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if it does; otherwise, <see langword="false"/>, also for an identifier such as <c>True</c> without quotation marks.</returns>
     public static bool IsTrue(this Value element)
     {
         switch (element)
@@ -71,10 +71,10 @@ public static class TinyhandTreeHelper
     }
 
     /// <summary>
-    /// Determines whether a value means false: <c>false</c>, the number 0, or the string "false" in any case.
+    /// Determines whether a value means false: <c>false</c>, the number 0, or the quoted string "false" in any letter case.
     /// </summary>
     /// <param name="element">The value.</param>
-    /// <returns><see langword="true"/> if it does; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if it does; otherwise, <see langword="false"/>, also for an identifier such as <c>False</c> without quotation marks.</returns>
     public static bool IsFalse(this Value element)
     {
         switch (element)

@@ -312,6 +312,7 @@ internal sealed class DictionaryFormatter<TKey, TValue> : DictionaryFormatterBas
         if (reuse is not null && (!options.Security.HashCollisionResistant || ReferenceEquals(reuse.Comparer, comparer)))
         {
             reuse.Clear();
+            reuse.EnsureCapacity(count); // Like the new instance below: a reused one must not grow step by step.
             return reuse;
         }
 
@@ -365,11 +366,22 @@ internal sealed class GenericDictionaryFormatter<TKey, TValue, TDictionary> : Di
 #pragma warning disable CS8714 // This runtime type check does not add a notnull constraint to arbitrary IDictionary keys.
         if (reuse is not null && (!options.Security.HashCollisionResistant ||
             (reuse is Dictionary<TKey, TValue> dictionary && ReferenceEquals(dictionary.Comparer, comparer))))
-#pragma warning restore CS8714
         {
             reuse.Clear();
+            switch (reuse)
+            {// Like the new instance below: a reused one must not grow step by step. The capacity of other types is unknown.
+                case Dictionary<TKey, TValue> x:
+                    x.EnsureCapacity(count);
+                    break;
+
+                case OrderedDictionary<TKey, TValue> x:
+                    x.EnsureCapacity(count);
+                    break;
+            }
+
             return reuse;
         }
+#pragma warning restore CS8714
 
         return this.CreateEmpty(count, comparer);
     }
@@ -437,6 +449,7 @@ internal sealed class InterfaceDictionaryFormatter<TKey, TValue> : DictionaryFor
         if (reuse is Dictionary<TKey, TValue> dictionary && (!options.Security.HashCollisionResistant || ReferenceEquals(dictionary.Comparer, comparer)))
         {
             dictionary.Clear();
+            dictionary.EnsureCapacity(count);
             return dictionary;
         }
 
@@ -452,6 +465,19 @@ internal sealed class InterfaceDictionaryFormatter<TKey, TValue> : DictionaryFor
     protected override IDictionary<TKey, TValue> Complete(Dictionary<TKey, TValue> intermediateCollection)
     {
         return intermediateCollection;
+    }
+
+    protected override bool TryCopy(IDictionary<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out IDictionary<TKey, TValue> copy)
+    {
+        var comparer = options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
+        if (source is Dictionary<TKey, TValue> dictionary && (!options.Security.HashCollisionResistant || ReferenceEquals(dictionary.Comparer, comparer)))
+        {// The same result as CreateForClone() and Add(), but the keys are not hashed again.
+            copy = new Dictionary<TKey, TValue>(dictionary, dictionary.Comparer);
+            return true;
+        }
+
+        copy = null;
+        return false;
     }
 }
 
@@ -475,6 +501,11 @@ internal sealed class SortedListFormatter<TKey, TValue> : DictionaryFormatterBas
         if (reuse is not null)
         {
             reuse.Clear();
+            if (reuse.Capacity < count)
+            {// Like the new instance below: a reused one must not grow step by step.
+                reuse.Capacity = count;
+            }
+
             return reuse;
         }
 
@@ -483,6 +514,12 @@ internal sealed class SortedListFormatter<TKey, TValue> : DictionaryFormatterBas
 
     protected override SortedList<TKey, TValue> CreateForClone(SortedList<TKey, TValue> source, int count, TinyhandSerializerOptions options)
         => new SortedList<TKey, TValue>(count, source.Comparer);
+
+    protected override bool TryCopy(SortedList<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out SortedList<TKey, TValue> copy)
+    {// The constructor copies the keys and the values at once.
+        copy = new SortedList<TKey, TValue>(source, source.Comparer);
+        return true;
+    }
 }
 
 internal sealed class SortedDictionaryFormatter<TKey, TValue> : DictionaryFormatterBase<TKey, TValue, SortedDictionary<TKey, TValue>, SortedDictionary<TKey, TValue>.Enumerator, SortedDictionary<TKey, TValue>>
@@ -514,6 +551,12 @@ internal sealed class SortedDictionaryFormatter<TKey, TValue> : DictionaryFormat
 
     protected override SortedDictionary<TKey, TValue> CreateForClone(SortedDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
         => new SortedDictionary<TKey, TValue>(source.Comparer);
+
+    protected override bool TryCopy(SortedDictionary<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out SortedDictionary<TKey, TValue> copy)
+    {// The constructor copies the tree of a dictionary that has the same comparer, without comparing the keys.
+        copy = new SortedDictionary<TKey, TValue>(source, source.Comparer);
+        return true;
+    }
 
     protected override SortedDictionary<TKey, TValue>.Enumerator GetSourceEnumerator(SortedDictionary<TKey, TValue> source)
     {
@@ -571,6 +614,19 @@ internal sealed class InterfaceReadOnlyDictionaryFormatter<TKey, TValue> : Dicti
     {
         var comparer = options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
         return new Dictionary<TKey, TValue>(count, options.Security.HashCollisionResistant ? comparer : CollectionHelper.GetComparer(source) ?? comparer);
+    }
+
+    protected override bool TryCopy(IReadOnlyDictionary<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out IReadOnlyDictionary<TKey, TValue> copy)
+    {
+        var comparer = options.Security.GetEqualityComparer<TKey>(); // Rejects unsupported keys of untrusted data, as Create() does.
+        if (source is Dictionary<TKey, TValue> dictionary && (!options.Security.HashCollisionResistant || ReferenceEquals(dictionary.Comparer, comparer)))
+        {// The same result as CreateForClone() and Add(), but the keys are not hashed again.
+            copy = new Dictionary<TKey, TValue>(dictionary, dictionary.Comparer);
+            return true;
+        }
+
+        copy = null;
+        return false;
     }
 }
 

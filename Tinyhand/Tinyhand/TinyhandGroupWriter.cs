@@ -63,7 +63,7 @@ public ref struct TinyhandGroupWriter
     internal bool HasPending => (this.closes | this.opens | this.lfCount) != 0;
 
     /// <summary>
-    /// Adds a line break. It is written before the next value.
+    /// Adds a line break. <see cref="Flush(ref TinyhandRawWriter)"/> writes it before the next value, and writes several pending line breaks as one.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddLineFeed()
@@ -81,20 +81,12 @@ public ref struct TinyhandGroupWriter
     }
 
     /// <summary>
-    /// Adds a pending closing bracket (indented modes only).
+    /// Adds a pending closing bracket (indented modes only). The converter calls it after a value of the group was written, so no opening bracket is pending.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void AddClose()
     {
-        if (this.opens == 0)
-        {
-            this.closes++;
-        }
-        else
-        {// An opening bracket directly followed by a closing bracket: an empty group, which the converter never produces.
-            this.opens--;
-            this.lfCount++;
-        }
+        this.closes++;
     }
 
     /// <summary>
@@ -140,6 +132,7 @@ public ref struct TinyhandGroupWriter
     /// Writes the postponed line breaks and the indentation.
     /// </summary>
     /// <param name="writer">The writer that receives the text.</param>
+    /// <exception cref="TinyhandException">More than 48 groups are nested in a layout with indentation.</exception>
     public void Flush(ref TinyhandRawWriter writer)
     {
         if (!this.HasPending)

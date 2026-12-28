@@ -12,7 +12,7 @@ using System.Threading;
 namespace Tinyhand;
 
 /// <summary>
-/// A thread-safe dictionary with <see cref="Type"/> keys that is optimized for reading. Reading does not lock. Entries cannot be removed or replaced.
+/// A thread-safe dictionary with <see cref="Type"/> keys that is optimized for reading. Lookups do not lock. Entries cannot be removed or replaced.
 /// </summary>
 /// <typeparam name="TValue">The type of the values.</typeparam>
 public class ThreadSafeTypeKeyHashtable<TValue>
@@ -244,11 +244,6 @@ public class ThreadSafeTypeKeyHashtable<TValue>
                 var entry = table[i];
                 while (entry is not null)
                 {
-                    if (j >= size)
-                    {
-                        break;
-                    }
-
                     keys[j++] = entry.Key;
                     entry = entry.Next;
                 }
@@ -276,11 +271,6 @@ public class ThreadSafeTypeKeyHashtable<TValue>
                 var entry = table[i];
                 while (entry is not null)
                 {
-                    if (j >= size)
-                    {
-                        break;
-                    }
-
                     values[j++] = entry.Value;
                     entry = entry.Next;
                 }
@@ -307,11 +297,6 @@ public class ThreadSafeTypeKeyHashtable<TValue>
             var entry = table[i];
             while (entry is not null)
             {
-                if (j >= size)
-                {
-                    break;
-                }
-
                 kv[j++] = new(entry.Key, entry.Value);
                 entry = entry.Next;
             }

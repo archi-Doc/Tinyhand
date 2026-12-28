@@ -24,15 +24,8 @@ public static class TinyhandSerializerOptionsExtensions
     public static T DeserializeAndReconstruct<T>(this TinyhandSerializerOptions options, ref TinyhandReader reader)
     {
         reader.ApplySecurity(options.Security);
-        ITinyhandFormatter<T>? formatter;
-
-        formatter = options.Resolver.TryGetFormatter<T>();
-        if (formatter == null)
-        {
-            Throw(typeof(T), options.Resolver);
-        }
-
-        return formatter!.Deserialize(ref reader, options) ?? formatter!.Reconstruct(options);
+        var formatter = options.Resolver.GetFormatter<T>(); // It calls the standard resolver directly, which is faster than the call through the interface.
+        return formatter.Deserialize(ref reader, options) ?? formatter.Reconstruct(options);
     }
 
     /// <summary>
@@ -47,21 +40,9 @@ public static class TinyhandSerializerOptionsExtensions
     public static void DeserializeAndReconstruct<T>(this TinyhandSerializerOptions options, ref TinyhandReader reader, ref T value)
     {
         reader.ApplySecurity(options.Security);
-        ITinyhandFormatter<T>? formatter;
-
-        formatter = options.Resolver.TryGetFormatter<T>();
-        if (formatter == null)
-        {
-            Throw(typeof(T), options.Resolver);
-        }
-
-        formatter!.Deserialize(ref reader, ref value!, options);
-        value ??= formatter!.Reconstruct(options);
-    }
-
-    private static void Throw(Type t, IFormatterResolver resolver)
-    {
-        throw new FormatterNotRegisteredException(t.FullName + " is not registered in resolver: " + resolver.GetType());
+        var formatter = options.Resolver.GetFormatter<T>();
+        formatter.Deserialize(ref reader, ref value!, options);
+        value ??= formatter.Reconstruct(options);
     }
 }
 

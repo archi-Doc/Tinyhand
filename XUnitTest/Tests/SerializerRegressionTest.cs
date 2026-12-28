@@ -162,6 +162,9 @@ public class SerializerRegressionTest
         Assert.Throws<ArgumentOutOfRangeException>(() => default(ContiguousBuffer).Advance(1));
         Assert.Throws<ArgumentOutOfRangeException>(() => default(ContiguousBuffer).GetSpan(-1).Clear());
 
+        // The request is larger than an array can be. The message tells the check of the buffer from the one of the runtime.
+        Assert.Contains("contiguous", Assert.Throws<OutOfMemoryException>(() => default(ContiguousBuffer).GetSpan(int.MaxValue).Clear()).Message, StringComparison.Ordinal);
+
         var buffer = default(ContiguousBuffer);
         Assert.True(buffer.WrittenSpan.IsEmpty);
         buffer.Dispose(); // Nothing was rented.
@@ -177,6 +180,12 @@ public class SerializerRegressionTest
             Assert.Equal(Enumerable.Range(0, 100_000).Select(x => unchecked((byte)x)), buffer.WrittenSpan.ToArray());
 
             Assert.True(buffer.GetMemory(1_000_000).Length >= 1_000_000);
+            Assert.Equal(100_000, buffer.WrittenCount);
+            Assert.Equal(unchecked((byte)99_999), buffer.WrittenSpan[^1]);
+
+            // The written data and the request together do not fit into an array. Nothing is rented before the exception, so a copy can be used.
+            var copy = buffer;
+            Assert.Throws<OutOfMemoryException>(() => { copy.GetMemory(Array.MaxLength); });
             Assert.Equal(100_000, buffer.WrittenCount);
             Assert.Equal(unchecked((byte)99_999), buffer.WrittenSpan[^1]);
         }
@@ -292,10 +301,8 @@ public class SerializerRegressionTest
             Assert.Equal(expected, sequence.ToReadOnlySpan().ToArray());
         }
 
-        sequence.ToReadOnlySpan();
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var length = sequence.ToReadOnlySpan().Length;
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        var length = 0;
+        Assert.Equal(0, Tinyhand.Tests.TestHelper.MeasureAllocation(() => length = sequence.ToReadOnlySpan().Length));
         Assert.Equal(expected.Count, length);
 
         sequence.Dispose();

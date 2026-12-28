@@ -24,6 +24,7 @@ public interface IFormatterResolver
 
     /// <summary>
     /// Registers the identifiers of the supported types. See <see cref="TinyhandTypeIdentifier"/>.
+    /// Tinyhand calls this method only for its built-in resolver, so a custom resolver can leave it empty.
     /// </summary>
     void RegisterInstantiableTypes();
 }

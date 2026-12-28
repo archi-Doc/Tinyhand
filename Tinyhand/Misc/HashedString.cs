@@ -14,7 +14,8 @@ namespace Tinyhand;
 /// Loads localized strings from Tinyhand text, and finds them by identifier or hash. A string is searched for in the current culture first, and then in the default culture (<c>en-US</c>).
 /// </summary>
 /// <remarks>
-/// The text contains assignments of strings: <c>Hello = "Hello"</c>. The strings in a group get the name of the group: <c>Dialog = { Ok = "OK" }</c> defines <c>Dialog.Ok</c>. The first definition of an identifier is used, and strings longer than <see cref="MaxStringLength"/> are ignored.<br/>
+/// The text contains assignments of strings: <c>Hello = "Hello"</c>. The strings in a group get the name of the group: <c>Dialog = { Ok = "OK" }</c> defines <c>Dialog.Ok</c>. The first definition of an identifier is used.
+/// Values without quotation marks, names in quotation marks, and strings longer than <see cref="MaxStringLength"/> are ignored.<br/>
 /// <see cref="TinyhandGenerateHashAttribute"/> generates static properties with the hashes, such as <c>Strings.Dialog.Ok</c>. All methods can be called from several threads.
 /// </remarks>
 /// <example>
@@ -240,7 +241,7 @@ public static class HashedString
     /// Sets the current culture. Load the strings of the culture first.
     /// </summary>
     /// <param name="cultureName">The name of the culture, such as <c>ja-JP</c>.</param>
-    /// <returns><see langword="true"/> if the culture was set; <see langword="false"/> if no strings have been loaded for the culture.</returns>
+    /// <returns><see langword="true"/> if the culture was set; <see langword="false"/> if the culture is unknown: no strings have been loaded for it, and it has not been the default culture.</returns>
     public static bool TrySetCurrentCulture(string cultureName)
     {
         ArgumentNullException.ThrowIfNull(cultureName);
@@ -324,7 +325,7 @@ public static class HashedString
     /// </summary>
     /// <param name="culture">The name of the culture, such as <c>en-US</c>, or null for the default culture. <c>en</c> and <c>ja</c> are the same as <c>en-US</c> and <c>ja-JP</c>.</param>
     /// <param name="assembly">The assembly.</param>
-    /// <param name="name">The name of the resource without the name of the assembly, such as <c>Resources.strings-en.tinyhand</c>.</param>
+    /// <param name="name">The name of the resource without the name of the assembly, such as <c>Resources.strings-en.tinyhand</c>. The resource must have the full name <c>AssemblyName.name</c>, which is the default if the root namespace of the project is the name of the assembly.</param>
     /// <param name="reset"><see langword="true"/> to remove the existing strings of the culture first; <see langword="false"/> to add new strings. Existing strings are not replaced.</param>
     /// <exception cref="System.IO.FileNotFoundException">The resource does not exist.</exception>
     /// <exception cref="TinyhandException">The text is not valid.</exception>
@@ -374,12 +375,12 @@ public static class HashedString
         }
     }
 
-    private static Element ParseStream(Stream stream)
+    private static Group ParseStream(Stream stream)
     {
         if (stream.CanSeek)
         {
             ThrowIfTooLong(stream.Length - stream.Position);
-            return TinyhandParser.Parse(stream);
+            return (Group)TinyhandParser.Parse(stream); // The result is always a group.
         }
 
         using var sequence = new Arc.IO.ByteSequence();
@@ -392,7 +393,7 @@ public static class HashedString
             ThrowIfTooLong(length);
         }
 
-        return TinyhandParser.Parse(sequence.ToReadOnlySpan());
+        return (Group)TinyhandParser.Parse(sequence.ToReadOnlySpan());
     }
 
     private static void ThrowIfTooLong(long length)
@@ -423,13 +424,8 @@ public static class HashedString
         }
     }
 
-    private static void LoadElement(UInt64Hashtable<string> table, string groupName, Element element)
+    private static void LoadElement(UInt64Hashtable<string> table, string groupName, Group group)
     {
-        if (element is not Group group)
-        {
-            return;
-        }
-
         foreach (var x in group)
         {
             if (x is Assignment assignment)

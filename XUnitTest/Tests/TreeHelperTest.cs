@@ -87,6 +87,11 @@ public class TreeHelperTest
 
         // A quoted left side is a string, not an identifier.
         Parse("\"name\" = 1").ElementList[0].TryGetLeftIdentifierUtf16(out _).IsFalse();
+
+        // The UTF-8 variant has the same rules.
+        Parse("1").ElementList[0].TryGetLeftIdentifierUtf8(out _).IsFalse();
+        Parse("\"name\" = 1").ElementList[0].TryGetLeftIdentifierUtf8(out var none).IsFalse();
+        Assert.Null(none);
     }
 
     [Fact]

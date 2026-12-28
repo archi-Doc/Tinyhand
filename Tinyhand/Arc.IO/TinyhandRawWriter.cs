@@ -60,7 +60,7 @@ public ref struct TinyhandRawWriter
     }
 
     /// <summary>
-    /// Returns the buffers of the writer. Spans and memory of the writer are then not valid.
+    /// Returns the buffers of the writer. Spans and memory of the writer are then not valid. It does not call <see cref="Flush"/>.
     /// </summary>
     public void Dispose()
     {
@@ -93,7 +93,7 @@ public ref struct TinyhandRawWriter
         => this.writer.FlushAndGetReadOnlySpan(out span, out isInitialBuffer);
 
     /// <summary>
-    /// Commits the data to the <see cref="IBufferWriter{T}"/> of the writer. The <c>FlushAndGet...</c> methods call it automatically.
+    /// Commits the written data to the <see cref="IBufferWriter{T}"/> that the writer was created with. Call it after the last byte. Other writers do not need it.
     /// </summary>
     public void Flush()
         => this.writer.Flush();
@@ -110,6 +110,7 @@ public ref struct TinyhandRawWriter
     /// Adds bytes that were written to the memory of <see cref="GetSpan(int)"/>.
     /// </summary>
     /// <param name="count">The number of bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative, or larger than the memory.</exception>
     public void Advance(int count)
         => this.writer.Advance(count);
 
@@ -128,7 +129,7 @@ public ref struct TinyhandRawWriter
         => this.writer.Write(span);
 
     /// <summary>
-    /// Writes the content of a string in double quotation marks. Double quotation marks, backslashes, and control characters are escaped, but single quotation marks are not. The quotation marks around the string are not written.
+    /// Writes the content of a string in double quotation marks. Double quotation marks, backslashes, and control characters below U+0020 are escaped, but single quotation marks are not. The quotation marks around the string are not written.
     /// </summary>
     /// <param name="utf8">The UTF-8 text.</param>
     public void WriteEscapedUtf8(ReadOnlySpan<byte> utf8)
@@ -293,43 +294,40 @@ public ref struct TinyhandRawWriter
     /// Writes an integer as decimal text.
     /// </summary>
     /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the text was written.</returns>
+    /// <returns>Always <see langword="true"/>: the text of every value is written.</returns>
     public bool TryWriteInt64Text(long value)
     {
         Span<byte> span = this.writer.GetSpan(20);
-        if (Utf8Formatter.TryFormat(value, span, out var written))
-        {
-            // TryFormat wrote directly into the writer buffer, so just commit it.
-            this.writer.Advance(written);
-            return true;
-        }
+        var result = Utf8Formatter.TryFormat(value, span, out var written); // Always true: the span is long enough for every value.
 
-        return false;
+        // TryFormat wrote directly into the writer buffer, so just commit it.
+        this.writer.Advance(written);
+        return result;
     }
 
     /// <summary>
     /// Writes an integer as decimal text.
     /// </summary>
     /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the text was written.</returns>
+    /// <returns>Always <see langword="true"/>: the text of every value is written.</returns>
     public bool TryWriteUInt64Text(ulong value)
     {
         Span<byte> span = this.writer.GetSpan(20);
-        if (Utf8Formatter.TryFormat(value, span, out var written))
-        {
-            // TryFormat wrote directly into the writer buffer, so just commit it.
-            this.writer.Advance(written);
-            return true;
-        }
+        var result = Utf8Formatter.TryFormat(value, span, out var written); // Always true: the span is long enough for every value.
 
-        return false;
+        // TryFormat wrote directly into the writer buffer, so just commit it.
+        this.writer.Advance(written);
+        return result;
     }
 
     /// <summary>
-    /// Writes a floating-point number as text that Tinyhand can read, including <c>double.NaN</c> and <c>double.PositiveInfinity</c>.
+    /// Writes a floating-point number as text that Tinyhand can read. NaN and infinity are written as <c>double.NaN</c>, <c>double.PositiveInfinity</c>, and <c>double.NegativeInfinity</c>.
     /// </summary>
     /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the text was written.</returns>
+    /// <returns>Always <see langword="true"/>: the text of every value is written.</returns>
+    /// <remarks>
+    /// A whole number can be written without a decimal point or an exponent (<c>1</c>). Tinyhand reads such text as an integer.
+    /// </remarks>
     public bool TryWriteSingleText(float value)
     {
         if (float.IsNaN(value))
@@ -354,21 +352,21 @@ public ref struct TinyhandRawWriter
         }
 
         Span<byte> span = this.writer.GetSpan(32);
-        if (Utf8Formatter.TryFormat(value, span, out var written))
-        {
-            // TryFormat wrote directly into the writer buffer, so just commit it.
-            this.writer.Advance(written);
-            return true;
-        }
+        var result = Utf8Formatter.TryFormat(value, span, out var written); // Always true: the span is long enough for every value.
 
-        return false;
+        // TryFormat wrote directly into the writer buffer, so just commit it.
+        this.writer.Advance(written);
+        return result;
     }
 
     /// <summary>
-    /// Writes a floating-point number as text that Tinyhand can read, including <c>double.NaN</c> and <c>double.PositiveInfinity</c>.
+    /// Writes a floating-point number as text that Tinyhand can read. NaN and infinity are written as <c>double.NaN</c>, <c>double.PositiveInfinity</c>, and <c>double.NegativeInfinity</c>.
     /// </summary>
     /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the text was written.</returns>
+    /// <returns>Always <see langword="true"/>: the text of every value is written.</returns>
+    /// <remarks>
+    /// A whole number can be written without a decimal point or an exponent (<c>1</c>). Tinyhand reads such text as an integer.
+    /// </remarks>
     public bool TryWriteDoubleText(double value)
     {
         if (double.IsNaN(value))
@@ -393,14 +391,11 @@ public ref struct TinyhandRawWriter
         }
 
         Span<byte> span = this.writer.GetSpan(32);
-        if (Utf8Formatter.TryFormat(value, span, out var written))
-        {
-            // TryFormat wrote directly into the writer buffer, so just commit it.
-            this.writer.Advance(written);
-            return true;
-        }
+        var result = Utf8Formatter.TryFormat(value, span, out var written); // Always true: the span is long enough for every value.
 
-        return false;
+        // TryFormat wrote directly into the writer buffer, so just commit it.
+        this.writer.Advance(written);
+        return result;
     }
 
     /// <summary>

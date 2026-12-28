@@ -160,6 +160,12 @@ public class UntrustedCollectionSecurityTest
         var setBytes = TinyhandSerializer.Serialize(new DefaultOnlySet { 1, 2 });
         Assert.Throws<TinyhandException>(() => TinyhandSerializer.Deserialize<DefaultOnlySet>(setBytes, Untrusted));
         Assert.Equal(2, TinyhandSerializer.Deserialize<DefaultOnlySet>(setBytes, TinyhandSerializerOptions.Standard)!.Count);
+
+        // A set type whose constructor chooses the collision resistant comparer is accepted.
+        var resistant = TinyhandSerializer.Deserialize<ResistantSet>(setBytes, Untrusted)!;
+        Assert.Equal(2, resistant.Count);
+        Assert.Same(Untrusted.Security.GetEqualityComparer<long>(), resistant.Comparer);
+        Assert.Equal(2, TinyhandSerializer.Clone(resistant, Untrusted)!.Count);
     }
 
     [Theory]
@@ -236,6 +242,14 @@ public class UntrustedCollectionSecurityTest
 
     public sealed class DefaultOnlyDictionary : Dictionary<long, int>
     {
+    }
+
+    public sealed class ResistantSet : HashSet<long>
+    {
+        public ResistantSet()
+            : base(TinyhandSecurity.UntrustedData.GetEqualityComparer<long>())
+        {
+        }
     }
 
     public sealed class DefaultOnlySet : HashSet<long>

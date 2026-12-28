@@ -660,7 +660,7 @@ Done:
         }
         else
         {
-            if (TryParseInt64Fast(token, out var longResult) ||
+            if (TinyhandUtf8Reader.TryParseInt64Fast(token, out var longResult) ||
                 (Utf8Parser.TryParse(token, out longResult, out var bytesConsumed) && bytesConsumed == token.Length))
             {// long
                 return WriteInt64(array, position, longResult);
@@ -771,51 +771,6 @@ Done:
         }
 
         return 0;
-    }
-
-    /// <summary>
-    /// Parses "[+|-]digits" with at most 18 digits, which always fits in a <see cref="long"/>.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryParseInt64Fast(ReadOnlySpan<byte> span, out long result)
-    {
-        var i = 0;
-        var negative = false;
-        if (span.Length > 0)
-        {
-            if (span[0] == (byte)'-')
-            {
-                negative = true;
-                i = 1;
-            }
-            else if (span[0] == (byte)'+')
-            {
-                i = 1;
-            }
-        }
-
-        var digits = span.Length - i;
-        if ((uint)(digits - 1) >= 18)
-        {// No digits, or too many for the fast path.
-            result = 0;
-            return false;
-        }
-
-        ulong value = 0;
-        for (; i < span.Length; i++)
-        {
-            var d = (uint)(span[i] - '0');
-            if (d > 9)
-            {
-                result = 0;
-                return false;
-            }
-
-            value = (value * 10) + d;
-        }
-
-        result = negative ? -(long)value : (long)value;
-        return true;
     }
 
     /// <summary>

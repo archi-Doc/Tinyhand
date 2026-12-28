@@ -37,7 +37,7 @@ public interface IStructuralObject // TinyhandGenerator, ValueLinkGenerator
     IStructuralRoot? StructuralRoot { get; set; }
 
     /// <summary>
-    /// Gets or sets the parent, or null for the top object.
+    /// Gets or sets the parent. The parent of the top object is the root that was passed to <see cref="SetupStructure(IStructuralObject?, int)"/>. It is null if the object is not connected.
     /// </summary>
     IStructuralObject? StructuralParent { get; set; }
 
@@ -96,7 +96,7 @@ public interface IStructuralObject // TinyhandGenerator, ValueLinkGenerator
     /// <summary>
     /// Applies one record of a journal to this object or to one of its children. <see cref="JournalHelper.ReplayJournal(IStructuralObject, ReadOnlyMemory{byte})"/> calls this method.
     /// </summary>
-    /// <param name="reader">The reader at the start of the record, without the header.</param>
+    /// <param name="reader">The reader at the start of the part of the record that belongs to this object. The header and the keys that lead to this object are already read.</param>
     /// <returns><see langword="true"/> if the record was applied; otherwise, <see langword="false"/>.</returns>
     bool ProcessJournalRecord(ref TinyhandReader reader)
         => false;

@@ -1,7 +1,9 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Arc.Collections;
 using Tinyhand.IO;
 
@@ -588,6 +590,11 @@ internal sealed class UnorderedSetFormatter<T> : ITinyhandFormatter<UnorderedSet
 
 internal sealed class OrderedListFormatter<T> : ITinyhandFormatter<OrderedList<T>>
 {
+    private const int AddRangeThreshold = 16; // AddRange() adds fewer elements one by one.
+
+    // A list with the default comparer orders a reference type that is not IComparable<T> by the IComparable<T> of its elements, and not by the comparer.
+    private static readonly bool DefaultComparerOrdersList = typeof(T).IsValueType || typeof(IComparable<T>).IsAssignableFrom(typeof(T));
+
     public void Serialize(ref TinyhandWriter writer, OrderedList<T>? value, TinyhandSerializerOptions options)
     {
         if (value == null)
@@ -653,9 +660,10 @@ internal sealed class OrderedListFormatter<T> : ITinyhandFormatter<OrderedList<T
                 }
                 else
                 {
+                    var append = CanAppend(value);
                     for (var i = 0; i < len; i++)
                     {
-                        value.Add(formatter.Deserialize(ref reader, options)!);
+                        AddInOrder(value, formatter.Deserialize(ref reader, options)!, ref append);
                     }
                 }
             }
@@ -683,13 +691,43 @@ internal sealed class OrderedListFormatter<T> : ITinyhandFormatter<OrderedList<T
 
             var len = value.Count;
             var list = new OrderedList<T>(len, value.Comparer);
+            if (len >= AddRangeThreshold && CollectionCloneHelper.CanCopy(formatter))
+            {// A copy of an element is its clone. AddRange keeps the order, and needs one comparison per element.
+                list.AddRange(value.AsReadOnlySpan());
+                return list;
+            }
+
+            var append = CanAppend(list);
             for (var i = 0; i < len; i++)
             {
-                list.Add(formatter.Clone(value[i], options)!);
+                AddInOrder(list, formatter.Clone(value[i], options)!, ref append);
             }
 
             return list;
         }
+    }
+
+    // Gets a value indicating whether the comparer of the list tells where Add() puts an element.
+    private static bool CanAppend(OrderedList<T> list)
+        => DefaultComparerOrdersList || !ReferenceEquals(list.Comparer, Comparer<T>.Default);
+
+    // An element that is not smaller than the last one belongs at the end, where Add() would put it after a binary search.
+    // Serialize() writes the elements in order, so this is the usual case. Other data costs one more comparison: the first element out of order resets the flag.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddInOrder(OrderedList<T> list, T value, ref bool append)
+    {
+        if (append)
+        {
+            var count = list.Count;
+            append = count == 0 || list.Comparer.Compare(value, list[count - 1]) >= 0;
+            if (append)
+            {
+                ((UnorderedList<T>)list).Add(value); // Appends without a search.
+                return;
+            }
+        }
+
+        list.Add(value);
     }
 }
 
@@ -892,6 +930,12 @@ internal sealed class OrderedKeyValueListFormatter<TKey, TValue> : DictionaryFor
 
     protected override OrderedKeyValueList<TKey, TValue> CreateForClone(OrderedKeyValueList<TKey, TValue> source, int count, TinyhandSerializerOptions options)
         => new OrderedKeyValueList<TKey, TValue>(count, source.Comparer);
+
+    protected override bool TryCopy(OrderedKeyValueList<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out OrderedKeyValueList<TKey, TValue> copy)
+    {// Copies both arrays at once. The comparer instance is the same, so the entries are not sorted again and equal keys keep their order.
+        copy = new OrderedKeyValueList<TKey, TValue>(source, source.Comparer);
+        return true;
+    }
 
     protected override OrderedKeyValueList<TKey, TValue>.Enumerator GetSourceEnumerator(OrderedKeyValueList<TKey, TValue> source)
     {

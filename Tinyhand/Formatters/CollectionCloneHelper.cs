@@ -3,6 +3,7 @@
 using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using Tinyhand.IO;
 using Tinyhand.Resolvers;
 
 namespace Tinyhand.Formatters;
@@ -19,6 +20,15 @@ internal static class CollectionCloneHelper
     internal static bool CanCopy<T>(ITinyhandFormatter<T> formatter)
         => (!RuntimeHelpers.IsReferenceOrContainsReferences<T>() || typeof(T) == typeof(string)) &&
             ReferenceEquals(formatter, BuiltinResolver.Instance.TryGetFormatter<T>());
+
+    // Reads the array that ReadOnlyMemoryFormatter<T> and the related formatters write.
+    // The built-in array formatter does not ask the resolver for the formatter of T, so it is used only if that formatter is the built-in one, as in ReadOnlyMemoryFormatter<T>.Serialize().
+    internal static T[]? DeserializeArray<T>(ref TinyhandReader reader, TinyhandSerializerOptions options)
+    {
+        var formatter = options.Resolver.GetFormatter<T>();
+        var arrayFormatter = (CanCopy(formatter) ? BuiltinResolver.Instance.TryGetFormatter<T[]>() : null) ?? ArrayFormatter<T>.Instance;
+        return arrayFormatter.Deserialize(ref reader, options);
+    }
 
     internal static T[] Clone<T>(ReadOnlySpan<T> source, TinyhandSerializerOptions options)
     {
@@ -63,5 +73,11 @@ internal static class CollectionCloneHelper
         {
             destination[i] = formatter.Clone(source[i], options)!;
         }
+    }
+
+    // The built-in formatter of T[] if it reads the same data as the built-in formatter of T; otherwise, null. A byte[] has another format, and a string[] replaces nil elements.
+    internal static class PrimitiveArrayFormatter<T>
+    {
+        internal static readonly ITinyhandFormatter<T[]>? Instance = typeof(T) == typeof(byte) || RuntimeHelpers.IsReferenceOrContainsReferences<T>() ? null : BuiltinResolver.Instance.TryGetFormatter<T[]>();
     }
 }

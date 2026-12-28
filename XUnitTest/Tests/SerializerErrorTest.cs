@@ -137,6 +137,41 @@ public class SerializerErrorTest
     }
 
     [Fact]
+    public async Task InvalidDataInAStreamIsNotAReadError()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        foreach (var options in new[] { null, TinyhandSerializerOptions.Standard, TinyhandSerializerOptions.Lz4, Untrusted, UntrustedLz4 })
+        {
+            Check(Record.Exception(() => TinyhandSerializer.Deserialize<FailingClass>(new MemoryStream(Invalid, 0, 2, false, true), options, cancellationToken)));
+            Check(Record.Exception(() => TinyhandSerializer.Deserialize<FailingClass>(new MemoryStream(Invalid), options, cancellationToken))); // No public buffer: read like any other stream.
+            Check(await Record.ExceptionAsync(async () => await TinyhandSerializer.DeserializeAsync<FailingClass>(new MemoryStream(Invalid), options, cancellationToken)));
+        }
+
+        static void Check(Exception? exception)
+        {
+            var outer = Assert.IsType<TinyhandException>(exception);
+            Assert.StartsWith("Failed to deserialize", outer.Message, StringComparison.Ordinal);
+            Assert.IsType<InvalidOperationException>(outer.InnerException); // The cause, not another wrapper.
+        }
+    }
+
+    [Fact]
+    public async Task FailedSeekAfterTheValueIsAStreamError()
+    {
+        // The stream is moved back to the end of the value, which is one of the two bytes here.
+        var cancellationToken = TestContext.Current.CancellationToken;
+        Check(Record.Exception(() => TinyhandSerializer.Deserialize<int>(new SeekFailingStream([1, 2]), null, cancellationToken)));
+        Check(await Record.ExceptionAsync(async () => await TinyhandSerializer.DeserializeAsync<int>(new SeekFailingStream([1, 2]), null, cancellationToken)));
+
+        static void Check(Exception? exception)
+        {
+            var outer = Assert.IsType<TinyhandException>(exception);
+            Assert.StartsWith("Error occurred while reading", outer.Message, StringComparison.Ordinal);
+            Assert.IsType<IOException>(outer.InnerException);
+        }
+    }
+
+    [Fact]
     public void TextErrorsAreWrapped()
     {
         var value = new FailingClass(FailingClass.FailsWhenRead);
@@ -231,6 +266,8 @@ public class SerializerErrorTest
     [InlineData("92C7016200C4021005", "Invalid LZ4 block length.")]
     [InlineData("92C70162FFC4021005", "Invalid LZ4 block length.")] // -1
     [InlineData("92C70362CD01FFC4021005", "Invalid LZ4 block length.")] // 511 bytes from 2 bytes.
+    [InlineData("92C70962CF0000000100000000C40100", "Invalid LZ4 block length.")] // 4,294,967,296
+    [InlineData("92C70562CE80000000C40100", "Invalid LZ4 block length.")] // 2,147,483,648
     [InlineData("92C70162C0C4021005", "")] // The length is nil.
     [InlineData("92C7016202C4021005", "")] // The block has one byte only.
     public void InvalidCompressedDataIsRejected(string hex, string message)
@@ -307,6 +344,7 @@ public class SerializerErrorTest
         Assert.Null(TinyhandTypeIdentifier.TryParseOrDeserializeFromString(identifier, "throw"));
         Assert.Null(TinyhandTypeIdentifier.TryDeserialize(identifier, Invalid));
         Assert.Null(Read(Invalid, (ref r) => TinyhandTypeIdentifier.TryDeserialize(identifier, ref r)));
+        Assert.Null(TinyhandTypeIdentifier.TryReconstruct(identifier, TinyhandSerializerOptions.Standard with { Resolver = new EmptyResolver(), })); // The value cannot be created.
 
         // The type is not registered.
         const uint Unknown = 1;
@@ -365,6 +403,38 @@ public class SerializerErrorTest
         Assert.Throws<ArgumentNullException>(() => TinyhandSerializerOptions.Standard with { Resolver = null!, });
         Assert.Throws<ArgumentNullException>(() => CompositeResolver.Create(null!, []));
         Assert.Throws<ArgumentNullException>(() => CompositeResolver.Create([], null!));
+    }
+
+    [Fact]
+    public void DeserializeAndReconstructUsesTheResolverOfTheOptions()
+    {
+        var resolver = new ForwardingResolver();
+        var custom = TinyhandSerializerOptions.Standard with { Resolver = resolver, };
+        foreach (var options in new[] { TinyhandSerializerOptions.Standard, custom })
+        {
+            Assert.Equal([1, 2], Read([0x92, 1, 2], (ref r) => options.DeserializeAndReconstruct<List<int>>(ref r)));
+            Assert.Empty(Read([0xC0], (ref r) => options.DeserializeAndReconstruct<List<int>>(ref r))); // Nil becomes a new list.
+            Assert.Equal([3], Read([0x91, 3], (ref r) =>
+            {
+                List<int> value = null!;
+                options.DeserializeAndReconstruct(ref r, ref value);
+                return value;
+            }));
+        }
+
+        Assert.Equal(3, resolver.Lists); // The standard options do not call it, the other options do for every value.
+
+        var empty = TinyhandSerializerOptions.Standard with { Resolver = new EmptyResolver(), };
+        var message = $"System.Int32 is not registered in resolver: {typeof(EmptyResolver)}";
+        var exception = Assert.Throws<FormatterNotRegisteredException>(() => Read([1], (ref r) => empty.DeserializeAndReconstruct<int>(ref r)));
+        Assert.Equal(message, exception.Message);
+        exception = Assert.Throws<FormatterNotRegisteredException>(() => Read([1], (ref r) =>
+        {
+            var value = 0;
+            empty.DeserializeAndReconstruct(ref r, ref value);
+            return value;
+        }));
+        Assert.Equal(message, exception.Message);
     }
 
     [Fact]
@@ -438,6 +508,32 @@ public class SerializerErrorTest
         public void RegisterInstantiableTypes()
         {
         }
+    }
+
+    /// <summary>
+    /// Returns the formatters of the standard resolver and counts the requests for a list.
+    /// </summary>
+    private sealed class ForwardingResolver : IFormatterResolver
+    {
+        public int Lists { get; private set; }
+
+        public ITinyhandFormatter<T>? TryGetFormatter<T>()
+        {
+            this.Lists += typeof(T) == typeof(List<int>) ? 1 : 0;
+            return TinyhandSerializerOptions.Standard.Resolver.TryGetFormatter<T>();
+        }
+
+        public void RegisterInstantiableTypes()
+        {
+        }
+    }
+
+    /// <summary>
+    /// A stream that can be read, but not moved.
+    /// </summary>
+    private sealed class SeekFailingStream(byte[] data) : MemoryStream(data)
+    {
+        public override long Seek(long offset, SeekOrigin loc) => throw new IOException("Seek");
     }
 
     /// <summary>

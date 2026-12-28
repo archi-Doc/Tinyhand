@@ -94,7 +94,7 @@ public ref struct ByteBufferWriter
     #endregion
 
     /// <summary>
-    /// Returns the buffers of the writer. Spans, memory, and sequences of the writer are then not valid.
+    /// Returns the buffers of the writer. Spans, memory, and sequences of the writer are then not valid. It does not call <see cref="Flush"/>.
     /// </summary>
     public void Dispose()
     {
@@ -242,7 +242,7 @@ public ref struct ByteBufferWriter
     }
 
     /// <summary>
-    /// Commits the data to the <see cref="IBufferWriter{T}"/> of the writer. The <c>FlushAndGet...</c> methods call it automatically.
+    /// Commits the written data to the <see cref="IBufferWriter{T}"/> that the writer was created with. Call it after the last byte. Other writers do not need it.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Flush()
@@ -309,7 +309,15 @@ public ref struct ByteBufferWriter
     {
         if (this.bufferWriter == null)
         { // Initial Buffer
-            return this.initialBuffer.AsSpan(0, this.SpanSize).ToArray();
+            var size = this.SpanSize;
+            if (size < ByteSequence.UninitializedArrayLength)
+            {
+                return this.initialBuffer.AsSpan(0, size).ToArray();
+            }
+
+            var array = GC.AllocateUninitializedArray<byte>(size); // It is not cleared first, because every byte is written.
+            this.initialBuffer.AsSpan(0, size).CopyTo(array);
+            return array;
         }
 
         this.Flush();
@@ -319,7 +327,7 @@ public ref struct ByteBufferWriter
             throw new InvalidOperationException("FlushAndGetArray() is not supported for external IBufferWriter<byte>.");
         }
 
-        return this.byteSequence.ToReadOnlySequence().ToArray();
+        return this.byteSequence.ToArray();
     }
 
     /// <summary>
@@ -368,7 +376,7 @@ public ref struct ByteBufferWriter
             throw new InvalidOperationException("FlushAndGetArray() is not supported for external IBufferWriter<byte>.");
         }
 
-        array = this.byteSequence.ToReadOnlySequence().ToArray();
+        array = this.byteSequence.ToArray();
         written = array.Length;
         isInitialBuffer = false;
     }
@@ -395,7 +403,7 @@ public ref struct ByteBufferWriter
             throw new InvalidOperationException("FlushAndGetMemory() is not supported for external IBufferWriter<byte>.");
         }
 
-        memory = this.byteSequence.ToReadOnlySequence().ToArray().AsMemory();
+        memory = this.byteSequence.ToArray().AsMemory();
         isInitialBuffer = false;
     }
 
@@ -449,6 +457,7 @@ public ref struct ByteBufferWriter
     /// Adds bytes that were written to the memory of <see cref="GetSpan(int)"/>.
     /// </summary>
     /// <param name="count">The number of bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative, or larger than the memory.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)] // Hot path.
     public void Advance(int count)
     {

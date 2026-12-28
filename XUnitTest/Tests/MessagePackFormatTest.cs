@@ -255,6 +255,55 @@ public class MessagePackFormatTest
     }
 
     [Fact]
+    public void DateTimeStrings()
+    {
+        const DateTimeStyles Styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
+        string[] values =
+        [
+            "2026-12-24T01:02:03.1234567Z", "2026-12-24T01:02:03", "2026-12-24T10:02:03+09:00", "2026-12-24", "12/24/2026", " 2026-12-24 ",
+            "2026-12-24T01:02:03" + new string(' ', 45), // 64 bytes: the longest text that is parsed on the stack.
+            "2026-12-24T01:02:03" + new string(' ', 46), // 65 bytes
+            "2026-12-24T01:02:03" + new string(' ', 300), // str 16
+            "2026-12-24T01:02:03\u3000", // A character of 3 bytes.
+            string.Empty, "x", new string('1', 64), new string('1', 65), "\ud83d\ude00", new string('\u3042', 30),
+        ];
+
+        var parsed = 0;
+        foreach (var value in values)
+        {
+            var bytes = Write((ref w) => w.Write(value));
+            DateTime expected;
+            try
+            {
+                expected = DateTime.Parse(value, CultureInfo.InvariantCulture, Styles);
+            }
+            catch (FormatException)
+            {
+                Assert.Throws<FormatException>(() => Read(bytes, (ref r) => r.ReadDateTime()));
+                continue;
+            }
+
+            var actual = Read(bytes, (ref r) => (Value: r.ReadDateTime(), r.End));
+            Assert.Equal((expected, DateTimeKind.Utc, true), (actual.Value, actual.Value.Kind, actual.End));
+            parsed++;
+        }
+
+        Assert.Equal(10, parsed);
+
+        // Invalid UTF-8 is replaced, so it is not a date.
+        Assert.Throws<FormatException>(() => Read([0xA2, 0xFF, 0xFE], (ref r) => r.ReadDateTime()));
+        Assert.Throws<TinyhandException>(() => new TinyhandReader(new byte[] { 0xA2, 0xFF, 0xFE }, TinyhandSecurity.UntrustedData).ReadDateTime()); // The text is still validated.
+        CheckTruncation(Write((ref w) => w.Write("2026-12-24T01:02:03")), (ref r) => r.ReadDateTime());
+
+        // An identifier is not accepted.
+        Assert.Throws<TinyhandException>(() => Read(Write((ref w) => w.WriteIdentifier("2026-12-24")), (ref r) => r.ReadDateTime()));
+
+        // A date in text is parsed without a temporary string.
+        var data = Write((ref w) => w.Write("2026-12-24T01:02:03.1234567Z"));
+        Assert.Equal(0, Tinyhand.Tests.TestHelper.MeasureAllocation(() => Read(data, (ref r) => r.ReadDateTime())));
+    }
+
+    [Fact]
     public void AnyValueIsSkipped()
     {
         string[] values =

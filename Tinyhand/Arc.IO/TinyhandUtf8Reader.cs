@@ -36,12 +36,12 @@ public enum TinyhandAtomType
     LineFeed, // \n
 
     /// <summary>
-    /// The start of a group: <c>{</c>, or a deeper indentation.
+    /// The start of a group: <c>{</c>, a deeper indentation, or a <c>+ </c> marker.
     /// </summary>
     StartGroup, // {
 
     /// <summary>
-    /// The end of a group: <c>}</c>, or a smaller indentation.
+    /// The end of a group: <c>}</c>, or the end of an indented group.
     /// </summary>
     EndGroup, // }
 
@@ -268,12 +268,14 @@ public ref struct TinyhandUtf8Reader
     /// Gets the content of the current token as UTF-8 text. Strings are unescaped, and binary data is Base64Url text.
     /// </summary>
     /// <remarks>
+    /// Quotation marks and the prefixes <c>@</c>, <c>&amp;</c>, and <c>b</c> are not included. A comment includes its <c>//</c>, <c>#</c>, or <c>/* */</c>.
+    /// The span has no meaning for separators, line breaks, and the start and the end of a group.<br/>
     /// The span is valid until the next call of <see cref="Read"/>. Copy it if it is needed longer.
     /// </remarks>
     public ReadOnlySpan<byte> ValueSpan { get; private set; }
 
     /// <summary>
-    /// Gets the modifier if the current token is a <see cref="TinyhandAtomType.Modifier"/>.
+    /// Gets the modifier of a <see cref="TinyhandAtomType.Modifier"/> token. The value has no meaning for other tokens, so check <see cref="AtomType"/> first.
     /// </summary>
     public TinyhandModifierType ValueModifierType { get; private set; }
 
@@ -294,7 +296,7 @@ public ref struct TinyhandUtf8Reader
     public long ValueLong { get; private set; }
 
     /// <summary>
-    /// Gets the value of a <see cref="TinyhandAtomType.ULong"/> token.
+    /// Gets the value of a <see cref="TinyhandAtomType.ULong"/> token. The value has no meaning for other tokens, so check <see cref="AtomType"/> first.
     /// </summary>
     public ulong ValueULong { get; private set; }
 
@@ -397,6 +399,9 @@ public ref struct TinyhandUtf8Reader
     /// </summary>
     /// <param name="difference">The number of bytes. They must be on the current line.</param>
     /// <returns>The new position.</returns>
+    /// <remarks>
+    /// Bytes that are skipped in front of the first token of a line count as the indentation of that token.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int AddPosition(int difference)
     {
@@ -442,8 +447,8 @@ public ref struct TinyhandUtf8Reader
     }
 
     internal void ThrowUnexpectedCharacterException(byte b)
-    {
-        this.ThrowException($"Unexpected character \"{(char)b}\".");
+    {// A control character or a byte of a multi-byte character is shown as a number.
+        this.ThrowException(b is >= 0x20 and < 0x7F ? $"Unexpected character \"{(char)b}\"." : $"Unexpected character 0x{b:X2}.");
     }
 
     internal void ThrowUnexpectedEndException()
@@ -1103,7 +1108,7 @@ Unexpected_Symbol:
 
     /// <summary>
     /// Determines whether text contains characters that cannot be a part of an identifier. Such text must be quoted.
-    /// Other text can need quotation marks too: empty text, numbers, words such as <c>true</c> and <c>null</c>, and text that starts with <c>@</c>, <c>&amp;</c>, or <c>b'</c>.
+    /// Other text can need quotation marks too: empty text, words such as <c>true</c>, <c>null</c>, and <c>double.NaN</c>, and text that starts with a digit, <c>+</c>, <c>-</c>, <c>@</c>, <c>&amp;</c>, <c>'</c>, or <c>b'</c>.
     /// </summary>
     /// <param name="utf8">The UTF-8 text.</param>
     /// <returns><see langword="true"/> if there is such a character; otherwise, <see langword="false"/>.</returns>
@@ -1123,10 +1128,14 @@ Unexpected_Symbol:
 
     /// <summary>
     /// Parses "[+|-]digits" with at most 18 digits, which always fits in a <see cref="long"/>.
-    /// Anything else (more digits, other characters) is left to <see cref="Utf8Parser"/>.
+    /// Anything else (more digits, other characters) is left to <see cref="Utf8Parser"/>.<br/>
+    /// The specialized lexer of <see cref="TinyhandTreeConverter"/> uses it too, so that both read numbers in the same way.
     /// </summary>
+    /// <param name="span">The token.</param>
+    /// <param name="result">The number; 0 if the token was not parsed.</param>
+    /// <returns><see langword="true"/> if the token was parsed; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryParseInt64Fast(ReadOnlySpan<byte> span, out long result)
+    internal static bool TryParseInt64Fast(ReadOnlySpan<byte> span, out long result)
     {
         var i = 0;
         var negative = false;
@@ -1168,10 +1177,10 @@ Unexpected_Symbol:
     }
 
     /// <summary>
-    /// Reads a number. The token always starts with a digit, '+' or '-', so it can only be a number;
-    /// a token that cannot be parsed as one is an error.
+    /// Reads a number. The token starts with a digit, '+' or '-'. A token with a character that no number has is an identifier, such as "1abc";
+    /// another token that cannot be parsed as a number is an error.
     /// </summary>
-    /// <returns><see langword="true"/>; the number was read.</returns>
+    /// <returns><see langword="true"/> if the number was read; <see langword="false"/> if the token is an identifier.</returns>
     private bool ReadNumber()
     {
         ReadOnlySpan<byte> localBuffer = this.buffer.Slice(this.Position);

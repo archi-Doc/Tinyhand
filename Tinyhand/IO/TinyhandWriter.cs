@@ -23,7 +23,8 @@ namespace Tinyhand.IO;
 /// <remarks>
 /// Each method writes one value. After an array header or a map header, write exactly the announced number of elements, or of keys and values.<br/>
 /// Dispose every writer that you create, on the same thread and before an <c>await</c>. Do not copy a writer, and pass it by reference.
-/// Do not dispose a writer that is passed to your method.
+/// Do not dispose a writer that is passed to your method.<br/>
+/// <c>new TinyhandWriter()</c> is also a valid writer, which uses pooled memory.
 /// </remarks>
 /// <example>
 /// <code>
@@ -96,7 +97,7 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Returns the buffers of the writer. Spans, memory, and sequences of the writer are then not valid.
+    /// Returns the buffers of the writer. Spans, memory, and sequences of the writer are then not valid. It does not call <see cref="Flush"/>.
     /// </summary>
     public void Dispose()
     {
@@ -204,7 +205,7 @@ public ref struct TinyhandWriter
         => this.writer.FlushAndGetRentMemory();
 
     /// <summary>
-    /// Commits the data to the <see cref="IBufferWriter{T}"/> of the writer. Call it after the last value. The <c>FlushAndGet...</c> methods call it automatically.
+    /// Commits the written data to the <see cref="IBufferWriter{T}"/> that the writer was created with. Call it after the last value. Other writers do not need it.
     /// </summary>
     public void Flush() => this.writer.Flush();
 
@@ -219,6 +220,7 @@ public ref struct TinyhandWriter
     /// Adds bytes that were written to the memory of <see cref="GetSpan(int)"/>.
     /// </summary>
     /// <param name="count">The number of bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The number is negative, or larger than the memory.</exception>
     public void Advance(int count) => this.writer.Advance(count);
 
     /// <summary>
@@ -1077,7 +1079,9 @@ public ref struct TinyhandWriter
     /// </summary>
     /// <param name="utf8">The identifier as UTF-8 text.</param>
     /// <remarks>
-    /// It can be read as a string. Types with string keys do not accept it as a key, so write a string for the key of a member.
+    /// A string member accepts it, and <see cref="TinyhandReader.ReadString"/> reads it, but <see cref="TinyhandReader.ReadStringSpan"/> does not.
+    /// Types with string keys do not accept it as a key, so write a string for the key of a member.<br/>
+    /// Text that is not valid as an identifier, for example with a space, is converted to text in quotation marks.
     /// </remarks>
     public void WriteIdentifier(ReadOnlySpan<byte> utf8)
     {// code[1], length[4], extcode[1], utf8
@@ -1094,7 +1098,9 @@ public ref struct TinyhandWriter
     /// </summary>
     /// <param name="utf16">The identifier.</param>
     /// <remarks>
-    /// It can be read as a string. Types with string keys do not accept it as a key, so write a string for the key of a member.
+    /// A string member accepts it, and <see cref="TinyhandReader.ReadString"/> reads it, but <see cref="TinyhandReader.ReadStringSpan"/> does not.
+    /// Types with string keys do not accept it as a key, so write a string for the key of a member.<br/>
+    /// Text that is not valid as an identifier, for example with a space, is converted to text in quotation marks.
     /// </remarks>
     public void WriteIdentifier(string utf16)
     {// code[1], length[4], extcode[1], utf8

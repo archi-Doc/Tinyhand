@@ -81,9 +81,47 @@ public class TextScannerTest
     }
 
     [Theory]
+    [InlineData("}", 1, 1)]
+    [InlineData("a = 1}", 1, 6)]
+    [InlineData("{}}", 1, 3)]
+    [InlineData("a\n  b\n}", 3, 1)] // The brace closes the indented group, then nothing is open.
+    [InlineData("+ 1\n}", 2, 1)]
+    [InlineData("{ a\n  b }\n}", 3, 1)]
+    public void CloseBraceWithoutOpenBrace(string text, int line, int position)
+    {// The reader reports it, for the converter and for the parser.
+        var expected = $"Line: {line}, Byte Position: {position}, Close brace without a matching open brace.";
+        var utf8 = Encoding.UTF8.GetBytes(text);
+        Assert.Equal(expected, Assert.Throws<TinyhandException>(() => FromText(utf8)).Message);
+        Assert.Equal(expected, Assert.Throws<TinyhandException>(() => FromText(utf8, false)).Message);
+        Assert.Equal(expected, Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(utf8)).Message);
+        Assert.Equal(expected, Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(utf8, TinyhandParserOptions.ContextualInformation)).Message);
+    }
+
+    [Theory]
+    [InlineData("a = 1 /x", "Line: 1, Byte Position: 8, Unexpected character \"x\".")]
+    [InlineData("a /", "Line: 1, Byte Position: 3, Unexpected character \"/\".")]
+    [InlineData("a = )", "Line: 1, Byte Position: 5, Unexpected character \")\".")]
+    [InlineData("a /\u65E5", "Line: 1, Byte Position: 4, Unexpected character 0xE6.")] // Not a garbled character.
+    [InlineData("a /\t", "Line: 1, Byte Position: 4, Unexpected character 0x09.")]
+    [InlineData("a /\n", "Line: 1, Byte Position: 4, Unexpected character 0x0A.")] // The message stays on one line.
+    [InlineData("a /\u001F", "Line: 1, Byte Position: 4, Unexpected character 0x1F.")]
+    [InlineData("a / b", "Line: 1, Byte Position: 4, Unexpected character \" \".")]
+    [InlineData("a /~", "Line: 1, Byte Position: 4, Unexpected character \"~\".")]
+    [InlineData("a /\u007F", "Line: 1, Byte Position: 4, Unexpected character 0x7F.")]
+    public void UnexpectedCharacterIsReadable(string text, string message)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(text);
+        Assert.Equal(message, Assert.Throws<TinyhandException>(() => FromText(utf8)).Message);
+        Assert.Equal(message, Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(utf8)).Message);
+        Assert.Equal(message, Assert.Throws<TinyhandException>(() => TinyhandParser.Parse(utf8, TinyhandParserOptions.ContextualInformation)).Message);
+    }
+
+    [Theory]
     [InlineData("a\u00A0=\u20001\u3000b\u200A=\u20022", "82A16101A16202")]
     [InlineData("\u00E9\u3042\u201C\u2100 = \u30001", "81ABC3A9E38182E2809CE2848001")] // Bytes that also begin a white space.
     [InlineData("\u3042\u00A0= 1", "81A3E3818201")]
+    [InlineData("\u00B5s = 5", "81A3C2B57305")] // C2 B5 is not a white space; C2 A0 is.
+    [InlineData("\u2026x = \u2014, \u00A5 = \u00B0", "82A4E280A678A3E28094A2C2A5A2C2B0")] // Tokens that start with E2 80 or C2, but not with a white space.
     [InlineData("a = 1\u2028b = 2\u2029c = 3", "83A16101A16202A16303")]
     [InlineData("a =\u2028  b = 1", "81A16181A16201")]
     [InlineData("a = /* 1 * / /* */ 2 /**/", "81A16102")]
@@ -94,6 +132,7 @@ public class TextScannerTest
     [InlineData("a = \"0123456789abcdef'\\\"\", b = 'x\\ty'", "82A161B2303132333435363738396162636465662722A162A3780979")]
     [InlineData("a = +5, b = -0, c = 1e2, d = 123456789012345678901", "")] // Too large.
     [InlineData("a = +5, b = -7, c = 1e2, d = 12345678901234567890", "84A16105A162F9A163CB4059000000000000A164CFAB54A98CEB1F0AD2")]
+    [InlineData("+999999999999999999, -999999999999999999, 0999999999999999999, +0, -0, 00, -00000000000000000001, +9223372036854775807, -9223372036854775808", "99CF0DE0B6B3A763FFFFD3F21F494C589C0001CF0DE0B6B3A763FFFF000000FFCF7FFFFFFFFFFFFFFFD38000000000000000")] // 18 digits with a sign, 19 digits, zeros.
     [InlineData("nul = true, nulls = false, truE = null, falsy = -1x", "84A36E756CC3A56E756C6C73C2A474727545C0A566616C7379A32D3178")]
     [InlineData("double.Na = double.NaN, double.NaNs = double.NegativeInfinity", "82A9646F75626C652E4E61CBFFF8000000000000AB646F75626C652E4E614E73CBFFF0000000000000")]
     [InlineData("b = b, bb = b\"\", @id = 'b'", "83A162A162A26262C400A3406964A162")]

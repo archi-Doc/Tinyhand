@@ -13,12 +13,12 @@ public static class MessagePackExtensionCodes
     public const byte DateTime = 99;
 
     /// <summary>
-    /// The header of data that is compressed with LZ4.
+    /// The header of data that is compressed with LZ4. It is the first element of an array, and contains the uncompressed length of each block as a MessagePack integer. The compressed blocks follow as binary values in the same array.
     /// </summary>
     public const byte Lz4BlockArray = 98;
 
     /// <summary>
-    /// An identifier as UTF-8 text. It is converted to text without quotation marks.
+    /// An identifier as UTF-8 text, always in the ext 32 format. It is converted to text without quotation marks, or in quotation marks if it is not valid as an identifier.
     /// </summary>
     public const byte Identifier = 97;
 

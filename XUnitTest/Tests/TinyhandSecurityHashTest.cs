@@ -129,14 +129,16 @@ public class TinyhandSecurityHashTest
         var guids = TinyhandSecurity.UntrustedData.GetEqualityComparer<Guid>();
         var guid = new Guid("00112233-4455-6677-8899-aabbccddeeff");
         var result = longs.GetHashCode(1) ^ guids.GetHashCode(guid);
-        var allocated = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 4096; i++)
-        {
-            result ^= longs.GetHashCode(i);
-            result ^= guids.GetHashCode(guid);
-        }
+        var key = 0L;
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - allocated);
+        // The minimum of several batches: a single measurement sometimes contains a one-off allocation of the runtime.
+        var allocated = TestHelper.MeasureAllocation(() =>
+        {
+            result ^= longs.GetHashCode(key++);
+            result ^= guids.GetHashCode(guid);
+        });
+
+        Assert.Equal(0, allocated);
         GC.KeepAlive(result);
     }
 

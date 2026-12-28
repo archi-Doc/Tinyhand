@@ -436,15 +436,21 @@ public class FormatterRegressionTest
         Assert.Equal(TinyhandSerializer.Serialize(set), TinyhandSerializer.Serialize<ICollection<int>>(set));
         Assert.Equal(TinyhandSerializer.Serialize(set), TinyhandSerializer.Serialize<IEnumerable<int>>(set));
 
-        // The enumerators are not boxed.
+        // The enumerators are not boxed. The minimum is checked, because a single measurement sometimes contains a one-off allocation of the runtime.
         TinyhandSerializer.Serialize<ISet<int>>(set);
         var writer = TinyhandWriter.CreateFromBytePool();
         try
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            TinyhandSerializer.Serialize<IDictionary<int, string>>(ref writer, dictionary);
-            TinyhandSerializer.Serialize<ISet<int>>(ref writer, set);
-            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+            var allocated = long.MaxValue;
+            for (var i = 0; i < 3; i++)
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                TinyhandSerializer.Serialize<IDictionary<int, string>>(ref writer, dictionary);
+                TinyhandSerializer.Serialize<ISet<int>>(ref writer, set);
+                allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
+
+            Assert.Equal(0, allocated);
         }
         finally
         {

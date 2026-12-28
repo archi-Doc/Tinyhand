@@ -8,7 +8,7 @@ using Tinyhand.IO;
 namespace Tinyhand;
 
 /// <summary>
-/// Provides methods that serialize an object without specifying its type, such as <c>person.Serialize()</c>.
+/// Provides methods that serialize an object, or read data into it, without specifying its type, such as <c>person.Serialize()</c>.
 /// </summary>
 /// <remarks>
 /// They are available for types with a <see cref="TinyhandObjectAttribute"/>. The runtime type of the object is used, and no union key is written.
@@ -145,7 +145,7 @@ public static partial class TinyhandSerializerExtensions
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
     /// <returns><see langword="true"/> if no error occurred. If the method returns <see langword="false"/>, some members may already have new values.</returns>
     /// <remarks>
-    /// Members that are nil in the data, or are not serialized, keep their values. A member with a string key that is missing in the data can be reset to its initializer.
+    /// Members that are nil in the data, or are not serialized, keep their values. A member with a string key that is missing in the data can be reset to its initializer, or be replaced by a new instance.
     /// See <see cref="TinyhandSerializer.DeserializeObject{T}(ReadOnlySpan{byte}, ref T)"/> for details.
     /// </remarks>
     public static bool TryDeserialize(this ITinyhandSerializable value, ref TinyhandReader reader, TinyhandSerializerOptions? options = null)
@@ -204,7 +204,7 @@ public static partial class TinyhandSerializerExtensions
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializer.DefaultOptions"/>.</param>
     /// <returns><see langword="true"/> if no error occurred. If the method returns <see langword="false"/>, some members may already have new values.</returns>
     /// <remarks>
-    /// Members that are nil in the data, or are not serialized, keep their values. A member with a string key that is missing in the data can be reset to its initializer.
+    /// Members that are nil in the data, or are not serialized, keep their values. A member with a string key that is missing in the data can be reset to its initializer, or be replaced by a new instance.
     /// See <see cref="TinyhandSerializer.DeserializeObject{T}(ReadOnlySpan{byte}, ref T)"/> for details.
     /// </remarks>
     public static bool TryDeserialize(this ITinyhandSerializable value, ReadOnlySpan<byte> data, TinyhandSerializerOptions? options = null)

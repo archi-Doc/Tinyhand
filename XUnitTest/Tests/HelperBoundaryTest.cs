@@ -314,6 +314,7 @@ public class HelperBoundaryTest
         Assert.True(copy == copy2 && copy != text && copy.GetHashCode() == copy2.GetHashCode());
         Assert.True(new Utf8String() == default && default(Utf8String).ToString().Length == 0 && new Utf8String(default(Utf8String)).Span.IsEmpty);
         Assert.Equal("a\uFFFD", new Utf8String([(byte)'a', 0xFF]).ToString()); // Invalid bytes are replaced.
+        Assert.Equal(string.Empty, new Utf8String((byte[])null!).ToString());
     }
 
     [Fact]
@@ -359,6 +360,28 @@ public class HelperBoundaryTest
             Assert.Throws<InvalidDataException>(() => Read(data, static (ref r) => r.ReadKeyRecord()));
             Assert.Throws<InvalidDataException>(() => Read(data, static (ref r) => r.ReadValueRecord()));
         }
+    }
+
+    [Fact]
+    public void JournalRecordTypesAreOneByte()
+    {// Every type is one raw byte, also Invalid (255), which MessagePack would write as two bytes.
+        foreach (var type in Enum.GetValues<JournalRecordType>())
+        {
+            var bytes = Write((ref w) => w.Write(type));
+            Assert.Equal([(byte)type], bytes);
+
+            var reader = new TinyhandReader(bytes);
+            Assert.True(reader.TryPeekJournalRecord(out var record));
+            Assert.Equal(type, record);
+            Assert.True(reader.TryReadJournalRecord(out record));
+            Assert.Equal(type, record);
+            Assert.True(reader.End);
+        }
+
+        // The same through the interface: a header of 4 bytes and the record.
+        var root = new JournalTester();
+        ((IStructuralObject)root).AddJournalRecord(JournalRecordType.Invalid);
+        Assert.Equal([0, 0, 1, (byte)JournalType.Record, 255], root.GetJournal());
     }
 
     [Fact]

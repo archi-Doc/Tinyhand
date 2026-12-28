@@ -30,6 +30,7 @@ public class Utf8ToBinaryTest
         "x = 1\n  y = 2\n    z = 3\nw = 4",
         "obj\n  a = 1\n  b = 2\nobj2\n  c = 3",
         "null, true, false, 1, -1, 1.5, 1e5, -2.5e-3, 18446744073709551615, -9223372036854775808, 9223372036854775807, 1234567890123456789, 12345678901234567890",
+        "+999999999999999999, -999999999999999999, 0999999999999999999, +0, -0, 00, -00000000000000000001, +9223372036854775807, -9223372036854775808", // The limits of the fast path for integers.
         "\"esc\\\"aped\\n\\t\\\\\\u0041\", 'single', \"\"\"triple\nquoted\"\"\", \"\", \"\"\"\"\"\"",
         "b\"AQID\", b'BAUG', b\"\"",
         "@special = 1, &i32 x = 2, &required z = 4",
@@ -43,6 +44,13 @@ public class Utf8ToBinaryTest
         "{a = 1,\u2028b = 2}",
         "{a = 1,\u2029b = 2}",
         "{a = 1, b\u2000=\u200A2}",
+        "\u00B5s = 5", // C2 B5: the first byte of U+00A0, but not a white space.
+        "\u00A3 = 1, a\u00A9 = \u00B0",
+        "\u00A5 = \u00A5100",
+        "\u2026x = 1", // E2 80 A6: the first two bytes of U+2000, but not a white space.
+        "\u2018q\u2019 = \u2014",
+        "  \u2014 = 1",
+        "a\u00A0\u00A5\u3000\u3001\u2026 b",
         "{ a = { b = 1 } c = 2 }",
         "123abc",
         "1.2.3",
@@ -117,6 +125,37 @@ public class Utf8ToBinaryTest
         foreach (var text in Texts)
         {
             Compare(Encoding.UTF8.GetBytes(text));
+        }
+    }
+
+    [Fact]
+    public void TruncatedMultiByteWhiteSpace()
+    {// The first bytes of a multi-byte white space at the end of the text are a part of an identifier.
+        Test([0x61, 0x20, 0xC2], [0xA0], "92A161A1C2");
+        Test([0xC2], [0xA0], "91A1C2");
+        Test([0xE2], [0x80, 0x80], "91A1E2");
+        Test([0xE2, 0x80], [0x80], "91A2E280");
+        Test([0xE2, 0x80], [0xA8], "91A2E280");
+        Test([0xE3, 0x80], [0x80], "91A2E380");
+        Test([0x78, 0x3D, 0xE3, 0x80], [0x80], "81A178A2E380");
+
+        static void Test(byte[] utf8, byte[] rest, string binary)
+        {
+            Compare(utf8);
+            Assert.Equal(binary, Run(utf8, true, false));
+
+            // The bytes after the text would complete the white space. They are not a part of the text.
+            byte[] longer = [.. utf8, .. rest];
+            var buffer = TinyhandTreeConverter.BinaryBuffer.Acquire();
+            try
+            {
+                TinyhandTreeConverter.FromUtf8ToBinary(longer.AsSpan(0, utf8.Length), true, ref buffer);
+                Assert.Equal(binary, Convert.ToHexString(buffer.Span));
+            }
+            finally
+            {
+                buffer.Release();
+            }
         }
     }
 

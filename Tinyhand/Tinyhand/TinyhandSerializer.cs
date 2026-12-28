@@ -49,7 +49,7 @@ public static partial class TinyhandSerializer
     #region Base
 
     /// <summary>
-    /// The size of the reusable buffer that each thread keeps for serialization, in bytes (32 KiB).
+    /// The size of the reusable buffers that each thread keeps for serialization, and the default initial size of a pooled buffer, in bytes (32 KiB).
     /// </summary>
     public const int InitialBufferSize = 32 * 1024;
 
@@ -179,20 +179,29 @@ public static partial class TinyhandSerializer
         var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
         try
         {
-            if (!options.HasLz4CompressFlag)
+            try
             {
-                try
+                if (!options.HasLz4CompressFlag)
                 {
                     T.Serialize(ref writer, ref Unsafe.AsRef(in value), options);
                 }
-                catch (Exception ex)
-                {
-                    throw new TinyhandException($"Failed to serialize {typeof(T).FullName} value.", ex);
+                else
+                {// The generated code is called here as well: Serialize(ref writer, ...) would look up a formatter.
+                    var w = TinyhandWriter.CreateFromThreadStaticBuffer2();
+                    try
+                    {
+                        T.Serialize(ref w, ref Unsafe.AsRef(in value), options);
+                        ToLZ4BinaryCore(w.FlushAndGetReadOnlySequence(), ref writer);
+                    }
+                    finally
+                    {
+                        w.Dispose();
+                    }
                 }
             }
-            else
+            catch (Exception ex)
             {
-                Serialize(ref writer, value, options);
+                throw new TinyhandException($"Failed to serialize {typeof(T).FullName} value.", ex);
             }
 
             return writer.FlushAndGetArray();
@@ -261,16 +270,9 @@ public static partial class TinyhandSerializer
     {
         options ??= DefaultOptions;
         reader.ApplySecurity(options.Security);
-        var st = reader.ReadStringIfPresent();
-        if (st is not null)
-        {
-            var success = T.TryParse(st, out var parsed, out var consumed);
-            if (reader.ValidateStringValues && (!success || consumed != st.Length))
-            {
-                throw new TinyhandException("The string-convertible value is invalid or contains trailing characters.");
-            }
-
-            value = parsed;
+        if (reader.IsNextStringOrIdentifier)
+        {// The reader converts the text without creating a string, and checks it in the same way.
+            reader.ReadStringConvertible(ref value);
         }
         else
         {
@@ -291,16 +293,9 @@ public static partial class TinyhandSerializer
     {
         options ??= DefaultOptions;
         reader.ApplySecurity(options.Security);
-        var st = reader.ReadStringIfPresent();
-        if (st is not null)
+        if (reader.IsNextStringOrIdentifier)
         {
-            var success = T.TryParse(st, out var parsed, out var consumed);
-            if (reader.ValidateStringValues && (!success || consumed != st.Length))
-            {
-                throw new TinyhandException("The string-convertible value is invalid or contains trailing characters.");
-            }
-
-            value = parsed!;
+            reader.ReadStringConvertible(ref value!);
         }
         else
         {
@@ -355,14 +350,20 @@ public static partial class TinyhandSerializer
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
     /// <param name="data">The serialized data.</param>
-    /// <param name="value">The object to update. If it is null, a new object is created.</param>
+    /// <param name="value">The object to update. If it is null, a new object is created. Nil in the data does not change it.</param>
     /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <remarks>
-    /// Members that are not serialized keep their values. Dictionaries and sets are cleared and filled again. Arrays, lists, and other collections are replaced by new instances.<br/>
+    /// Members that are not serialized keep their values. Members whose types have a <see cref="TinyhandObjectAttribute"/> are read in place too (see <see cref="TinyhandObjectAttribute.ReuseMembers"/>).
+    /// Dictionaries and sets are cleared and filled again. Arrays, lists, and other collections are replaced by new instances.<br/>
     /// Nil in the data keeps the current value of a member. Members that are equal to their initializers are written as nil,
     /// so use <c>SkipDefaultValues = false</c> (<see cref="TinyhandObjectAttribute.SkipDefaultValues"/>) for types that are read in this way.
-    /// A member that is missing in the data also keeps its value, with one exception:
-    /// if it has a string key, and its initializer is a number, a character, a non-empty string, an enum value, or null for a string (<c>= null!</c>), it is reset to the initializer.<br/>
+    /// A member that is missing in the data also keeps its value, with these exceptions for members with a string key:
+    /// <list type="bullet">
+    /// <item><description>A member whose initializer is a number, a character, a non-empty string, an enum value, or null for a string (<c>= null!</c>) is reset to the initializer. This includes the members of a missing struct, unless the struct is nullable.</description></item>
+    /// <item><description>A non-nullable member whose type has a <see cref="TinyhandObjectAttribute"/> is replaced by a new instance if it is not reused (<see cref="ReuseAttribute"/>, <see cref="TinyhandObjectAttribute.ReuseMembers"/>).</description></item>
+    /// <item><description>Any other non-nullable member that is null is created: an empty string, an empty collection, or a new object. For nullable members, see <see cref="ReconstructAttribute"/>.</description></item>
+    /// <item><description>A non-nullable member of a union type causes an exception (see <see cref="TinyhandUnionAttribute"/>).</description></item>
+    /// </list>
     /// If an exception is thrown, some members may already have new values.
     /// </remarks>
     public static void DeserializeObject<T>(ReadOnlySpan<byte> data, ref T? value)
@@ -520,7 +521,7 @@ public static partial class TinyhandSerializer
     /// Attempts to read data into an existing object by calling its generated code directly.
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
-    /// <param name="reader">The reader that provides the data.</param>
+    /// <param name="reader">The reader that provides the data. Its position is undefined if an error occurred.</param>
     /// <param name="value">The object to update. If it is null, a new object is created. It is set to the default value if an error occurs.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Compressed data is not supported.</param>
     /// <returns><see langword="true"/> if no error occurred and <paramref name="value"/> is not null; otherwise, <see langword="false"/>.</returns>
@@ -556,6 +557,7 @@ public static partial class TinyhandSerializer
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>. Unions are not supported.</typeparam>
     /// <param name="value">The existing object, or null. It is not null when the method returns. In an existing struct, members with constant initializers are reset to them.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <exception cref="TinyhandException">The type is a union.</exception>
     public static void ReconstructObject<T>([NotNull] scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandReconstructable<T>
     {
@@ -569,6 +571,7 @@ public static partial class TinyhandSerializer
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>. Unions are not supported.</typeparam>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <returns>The new object. Its members have the values of their initializers. For a struct, only constant initializers are applied, because its constructor is not called.</returns>
+    /// <exception cref="TinyhandException">The type is a union.</exception>
     public static T ReconstructObject<T>(TinyhandSerializerOptions? options = null)
         where T : ITinyhandReconstructable<T>
     {
@@ -619,6 +622,7 @@ public static partial class TinyhandSerializer
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <returns>The new value.</returns>
     /// <exception cref="FormatterNotRegisteredException">The type is not supported.</exception>
+    /// <exception cref="TinyhandException">The type is a union.</exception>
     public static T Reconstruct<T>(TinyhandSerializerOptions? options = null)
     {
         options = options ?? DefaultOptions;
@@ -653,6 +657,9 @@ public static partial class TinyhandSerializer
     /// <param name="value">The value to serialize.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// If serialization fails, the buffer writer can already contain a part of the data. An exception of the buffer writer itself is wrapped only in some cases.
+    /// </remarks>
     public static void Serialize<T>(IBufferWriter<byte> writer, T value, TinyhandSerializerOptions? options = null)
     {
         var w = new TinyhandWriter(writer);
@@ -821,12 +828,14 @@ public static partial class TinyhandSerializer
     /// <param name="stream">The stream that receives the data.</param>
     /// <param name="value">The value to serialize.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
     /// <exception cref="TinyhandException">Serialization or writing failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <remarks>
     /// The value is serialized to memory first. Nothing is written if serialization fails.
     /// </remarks>
     public static void Serialize<T>(Stream stream, T value, TinyhandSerializerOptions? options = null)
     {
+        ArgumentNullException.ThrowIfNull(stream);
         var writer = TinyhandWriter.CreateFromThreadStaticBuffer();
         try
         {
@@ -897,12 +906,14 @@ public static partial class TinyhandSerializer
     /// <param name="value">The value to serialize.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <returns>A task that completes when the data is written.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
     /// <exception cref="TinyhandException">Serialization or writing failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <remarks>
     /// The value is serialized to memory before the method returns the task, so it can be changed after that. Only writing is asynchronous.
     /// </remarks>
     public static async Task SerializeAsync<T>(Stream stream, T value, TinyhandSerializerOptions? options = null)
     {
+        ArgumentNullException.ThrowIfNull(stream);
         var byteSequence = new ByteSequence();
         try
         {
@@ -1126,6 +1137,7 @@ public static partial class TinyhandSerializer
     /// <param name="stream">The stream to read. It is read to its end.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
     /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <remarks>
     /// A seekable stream is positioned after the value, so repeated calls read a sequence of values.
@@ -1146,6 +1158,7 @@ public static partial class TinyhandSerializer
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <param name="cancellationToken">The token that cancels the operation. It is checked before each read.</param>
     /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
     /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <exception cref="OperationCanceledException">The operation was canceled.</exception>
     /// <remarks>
@@ -1167,25 +1180,29 @@ public static partial class TinyhandSerializer
         var buffer = default(ContiguousBuffer);
         try
         {
-            int bytesRead;
-            do
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                bytesRead = stream.Read(GetReadMemory(ref buffer, expectedLength, limits).Span);
-                buffer.Advance(bytesRead);
-                limits.CheckInputLength(buffer.WrittenCount);
+                int bytesRead;
+                do
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bytesRead = stream.Read(GetReadMemory(ref buffer, expectedLength, limits).Span);
+                    buffer.Advance(bytesRead);
+                    limits.CheckInputLength(buffer.WrittenCount);
+                }
+                while (bytesRead > 0);
             }
-            while (bytesRead > 0);
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new TinyhandException("Error occurred while reading from the stream.", ex);
+            }
 
+            // Invalid data is not a read error: it is reported as by the other overloads.
             return DeserializeAndRewindStreamIfPossible<T>(stream, options, buffer.WrittenSpan);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new TinyhandException("Error occurred while reading from the stream.", ex);
         }
         finally
         {
@@ -1200,6 +1217,7 @@ public static partial class TinyhandSerializer
     /// <param name="stream">The stream to read. It is read from the current position to its end.</param>
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
     /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <remarks>
     /// See <see cref="Deserialize{T}(Stream, TinyhandSerializerOptions)"/> for the position of the stream and for network streams.
@@ -1215,6 +1233,7 @@ public static partial class TinyhandSerializer
     /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
     /// <param name="cancellationToken">The token that cancels reading.</param>
     /// <returns>The value, or null if the data is nil.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
     /// <exception cref="TinyhandException">The data is not valid, or exceeds a limit, or reading failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <exception cref="OperationCanceledException">The operation was canceled.</exception>
     /// <remarks>
@@ -1236,25 +1255,29 @@ public static partial class TinyhandSerializer
         var buffer = default(ContiguousBuffer);
         try
         {
-            int bytesRead;
-            do
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                bytesRead = await stream.ReadAsync(GetReadMemory(ref buffer, expectedLength, limits), cancellationToken).ConfigureAwait(false);
-                buffer.Advance(bytesRead);
-                limits.CheckInputLength(buffer.WrittenCount);
+                int bytesRead;
+                do
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bytesRead = await stream.ReadAsync(GetReadMemory(ref buffer, expectedLength, limits), cancellationToken).ConfigureAwait(false);
+                    buffer.Advance(bytesRead);
+                    limits.CheckInputLength(buffer.WrittenCount);
+                }
+                while (bytesRead > 0);
             }
-            while (bytesRead > 0);
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new TinyhandException("Error occurred while reading from the stream.", ex);
+            }
 
+            // Invalid data is not a read error: it is reported as by the other overloads.
             return DeserializeAndRewindStreamIfPossible<T>(stream, options, buffer.WrittenSpan);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new TinyhandException("Error occurred while reading from the stream.", ex);
         }
         finally
         {
@@ -1308,7 +1331,7 @@ public static partial class TinyhandSerializer
         long totalLength = 0;
         for (var i = 0; i < blockCount; i++)
         {
-            var uncompressedLength = lengthReader.ReadInt32();
+            var uncompressedLength = ReadLz4BlockLength(ref lengthReader);
             if (!blockReader.TryReadBytes(out var block))
             {
                 throw new TinyhandException("Invalid LZ4 block.");
@@ -1350,6 +1373,24 @@ public static partial class TinyhandSerializer
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Reads the uncompressed length of an LZ4 block. An integer outside the range of <see cref="int"/> is as invalid as a negative one.
+    /// </summary>
+    /// <param name="lengthReader">The reader of the block lengths.</param>
+    /// <returns>The length as it is written in the data; the caller checks its range.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static int ReadLz4BlockLength(ref TinyhandReader lengthReader)
+    {
+        try
+        {
+            return lengthReader.ReadInt32();
+        }
+        catch (OverflowException)
+        {
+            throw new TinyhandException("Invalid LZ4 block length.");
+        }
     }
 
     internal static void ToLZ4BinaryCore(scoped in ReadOnlySequence<byte> msgpackUncompressedData, ref TinyhandWriter writer)
@@ -1413,8 +1454,15 @@ public static partial class TinyhandSerializer
         var result = Deserialize<T>(data, out int bytesRead, options);
         if (bytesRead < data.Length && streamToRewind.CanSeek)
         {
-            // Reverse the stream as many bytes as we left unread.
-            streamToRewind.Seek(bytesRead - data.Length, SeekOrigin.Current);
+            try
+            {
+                // Reverse the stream as many bytes as we left unread.
+                streamToRewind.Seek(bytesRead - data.Length, SeekOrigin.Current);
+            }
+            catch (Exception ex)
+            {
+                throw new TinyhandException("Error occurred while reading from the stream.", ex);
+            }
         }
 
         return result;

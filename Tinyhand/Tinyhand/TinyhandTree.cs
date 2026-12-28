@@ -346,6 +346,9 @@ public class Value : Element
 /// <summary>
 /// A line break. The parser keeps line breaks only with <see cref="TinyhandParserOptions.ContextualInformation"/>.
 /// </summary>
+/// <remarks>
+/// Line breaks are stored and written like comments. See <see cref="Comment"/>.
+/// </remarks>
 public class LineFeed : Element
 {
     /// <summary>
@@ -363,6 +366,10 @@ public class LineFeed : Element
 /// <summary>
 /// A comment. The parser keeps comments only with <see cref="TinyhandParserOptions.ContextualInformation"/>.
 /// </summary>
+/// <remarks>
+/// The comments and line breaks of parsed text are not in <see cref="Group.ElementList"/>, and cannot be enumerated. They stay with the element in front of them, or with their group if they are at its start, and are written with <see cref="TinyhandComposeOption.UseContextualInformation"/>.
+/// A comment that you add to a group is written with this option only.
+/// </remarks>
 public class Comment : Element
 {
     /// <summary>
@@ -633,6 +640,10 @@ public class ULongValue : Value
 /// <summary>
 /// A floating-point number.
 /// </summary>
+/// <remarks>
+/// A whole number such as 1.0 is written as <c>1</c>, and the parser reads this text as a <see cref="LongValue"/>: check for both classes when you read a number.
+/// Values that are not finite are written as <c>double.NaN</c>, <c>double.PositiveInfinity</c>, and <c>double.NegativeInfinity</c>.
+/// </remarks>
 public class DoubleValue : Value
 {
     /// <summary>
@@ -719,7 +730,7 @@ public class StringValue : Value
     public override string ToString() => "String: " + this.Utf16;
 
     /// <summary>
-    /// Gets or sets a value indicating whether the string is written as <c>"""text"""</c>. A normal string is written if the text cannot be written this way.
+    /// Gets or sets a value indicating whether the string is written as <c>"""text"""</c>. A normal string is written if the text cannot be written this way, or if it has a line break and the layout is on one line (<see cref="TinyhandComposeOption.Simple"/>, <see cref="TinyhandComposeOption.Strict"/>).
     /// </summary>
     public bool IsTripleQuoted { get; set; }
 

@@ -17,7 +17,7 @@ namespace Tinyhand;
 /// Converts Tinyhand text to a syntax tree, to inspect or edit it without a model type. To convert text to an object, use <see cref="TinyhandSerializer.DeserializeFromUtf8{T}(ReadOnlySpan{byte}, TinyhandSerializerOptions?)"/>.
 /// </summary>
 /// <remarks>
-/// The result is always a <see cref="Group"/> with the top-level elements. If the text is one group in braces, the result is that group.<br/>
+/// The result is always a <see cref="Group"/> with the top-level elements. If the text is one group, in braces or indented, the result is that group.<br/>
 /// Unclosed braces and text with more than 48 nested groups are rejected.
 /// </remarks>
 /// <example>
@@ -111,11 +111,7 @@ public static class TinyhandParser
                     // Previous Element
                     ProcessPreviousElement();
 
-                    if (this.PreviousElementStack.Count == 0)
-                    {
-                        reader.ThrowException("Close brace without a matching open brace.");
-                    }
-
+                    // The reader reports a close brace without an open brace, so the stack is never empty here.
                     previousElement = this.PreviousElementStack.Pop();
                     currentElement = this.ElementStack.Pop();
                     contextualElement = currentElement;

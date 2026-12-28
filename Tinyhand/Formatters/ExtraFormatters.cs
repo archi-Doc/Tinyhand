@@ -21,7 +21,7 @@ public sealed class Struct128Formatter : ITinyhandFormatter<Struct128>
     /// Reads a value. This method is called by generated code.
     /// </summary>
     /// <param name="reader">The reader.</param>
-    /// <param name="options">The options.</param>
+    /// <param name="options">The options. Their security policy is applied to the reader.</param>
     /// <returns>The value, or the default value if the data is nil.</returns>
     /// <exception cref="TinyhandException">The binary data does not have 16 bytes.</exception>
     public static Struct128 DeserializeValue(ref TinyhandReader reader, TinyhandSerializerOptions options)
@@ -73,7 +73,7 @@ public sealed class Struct256Formatter : ITinyhandFormatter<Struct256>
     /// Reads a value.
     /// </summary>
     /// <param name="reader">The reader.</param>
-    /// <param name="options">The options.</param>
+    /// <param name="options">The options. Their security policy is applied to the reader.</param>
     /// <returns>The value, or the default value if the data is nil.</returns>
     /// <exception cref="TinyhandException">The binary data does not have 32 bytes.</exception>
     public static Struct256 DeserializeValue(ref TinyhandReader reader, TinyhandSerializerOptions options)
@@ -199,7 +199,9 @@ internal sealed class Utf8StringFormatter : ITinyhandFormatter<Utf8String>
     public void Deserialize(ref TinyhandReader reader, ref Utf8String value, TinyhandSerializerOptions options)
     {
         reader.ApplySecurity(options.Security);
-        value = new(reader.ReadBytesToArray());
+        value = reader.NextMessagePackType == MessagePackType.Binary
+            ? new(reader.ReadBytesToArray()) // Binary data is accepted too, as it always was.
+            : new(reader.ReadStringSpan()); // A string, as it is written: the reader of binary data rejects str 8. Nil is an empty string.
     }
 
     public Utf8String Reconstruct(TinyhandSerializerOptions options)
@@ -225,17 +227,10 @@ internal sealed class IPAddressFormatter : ITinyhandFormatter<IPAddress>
         }
 
         var span = writer.GetSpan(32);
-        if (value.TryWriteBytes(span.Slice(2), out var written))
-        {
-            span[0] = MessagePackCode.Bin8;
-            span[1] = (byte)written;
-            writer.Advance(2 + written);
-        }
-        else
-        {
-            writer.WriteNil();
-            return;
-        }
+        value.TryWriteBytes(span.Slice(2), out var written); // 4 or 16 bytes: the span is always large enough.
+        span[0] = MessagePackCode.Bin8;
+        span[1] = (byte)written;
+        writer.Advance(2 + written);
     }
 
     public void Deserialize(ref TinyhandReader reader, ref IPAddress? value, TinyhandSerializerOptions options)
@@ -280,18 +275,11 @@ internal sealed class IPEndPointFormatter : ITinyhandFormatter<IPEndPoint>
         }
 
         var span = writer.GetSpan(32);
-        if (value.Address.TryWriteBytes(span.Slice(2), out var written))
-        {
-            span[0] = MessagePackCode.Bin8;
-            span[1] = (byte)(written + 4); // Address + Port(4)
-            BitConverter.TryWriteBytes(span.Slice(2 + written), value.Port);
-            writer.Advance(2 + written + 4);
-        }
-        else
-        {
-            writer.WriteNil();
-            return;
-        }
+        value.Address.TryWriteBytes(span.Slice(2), out var written); // 4 or 16 bytes: the span is always large enough.
+        span[0] = MessagePackCode.Bin8;
+        span[1] = (byte)(written + 4); // Address + Port(4)
+        BitConverter.TryWriteBytes(span.Slice(2 + written), value.Port);
+        writer.Advance(2 + written + 4);
     }
 
     public void Deserialize(ref TinyhandReader reader, ref IPEndPoint? value, TinyhandSerializerOptions options)
