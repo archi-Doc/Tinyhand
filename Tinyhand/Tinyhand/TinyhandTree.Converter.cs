@@ -39,6 +39,7 @@ public static partial class TinyhandTreeConverter
     private const int InitialStackDepth = 64;
     private const int OutputSpanHint = 256;
     private const int SmallNumberReserve = 1 + 4 + 2; // The sign, the four bytes that WriteSmallNumber writes, and the text after the number.
+    private const int ShortNumberReserve = 1 + 8 + 2; // A sign, eight bytes for WriteUInt32 and the separator.
     private const int LiteralReserve = 8;
     private const int MaxShortStringLength = 32; // Strings of up to this length are copied with one or two vectors.
     private const int ShortStringReserve = 1 + MaxShortStringLength + 1 + 2;
@@ -58,7 +59,7 @@ public static partial class TinyhandTreeConverter
     private static byte[]? initialBuffer;
 
     /// <summary>
-    /// Maps the bytes up to the backslash to their escape sequences (the first character in the lowest byte, and the length in the highest one), or 0 when the byte needs no escaping.
+    /// Maps each byte to its escaped representation or itself, with the first byte at the low end and the length in the high byte.
     /// </summary>
 #pragma warning disable SA1214 // Readonly fields should appear before non-readonly fields
     private static readonly ulong[] EscapeTable = CreateEscapeTable();
@@ -66,7 +67,12 @@ public static partial class TinyhandTreeConverter
 
     private static ulong[] CreateEscapeTable()
     {
-        var table = new ulong[TinyhandConstants.BackSlash + 1];
+        var table = new ulong[256];
+        for (var i = (int)TinyhandConstants.Space; i < table.Length; i++)
+        {
+            table[i] = (1UL << 56) | (uint)i;
+        }
+
         for (var i = 0; i < TinyhandConstants.Space; i++)
         {// \u00XX
             table[i] = (6UL << 56) | ((ulong)"0123456789abcdef"u8[i & 0xF] << 40) | ((ulong)"0123456789abcdef"u8[i >> 4] << 32) | 0x3030_755C;
@@ -439,11 +445,14 @@ Value:
                     goto AfterPrimitive;
 
                 case MessagePackCode.UInt16:
-                    count = ReadUInt16(ref src, ref p, length);
-                    goto Int64;
+                    Ensure(ref writer, ref destination, ref d, ShortNumberReserve - 1);
+                    d += WriteUInt32(ref At(destination, d), ReadUInt16(ref src, ref p, length));
+                    goto AfterPrimitive;
 
                 case MessagePackCode.UInt32:
-                    count = ReadUInt32(ref src, ref p, length);
+                case MessagePackCode.Int32:
+                    var bits = ReadUInt32(ref src, ref p, length);
+                    count = code == MessagePackCode.UInt32 ? bits : unchecked((int)bits);
                     goto Int64;
 
                 case MessagePackCode.UInt64:
@@ -454,16 +463,20 @@ Value:
                     }
 
                 case MessagePackCode.Int8:
-                    count = (sbyte)ReadUInt8(ref src, ref p, length);
-                    goto Int64;
+                    Ensure(ref writer, ref destination, ref d, SmallNumberReserve);
+                    var signedByte = (sbyte)ReadUInt8(ref src, ref p, length);
+                    At(destination, d) = TinyhandConstants.Hyphen;
+                    d += (byte)signedByte >> 7;
+                    d += WriteSmallNumber(ref At(destination, d), (uint)Math.Abs((int)signedByte));
+                    goto AfterPrimitive;
 
                 case MessagePackCode.Int16:
-                    count = (short)ReadUInt16(ref src, ref p, length);
-                    goto Int64;
-
-                case MessagePackCode.Int32:
-                    count = (int)ReadUInt32(ref src, ref p, length);
-                    goto Int64;
+                    Ensure(ref writer, ref destination, ref d, ShortNumberReserve);
+                    var signedShort = (short)ReadUInt16(ref src, ref p, length);
+                    At(destination, d) = TinyhandConstants.Hyphen;
+                    d += (ushort)signedShort >> 15;
+                    d += WriteUInt32(ref At(destination, d), (uint)Math.Abs((int)signedShort));
+                    goto AfterPrimitive;
 
                 case MessagePackCode.Int64:
                     count = (long)ReadUInt64(ref src, ref p, length);
@@ -505,12 +518,11 @@ Value:
 Int64:
         {
             Ensure(ref writer, ref destination, ref d, MaxFormattedNumberLength + 2);
-            var value = (ulong)count;
-            if (count < 0)
-            {
-                At(destination, d++) = TinyhandConstants.Hyphen;
-                value = 0 - value;
-            }
+            // A positive number overwrites the speculative minus sign.
+            var sign = count >> 63;
+            var value = unchecked((ulong)((count ^ sign) - sign));
+            At(destination, d) = TinyhandConstants.Hyphen;
+            d -= (int)sign;
 
             d += WriteUInt64(ref At(destination, d), value);
             goto AfterPrimitive;
@@ -1150,36 +1162,30 @@ EndOfGroup:
         while (i < length)
         {
             Ensure(ref writer, ref destination, ref d, Vector128<byte>.Count + 8);
-            if (available - i >= Vector128<byte>.Count && Vector128.IsHardwareAccelerated)
-            {// Copy the characters in front of the next one to escape.
+            // Skip the vector scan when the next byte already needs escaping.
+            if (available - i >= Vector128<byte>.Count && Vector128.IsHardwareAccelerated && (Unsafe.Add(ref table, Unsafe.Add(ref source, i)) >> 56) == 1)
+            {
                 var vector = Vector128.LoadUnsafe(ref source, (nuint)i);
                 vector.StoreUnsafe(ref At(destination, d));
-                var run = BitOperations.TrailingZeroCount(GetEscapeMask(vector) | (1u << Vector128<byte>.Count));
+                var mask = GetEscapeMask(vector);
+                var run = mask == 0 ? Vector128<byte>.Count : BitOperations.TrailingZeroCount(mask);
                 if (run >= length - i)
-                {// The vector contains the end of the string.
+                {
                     d += length - i;
                     break;
                 }
 
-                d += run;
                 i += run;
-                if (run == Vector128<byte>.Count)
+                d += run;
+                if (mask == 0)
                 {
                     continue;
                 }
             }
 
-            var b = Unsafe.Add(ref source, i++);
-            var escape = b <= TinyhandConstants.BackSlash ? Unsafe.Add(ref table, b) : 0;
-            if (escape == 0)
-            {
-                At(destination, d++) = b;
-            }
-            else
-            {
-                WriteDigits(ref At(destination, d), escape);
-                d += (int)(escape >> 56);
-            }
+            var escape = Unsafe.Add(ref table, Unsafe.Add(ref source, i++));
+            WriteDigits(ref At(destination, d), escape);
+            d += (int)(escape >> 56);
         }
 
         Ensure(ref writer, ref destination, ref d, 3);
@@ -1814,40 +1820,28 @@ EndOfGroup:
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int WriteInt64(byte[] array, int position, long value)
+        => value >= 0 ? WriteUInt64(array, position, (ulong)value) : WriteNegative(array, position, unchecked((ulong)value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int WriteNegative(byte[] array, int position, ulong bits)
     {
-        if (value >= 0)
-        {
-            return WriteUInt64(array, position, (ulong)value);
-        }
-        else if (value >= MessagePackRange.MinFixNegativeInt)
-        {
-            array[position] = unchecked((byte)value);
+        // The caller reserves nine bytes. Only the tag and the selected width are committed.
+        var dest = array.AsSpan(position, 9);
+        if (unchecked(bits + 32) <= 32)
+        {// -32 through zero (including the spelling "-0").
+            dest[0] = unchecked((byte)bits);
             return position + 1;
         }
-        else if (value >= sbyte.MinValue)
-        {
-            array[position] = MessagePackCode.Int8;
-            array[position + 1] = unchecked((byte)value);
-            return position + 2;
-        }
-        else if (value >= short.MinValue)
-        {
-            array[position] = MessagePackCode.Int16;
-            BinaryPrimitives.WriteInt16BigEndian(array.AsSpan(position + 1), (short)value);
-            return position + 3;
-        }
-        else if (value >= int.MinValue)
-        {
-            array[position] = MessagePackCode.Int32;
-            BinaryPrimitives.WriteInt32BigEndian(array.AsSpan(position + 1), (int)value);
-            return position + 5;
-        }
-        else
-        {
-            array[position] = MessagePackCode.Int64;
-            BinaryPrimitives.WriteInt64BigEndian(array.AsSpan(position + 1), value);
-            return position + 9;
-        }
+
+        // Complement the bits and count one extra sign bit. The highest occupied byte
+        // selects the MessagePack width (1, 2, 4 or 8).
+        ReadOnlySpan<byte> formats = [0, 1, 2, 2, 3, 3, 3, 3];
+        var format = formats[BitOperations.Log2(~bits << 1) >> 3];
+        var width = 1 << format;
+        dest[0] = (byte)(MessagePackCode.Int8 + format);
+        var aligned = bits << ((8 - width) * 8);
+        BinaryPrimitives.WriteUInt64BigEndian(dest[1..], aligned);
+        return position + 1 + width;
     }
 
     #endregion

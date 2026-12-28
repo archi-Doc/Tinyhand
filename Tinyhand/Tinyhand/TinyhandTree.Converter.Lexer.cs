@@ -46,6 +46,25 @@ public static partial class TinyhandTreeConverter
 
     private static readonly byte[] CharClassTable = CreateCharClassTable();
 
+    private static readonly byte[] UnescapeTable = CreateUnescapeTable();
+
+    // Unrecognized escapes stand for themselves. Unicode escapes are handled separately.
+    private static byte[] CreateUnescapeTable()
+    {
+        var table = new byte[256];
+        for (var i = 0; i < table.Length; i++)
+        {
+            table[i] = (byte)i;
+        }
+
+        table['n'] = TinyhandConstants.LineFeed;
+        table['r'] = TinyhandConstants.CarriageReturn;
+        table['t'] = TinyhandConstants.Tab;
+        table['b'] = TinyhandConstants.Backspace;
+        table['f'] = TinyhandConstants.FormFeed;
+        return table;
+    }
+
     private static byte[] CreateCharClassTable()
     {
         var table = new byte[256];
@@ -219,6 +238,7 @@ Dispatch:
                 goto Loop;
 
             case CharClass.Quote: // "string" or 'string'
+                // An empty string can use the same path unless a third quote starts a multiline string.
                 if (Vector256.IsHardwareAccelerated && length - p > Vector256<byte>.Count)
                 {// Most of the strings are short: copy 32 bytes and find the end, without a branch that depends on the length.
                     array = EnsureCapacity(ref buffer, array, position, Vector256<byte>.Count + 1);
@@ -226,7 +246,7 @@ Dispatch:
                     ref var destination = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
                     vector.StoreUnsafe(ref destination, 1);
                     count = BitOperations.TrailingZeroCount(GetEndOfRunMask(vector, b));
-                    if (count < Vector256<byte>.Count && Unsafe.Add(ref src, p + 1 + count) == b && count != 0)
+                    if (count < Vector256<byte>.Count && Unsafe.Add(ref src, p + 1 + count) == b && (count != 0 || Unsafe.Add(ref src, p + 2) != b))
                     {
                         destination = (byte)(MessagePackCode.MinFixStr | count);
                         position += count + 1;
@@ -241,7 +261,7 @@ Dispatch:
                     ref var destination = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), position);
                     vector.StoreUnsafe(ref destination, 1);
                     count = BitOperations.TrailingZeroCount(GetEndOfRunMask(vector, b));
-                    if (count < Vector128<byte>.Count && Unsafe.Add(ref src, p + 1 + count) == b && count != 0)
+                    if (count < Vector128<byte>.Count && Unsafe.Add(ref src, p + 1 + count) == b && (count != 0 || Unsafe.Add(ref src, p + 2) != b))
                     {
                         destination = (byte)(MessagePackCode.MinFixStr | count);
                         position += count + 1;
@@ -257,33 +277,6 @@ Dispatch:
                     goto ItemWritten;
                 }
 
-            case CharClass.Digit:
-                {
-                    // A token made of digits only (at most 18) is scanned and parsed in one pass.
-                    ulong value = (uint)(b - '0');
-                    var q = p + 1;
-                    for (; q < length; q++)
-                    {
-                        var d = (uint)(Unsafe.Add(ref src, q) - '0');
-                        if (d > 9)
-                        {
-                            break;
-                        }
-
-                        value = (value * 10) + d;
-                    }
-
-                    if ((q - p) <= 18 && (q == length || IsDelimiter(ref src, q, length)))
-                    {
-                        p = q;
-                        array = EnsureCapacity(ref buffer, array, position, 9);
-                        position = WriteUInt64(array, position, value);
-                        goto ItemWritten;
-                    }
-
-                    goto Number;
-                }
-
             case CharClass.Plus:
                 if (length - p >= 2 && Unsafe.Add(ref src, p + 1) == TinyhandConstants.Space)
                 {// "+ ": an indented group.
@@ -294,8 +287,54 @@ Dispatch:
 
                 goto Number;
 
+            case CharClass.Digit:
+                {
+                    // Keep the first digit for short numbers. Decode full runs in blocks of eight.
+                    var q = p + 1;
+                    ulong value = (uint)(b - '0');
+                    if (BitConverter.IsLittleEndian && length - p >= 8 && ReadDigitBlock(ref Unsafe.Add(ref src, p), out var digits) == 0)
+                    {
+                        value = ParseEightDigits(digits);
+                        q = p + 8;
+                        if (length - q >= 8 && ReadDigitBlock(ref Unsafe.Add(ref src, q), out digits) == 0)
+                        {
+                            value = (value * 100_000_000) + ParseEightDigits(digits);
+                            q += 8;
+                        }
+                    }
+
+                    q = ReadRemainingDigits(ref src, q, length, ref value);
+
+                    // Up to 19 digits always fit. A 20-digit number starting with 1 wraps below 10^19 on overflow.
+                    if (q - p >= 20 && (q - p != 20 || b != '1' || value < 10_000_000_000_000_000_000UL))
+                    {
+                        goto Number;
+                    }
+
+                    if (q < length && !IsDelimiter(ref src, q, length))
+                    {
+                        goto Number;
+                    }
+
+                    array = EnsureCapacity(ref buffer, array, position, 9);
+                    position = WriteUInt64(array, position, value);
+                    p = q;
+                    goto ItemWritten;
+                }
+
             case CharClass.Hyphen:
-                goto Number;
+                {
+                    var q = ReadNegativeMagnitude(ref src, p + 1, length, out var value);
+                    if (q == p + 1 || value > (1UL << 63) || (q < length && !IsDelimiter(ref src, q, length)))
+                    {
+                        goto Number;
+                    }
+
+                    array = EnsureCapacity(ref buffer, array, position, 9);
+                    position = WriteNegative(array, position, unchecked(0 - value));
+                    p = q;
+                    goto ItemWritten;
+                }
 
             case CharClass.BinaryPrefix: // b"Base64" or b'Base64'
                 if (length - p >= 2 && Unsafe.Add(ref src, p + 1) is TinyhandConstants.Quote or TinyhandConstants.SingleQuote)
@@ -601,6 +640,12 @@ Done:
         while (true)
         {
             array = EnsureCapacity(ref buffer, array, q, Vector256<byte>.Count + MaxHeaderLength);
+            if (p < length && Unsafe.Add(ref src, p) == TinyhandConstants.BackSlash)
+            {
+                // Avoid a vector load for each of several consecutive escapes.
+                goto Escape;
+            }
+
             if (Vector256.IsHardwareAccelerated && length - p >= Vector256<byte>.Count)
             {
                 var vector = Vector256.LoadUnsafe(ref src, (nuint)p);
@@ -638,6 +683,7 @@ Done:
                 ThrowInvalidText();
             }
 
+Escape:
             var b = Unsafe.Add(ref src, p++);
             if (b == quote)
             {
@@ -661,15 +707,7 @@ Done:
                     continue;
                 }
 
-                b = b switch
-                {
-                    (byte)'n' => TinyhandConstants.LineFeed,
-                    (byte)'r' => TinyhandConstants.CarriageReturn,
-                    (byte)'t' => TinyhandConstants.Tab,
-                    (byte)'b' => TinyhandConstants.Backspace,
-                    (byte)'f' => TinyhandConstants.FormFeed,
-                    _ => b, // Any other escaped character stands for itself.
-                };
+                b = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(UnescapeTable), b);
             }
             else if (b < TinyhandConstants.Space)
             {
@@ -867,8 +905,82 @@ Done:
             (-(word == 0x6575_7274_0000_0000 ? 1 : 0) & MessagePackCode.True) |
             (-(word == 0x6573_6C61_6600_0000 ? 1 : 0) & MessagePackCode.False);
 
+    // Return start for an empty run or a possible overflow. The general parser handles these tokens.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ReadNegativeMagnitude(ref byte src, int start, int length, out ulong value)
+    {
+        var q = start;
+        if (BitConverter.IsLittleEndian && length - q >= 8)
+        {
+            var mask = ReadDigitBlock(ref Unsafe.Add(ref src, q), out var digits);
+            var digitCount = BitOperations.TrailingZeroCount(mask) >> 3;
+
+            // Pad a short run on the left with zero digits.
+            value = ParseEightDigits(digits << (64 - (digitCount * 8)));
+            q += digitCount;
+            if (digitCount < 8)
+            {
+                return q;
+            }
+
+            if (length - q >= 8 && ReadDigitBlock(ref Unsafe.Add(ref src, q), out digits) == 0)
+            {
+                value = (value * 100_000_000) + ParseEightDigits(digits);
+                q += 8;
+            }
+        }
+        else
+        {
+            value = 0;
+        }
+
+        q = ReadRemainingDigits(ref src, q, length, ref value);
+        return q - start <= 19 ? q : start;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ReadRemainingDigits(ref byte src, int q, int length, ref ulong value)
+    {
+        for (; q < length; q++)
+        {
+            var d = (uint)(Unsafe.Add(ref src, q) - '0');
+            if (d > 9)
+            {
+                break;
+            }
+
+            value = unchecked((value * 10) + d);
+        }
+
+        return q;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadDigitBlock(ref byte source, out ulong digits)
+    {
+        // The first non-digit sets its high bit on subtraction (below '0') or addition (above '9').
+        // Borrows or carries into later bytes do not affect the first match.
+        var bytes = Unsafe.ReadUnaligned<ulong>(ref source);
+        digits = unchecked(bytes - AsciiZeros);
+        return (digits | unchecked(bytes + 0x4646_4646_4646_4646)) & 0x8080_8080_8080_8080;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ParseEightDigits(ulong digits)
+    {
+        // SWAR: combine adjacent digits into four pairs, then weight alternating pairs in parallel.
+        const ulong Mask = 0x0000_00FF_0000_00FF;
+        const ulong EvenWeights = (1_000_000UL << 32) | 100;
+        const ulong OddWeights = (10_000UL << 32) | 1;
+        unchecked
+        {
+            var pairs = (digits * 10) + (digits >> 8);
+            return (uint)((((pairs & Mask) * EvenWeights) + (((pairs >> 16) & Mask) * OddWeights)) >> 32);
+        }
+    }
+
     /// <summary>
-    /// Writes a number that is not a short run of digits.
+    /// Handles fractions, exponents and tokens outside the integer fast path.
     /// </summary>
     /// <param name="utf8">The text.</param>
     /// <param name="start">The position of the number.</param>

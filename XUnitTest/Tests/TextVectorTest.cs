@@ -68,6 +68,80 @@ public class TextVectorTest
     }
 
     [Fact]
+    public void SignedIntegerFormats()
+    {
+        foreach (var value in new[] { int.MinValue, short.MinValue, sbyte.MinValue, -1, 0, 1, sbyte.MaxValue, short.MaxValue, int.MaxValue })
+        {
+            var expected = value.ToString(CultureInfo.InvariantCulture);
+            var bytes = new byte[5];
+            bytes[0] = MessagePackCode.Int32;
+            BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(1), value);
+            Assert.Equal(expected, ToText(bytes, TinyhandComposeOption.Standard));
+
+            if (value is >= short.MinValue and <= short.MaxValue)
+            {
+                bytes[2] = MessagePackCode.Int16;
+                Assert.Equal(expected, ToText(bytes[2..], TinyhandComposeOption.Standard));
+            }
+
+            if (value is >= sbyte.MinValue and <= sbyte.MaxValue)
+            {
+                bytes[3] = MessagePackCode.Int8;
+                Assert.Equal(expected, ToText(bytes[3..], TinyhandComposeOption.Standard));
+            }
+        }
+    }
+
+    [Fact]
+    public void IntegerWidthsAndDigitBlocks()
+    {
+        for (var bit = 0; bit < 64; bit++)
+        {
+            var power = 1UL << bit;
+            foreach (var x in new[] { power - 1, power, power + 1, ulong.MaxValue - (ulong)bit })
+            {
+                Check(x.ToString(CultureInfo.InvariantCulture), (ref w) => w.Write(x));
+                var signed = unchecked(-(long)x);
+                Check(signed.ToString(CultureInfo.InvariantCulture), (ref w) => w.Write(signed));
+            }
+        }
+
+        Check("-0", (ref w) => w.Write(0));
+        for (var length = 1; length <= 20; length++)
+        {
+            var digits = "12345678901234567890"[..length];
+            Check(digits, (ref w) => w.Write(ulong.Parse(digits, CultureInfo.InvariantCulture)));
+        }
+
+        static void Check(string text, WriteAction action)
+        {
+            var expected = Convert.ToHexString(Write(action));
+            foreach (var suffix in new[] { string.Empty, "       ", "                ", "\u3000" })
+            {// Vary the number of bytes available for the last load.
+                Assert.Equal(expected, ToBinary(Encoding.UTF8.GetBytes(text + suffix), false));
+            }
+        }
+    }
+
+    [Fact]
+    public void IntegerFallback()
+    {
+        foreach (var token in new[]
+        {
+            "-", "--", "-abc", "-12345x", "12345678abc", "1234567890123456x", "-12345678.5",
+            "-9223372036854775809", "18446744073709551616", "20000000000000000000",
+            "000000000000000000001", "-000000000000000000001", "999999999999999999999",
+        })
+        {
+            foreach (var suffix in new[] { string.Empty, "                " })
+            {
+                var utf8 = Encoding.UTF8.GetBytes(token + suffix);
+                Assert.Equal(ToBinary(utf8, true), ToBinary(utf8, false));
+            }
+        }
+    }
+
+    [Fact]
     public void FloatingPointNumbers()
     {
         var doubles = new List<double>();

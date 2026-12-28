@@ -275,6 +275,12 @@ public static partial class TinyhandSerializer
             {
                 ConvertToUtf8<T>(ref binaryWriter, ref writer, options);
                 writer.FlushAndGetReadOnlySpan(out var utf8, out _);
+                if (Ascii.IsValid(utf8))
+                {
+                    // One UTF-16 character per byte. Decode directly into the result.
+                    return string.Create(utf8.Length, utf8, static (chars, bytes) => Ascii.ToUtf16(bytes, chars, out _));
+                }
+
                 return TinyhandHelper.GetTextFromUtf8(utf8);
             }
             finally
@@ -586,6 +592,7 @@ public static partial class TinyhandSerializer
     /// Converts the binary that was just serialized to text. The input limits of <see cref="TinyhandTreeConverter.FromBinaryToUtf8"/> are not applied
     /// because the binary is not external data.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ConvertToUtf8<T>(ref TinyhandWriter binaryWriter, ref TinyhandRawWriter writer, TinyhandSerializerOptions options)
     {
         binaryWriter.FlushAndGetReadOnlySpan(out var binary, out _);
