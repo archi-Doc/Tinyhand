@@ -46,6 +46,13 @@ internal partial class LZ4Codec
             throw new LZ4Exception("Output is too small.");
         }
 
+        if (input.Length < MINLENGTH)
+        {// Too short to contain a match: the compressors write the literals only (the token and the bytes), so the hash table is not needed.
+            output[0] = (byte)(input.Length << ML_BITS);
+            input.CopyTo(output.Slice(1));
+            return input.Length + 1;
+        }
+
         fixed (byte* inputPtr = input)
         {
             fixed (byte* outputPtr = output)

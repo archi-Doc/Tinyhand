@@ -16,6 +16,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Arc.Visceral;
 
+/// <summary>
+/// Specifies the kind of a type or a member.
+/// </summary>
 public enum VisceralObjectKind
 {
     None,
@@ -32,6 +35,9 @@ public enum VisceralObjectKind
     Error, // Error (Source generator...)
 }
 
+/// <summary>
+/// Specifies the kinds of types and members to select.
+/// </summary>
 [Flags]
 public enum VisceralTarget
 {
@@ -50,6 +56,9 @@ public enum VisceralTarget
     All = ~0,
 }
 
+/// <summary>
+/// Specifies whether a type implements an interface.
+/// </summary>
 public enum InterfaceImplementation
 {
     Unknown,
@@ -57,6 +66,9 @@ public enum InterfaceImplementation
     NotImplemented,
 }
 
+/// <summary>
+/// An attribute of a type or a member, with its arguments.
+/// </summary>
 public class VisceralAttribute : IComparable<VisceralAttribute>
 {
     public VisceralAttribute(string fullName, AttributeData attributeData)
@@ -245,6 +257,9 @@ public class VisceralAttribute : IComparable<VisceralAttribute>
     protected AttributeData? attributeData;
 }
 
+/// <summary>
+/// Specifies the nullable annotation of a type. The values are the same as those of <see cref="Microsoft.CodeAnalysis.NullableAnnotation"/>.
+/// </summary>
 public enum NullableAnnotation : byte
 {
     /// <summary>
@@ -263,6 +278,10 @@ public enum NullableAnnotation : byte
     Annotated = 2,
 }
 
+/// <summary>
+/// A type with its nullable annotation, including the annotations of its type arguments.
+/// </summary>
+/// <typeparam name="T">The type of the object.</typeparam>
 public class WithNullable<T>
     where T : VisceralObjectBase<T>, new()
 {// Not a smart way, but I think this is the best way to handle nullable type.
@@ -378,6 +397,15 @@ public class WithNullable<T>
 
     public string FullName => this.Object.FullName;
 
+    public string GlobalName => this.Object.GlobalName;
+
+    private string? globalNameWithNullable;
+
+    /// <summary>
+    /// Gets <see cref="FullNameWithNullable"/> with <c>global::</c> for the generated code.
+    /// </summary>
+    public string GlobalNameWithNullable => this.globalNameWithNullable ??= this.Object.Body.SymbolToGlobalName(this.symbol, true);
+
     private string? fullNameWithNullable;
 
     public string FullNameWithNullable
@@ -415,6 +443,10 @@ public class WithNullable<T>
     }
 }
 
+/// <summary>
+/// The base class for a type or a member, which wraps a symbol of a compilation, or a type of reflection.
+/// </summary>
+/// <typeparam name="T">The type of the object.</typeparam>
 public abstract class VisceralObjectBase<T> : IComparable<T>
     where T : VisceralObjectBase<T>, new()
 { // Converts ISymbol/Type to VisceralObject.
@@ -999,6 +1031,13 @@ public abstract class VisceralObjectBase<T> : IComparable<T>
         }
     }
 
+    private string? globalName;
+
+    /// <summary>
+    /// Gets <see cref="FullName"/> with <c>global::</c> for the generated code. <see cref="FullName"/> is used for comparisons and hashes.
+    /// </summary>
+    public string GlobalName => this.globalName ??= this.symbol is ITypeSymbol ? this.Body.SymbolToGlobalName(this.symbol) : this.FullName;
+
     private string? fullName;
 
     public string FullName
@@ -1480,6 +1519,10 @@ public abstract class VisceralObjectBase<T> : IComparable<T>
                         }
 
                         this.baseObject = this.Body.Add(baseType);
+                        if (baseType.TypeKind == TypeKind.Error && this.baseObject?.Kind != VisceralObjectKind.Error)
+                        {// Circular base type (class A : A), the error symbol has the name of a known type.
+                            this.baseObject = null;
+                        }
                     }
                 }
                 else if (this.type != null)
@@ -2286,7 +2329,9 @@ public abstract class VisceralObjectBase<T> : IComparable<T>
         {
             if (this.isSerializable == null)
             {
-                this.isSerializable = this.IsReadable && this.IsWritable;
+                this.isSerializable = this.IsReadable && this.IsWritable &&
+                    this.symbol is not IPropertySymbol { IsIndexer: true } &&
+                    this.symbol is not IPropertySymbol { ExplicitInterfaceImplementations.IsEmpty: false };
             }
 
             return this.isSerializable ?? false;

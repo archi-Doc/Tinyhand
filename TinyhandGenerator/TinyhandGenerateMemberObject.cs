@@ -10,6 +10,9 @@ using Microsoft.CodeAnalysis;
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// Specifies the state of a type for which members or hashes are generated.
+/// </summary>
 [Flags]
 public enum TinyhandGenerateMemberObjectFlags
 {
@@ -214,6 +217,18 @@ internal class TinyhandGenerateMemberObject : VisceralObjectBase<TinyhandGenerat
     internal void Generate(ScopingStringBuilder ssb, GenerationContext info)
     {
         this.Group.Generate(this, ssb, string.Empty);
+        if (this.Children is null)
+        {
+            return;
+        }
+
+        using (var scopeClass = ssb.ScopeBrace($"partial {this.KindName} {this.LocalName}"))
+        {
+            foreach (var x in this.Children)
+            {
+                x.Generate(ssb, info);
+            }
+        }
     }
 
     internal class Item

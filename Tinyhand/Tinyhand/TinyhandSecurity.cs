@@ -48,6 +48,7 @@ public partial class TinyhandSecurity
     /// The nesting limit is higher (500), because the free stack space is checked too.
     /// For text, use <c>TinyhandSerializerOptions.ConvertToString with { Security = TinyhandSecurity.UntrustedData }</c>.<br/>
     /// Dictionaries and sets with <see cref="object"/> keys, or with other key types that have no collision-resistant hash, cause an exception. See <see cref="GetHashCollisionResistantEqualityComparer{T}"/>.
+    /// Maps that are read as <see cref="object"/>, for example in a <c>Dictionary&lt;string, object&gt;</c>, also cause this exception.
     /// </remarks>
     public static readonly TinyhandSecurity UntrustedData = new TinyhandSecurity
     {
@@ -93,10 +94,14 @@ public partial class TinyhandSecurity
     /// <summary>
     /// Gets a value indicating whether dictionaries and sets use hash codes that an attacker cannot predict. Unsupported key types are rejected. The value is true for <see cref="UntrustedData"/>.
     /// </summary>
+    /// <remarks>
+    /// The comparer that was set by an initializer is replaced, so a dictionary that ignores the case of its keys becomes case-sensitive.
+    /// Collections that cannot use another comparer, such as <see cref="Arc.Collections.Utf16Hashtable{TValue}"/>, are rejected too.
+    /// </remarks>
     public bool HashCollisionResistant { get; private set; }
 
     /// <summary>
-    /// Gets a value indicating whether values that are copied from binary data without conversion, such as <see cref="decimal"/>, are validated. The value is true for both policies.
+    /// Gets a value indicating whether values that are copied from binary data without conversion, such as <see cref="decimal"/>, are validated. The value is true for both policies, and there is no method to change it.
     /// </summary>
     public bool ValidateNativeValues { get; private set; }
 
@@ -104,7 +109,10 @@ public partial class TinyhandSecurity
     /// Gets a value indicating whether invalid UTF-8, unknown enum names, and strings that cannot be converted completely are rejected. The value is true for <see cref="UntrustedData"/>.
     /// </summary>
     /// <remarks>
-    /// If it is false, unknown enum names are read as 0. Unknown names of members are never reported.
+    /// The strings that are converted are those of types that implement <see cref="Arc.IStringConvertible{T}"/>.<br/>
+    /// If the value is false, invalid UTF-8 in a <see cref="string"/> is replaced by U+FFFD, unknown enum names are read as 0,
+    /// an invalid string of such a type gives the result of the failed <c>T.TryParse</c> (usually the default value), and extra characters at its end are ignored.
+    /// Unknown names of members are never reported.
     /// </remarks>
     public bool ValidateStringValues { get; private set; }
 
@@ -113,12 +121,16 @@ public partial class TinyhandSecurity
     /// </summary>
     /// <remarks>
     /// Collections that support several values per key are not affected.
+    /// If the value is false, duplicate keys are accepted: an object keeps the last value of a member, and <see cref="Dictionary{TKey, TValue}"/> keeps the first value of a key.
     /// </remarks>
     public bool RejectDuplicateKeys { get; private set; }
 
     /// <summary>
-    /// Gets a value indicating whether unknown keys of a union are rejected, instead of being read as null. The value is true for <see cref="UntrustedData"/>.
+    /// Gets a value indicating whether unknown keys of a union are rejected, instead of being read like null. The value is true for <see cref="UntrustedData"/>.
     /// </summary>
+    /// <remarks>
+    /// This includes the data that is written for a value of a type that is not listed in the union (see <see cref="TinyhandUnionAttribute"/>).
+    /// </remarks>
     public bool RejectUnknownUnionTypes { get; private set; }
 
     /// <summary>

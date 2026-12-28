@@ -156,6 +156,8 @@ public class TextMistakeTest
         Assert.Equal(1, TinyhandSerializer.DeserializeFromString<FirstItemClass>("{1, 2}")!.Value);
         Check<FailingClass>("{1, 2} 3", 1, 8);
         Check<FirstItemClass>("{1, 2} 3", 1, 8);
+        Assert.Equal(1, TinyhandSerializer.DeserializeObjectFromUtf8<FirstItemClass>("{1, 2}"u8)!.Value);
+        CheckError(1, 8, Values, () => TinyhandSerializer.DeserializeObjectFromUtf8<FirstItemClass>("{1, 2} 3"u8));
 
         static void Check<T>(string text, int line, int position)
         {

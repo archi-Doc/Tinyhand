@@ -28,6 +28,57 @@ public enum ReplaySigned : long
     Max = long.MaxValue,
 }
 
+public enum ReplayInt8 : sbyte
+{
+    Min = sbyte.MinValue,
+    Zero = 0,
+    Max = sbyte.MaxValue,
+}
+
+public enum ReplayInt16 : short
+{
+    Min = short.MinValue,
+    Zero = 0,
+    Max = short.MaxValue,
+}
+
+public enum ReplayUInt16 : ushort
+{
+    Zero,
+    Max = ushort.MaxValue,
+}
+
+public enum ReplayUInt32 : uint
+{
+    Zero,
+    Max = uint.MaxValue,
+}
+
+public enum ReplayUInt64 : ulong
+{
+    Zero,
+    Max = ulong.MaxValue,
+}
+
+[TinyhandObject(Structural = true)]
+public partial class ReplayUnderlyingTypes
+{
+    [Key(0)]
+    public partial ReplayInt8 Int8 { get; set; }
+
+    [Key(1)]
+    public partial ReplayInt16 Int16 { get; set; }
+
+    [Key(2)]
+    public partial ReplayUInt16 UInt16 { get; set; }
+
+    [Key(3)]
+    public partial ReplayUInt32 UInt32 { get; set; }
+
+    [Key(4)]
+    public partial ReplayUInt64 UInt64 { get; set; }
+}
+
 [TinyhandObject]
 public readonly partial record struct ReplayPoint([property: Key(0)] int X, [property: Key(1)] int Y);
 
@@ -426,6 +477,20 @@ public class JournalReplayTest
 
         // The data still contains the names.
         TinyhandSerializer.SerializeToString(new ReplayEnumAsString() { Color = ReplayColor.Green, Colors = [ReplayColor.Blue], }).Contains("Green").IsTrue();
+    }
+
+    [Fact]
+    public void UnderlyingTypesOfEnumsAreReplayed()
+    {
+        TestReplay<ReplayUnderlyingTypes>(x => { x.Int8 = ReplayInt8.Min; x.Int16 = ReplayInt16.Min; });
+        TestReplay<ReplayUnderlyingTypes>(x =>
+        {
+            x.Int8 = ReplayInt8.Max;
+            x.Int16 = ReplayInt16.Max;
+            x.UInt16 = ReplayUInt16.Max;
+            x.UInt32 = ReplayUInt32.Max;
+            x.UInt64 = ReplayUInt64.Max;
+        });
     }
 
     [Fact]

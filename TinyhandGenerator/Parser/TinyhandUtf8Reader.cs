@@ -301,12 +301,9 @@ internal ref struct TinyhandUtf8Reader
             this.Current != TinyhandConstants.Slash &&
             this.Current != TinyhandConstants.NumberSign)
         {
-            if (this.groupStack.TrySetIndent(this.bytePositionInLine - 1) is { } ex)
-            {
-                if (this.Current != TinyhandConstants.CloseBrace)
-                {
-                    this.ThrowException(ex);
-                }
+            if (this.Current != TinyhandConstants.CloseBrace && this.groupStack.TrySetIndent(this.bytePositionInLine - 1) is { } ex)
+            {// A closing brace can have any indentation. It closes the indented groups in its own group.
+                this.ThrowException(ex);
             }
 
             this.bytePositionInLine |= LineFeedFlag; // Set line feed flag.
@@ -513,11 +510,12 @@ Unexpected_Symbol:
     private void ReadComment()
     {
         var startPosition = this.Position;
-        this.AddPosition(1); // Skip slash.
-        if (this.Position == this.Length)
-        { // No data left.
-            return;
+        if (startPosition + 1 == this.Length)
+        { // A single slash is not a comment.
+            this.ThrowUnexpectedCharacterException(TinyhandConstants.Slash);
         }
+
+        this.AddPosition(1); // Skip slash.
 
         ReadOnlySpan<byte> localBuffer = this.buffer;
         if (localBuffer[this.Position] == TinyhandConstants.Slash)

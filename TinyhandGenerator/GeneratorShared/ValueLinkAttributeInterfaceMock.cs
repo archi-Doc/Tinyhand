@@ -11,6 +11,10 @@ namespace Tinyhand.Generator;
 
 // To add chain : Add ChainType, GeneratorHelper.ChainTypeToName
 // If necessary: Generate_AddLink(), GenerateGoshujin_Chain()
+
+/// <summary>
+/// Specifies the type of a chain of ValueLink.
+/// </summary>
 public enum ChainType
 {
     None,
@@ -24,6 +28,9 @@ public enum ChainType
     Observable,
 }
 
+/// <summary>
+/// Specifies the isolation level of an object of ValueLink.
+/// </summary>
 public enum IsolationLevel
 {
     None,
@@ -31,6 +38,9 @@ public enum IsolationLevel
     RepeatableRead,
 }
 
+/// <summary>
+/// Specifies the accessibility of a member that ValueLink generates.
+/// </summary>
 public enum ValueLinkAccessibility
 {
     PublicGetter,
@@ -38,6 +48,9 @@ public enum ValueLinkAccessibility
     Inherit,
 }
 
+/// <summary>
+/// The data of a <c>ValueLinkObjectAttribute</c> in the source code.
+/// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = false, Inherited = true)]
 public sealed class ValueLinkObjectAttributeData : Attribute
 {

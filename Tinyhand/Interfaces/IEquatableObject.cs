@@ -5,6 +5,9 @@ namespace Tinyhand;
 /// <summary>
 /// Compares the content of two objects. Implement it for types whose equal objects can have different binary data, such as collections without a fixed order.
 /// </summary>
+/// <remarks>
+/// Tinyhand itself does not call this method. It is intended for libraries that compare objects by their serialized data: they call it instead if a type implements it.
+/// </remarks>
 public interface IEquatableObject
 {
     /// <summary>

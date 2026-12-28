@@ -10,8 +10,6 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Arc;
-using Arc.Collections;
 using Arc.IO;
 using Tinyhand.IO;
 using Tinyhand.Tree;
@@ -30,7 +28,8 @@ namespace Tinyhand;
 /// </summary>
 /// <remarks>
 /// To convert between text and binary data of a known type, <see cref="TinyhandSerializer"/> is easier to use.<br/>
-/// Exceptions are not wrapped: invalid binary data causes a <see cref="TinyhandException"/>, an <see cref="System.IO.EndOfStreamException"/>, or an <see cref="MessagePack.LZ4.LZ4Exception"/>.
+/// Exceptions are not wrapped: invalid binary data causes a <see cref="TinyhandException"/>, an <see cref="System.IO.EndOfStreamException"/>, an <see cref="MessagePack.LZ4.LZ4Exception"/>,
+/// an <see cref="ArgumentException"/> (invalid date), or an <see cref="InsufficientExecutionStackException"/> (too many nested values).
 /// </remarks>
 public static partial class TinyhandTreeConverter
 {
@@ -84,9 +83,13 @@ public static partial class TinyhandTreeConverter
     /// <param name="span">The binary data.</param>
     /// <param name="writer">The writer that receives the text.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>. The layout and the security limits are used.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the whole text.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the whole text. <see cref="TinyhandSerializer"/> does this for types with a <see cref="TinyhandObjectAttribute"/>, except in the <see cref="TinyhandComposeOption.Strict"/> layout.</param>
     /// <remarks>
-    /// Only the limits for the size of the input and of the decompressed data are applied. To apply also the limits for nested values, collections, and strings, use <see cref="FromBinaryToElement"/>.
+    /// Only the limits for the size of the input and of the decompressed data are applied. For compressed data, the limit for collections also applies to the number of blocks, and the limit for binary values to each block.
+    /// To apply also the limits for nested values, collections, and strings, use <see cref="FromBinaryToElement"/>.<br/>
+    /// All values of the data are converted, one after another. If the first value is compressed, only this value is converted; a compressed value at another position is not decompressed.<br/>
+    /// A layout with indentation does not write braces around a top-level array or map: unless <paramref name="omitTopLevelBracket"/> is <see langword="true"/>, it is an indented block that starts with a line break.
+    /// Such a layout throws a <see cref="TinyhandException"/> for more than 48 nested groups. A layout on one line writes them, but that text cannot be read.
     /// </remarks>
     public static void FromBinaryToUtf8(ReadOnlySpan<byte> span, ref TinyhandRawWriter writer, TinyhandSerializerOptions? options, bool omitTopLevelBracket = false)
     {
@@ -125,8 +128,8 @@ public static partial class TinyhandTreeConverter
     /// </summary>
     /// <param name="reader">The reader at the start of the value.</param>
     /// <param name="writer">The writer that receives the text.</param>
-    /// <param name="groupWriter">The writer for braces and indentation. Use the same instance for all values of the text.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the whole text.</param>
+    /// <param name="groupWriter">The writer for braces and indentation. Use the same instance for all values of the text, and call <see cref="TinyhandGroupWriter.Flush(ref TinyhandRawWriter)"/> before you write text yourself.</param>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> to omit the braces around the value.</param>
     /// <param name="convertToIdentifier"><see langword="true"/> to write a string without quotation marks if possible, as for the keys of a map.</param>
     /// <returns><see langword="true"/> if the value is a single value; <see langword="false"/> if it is an array or a map.</returns>
     public static bool FromReaderToUtf8(scoped ref TinyhandReader reader, ref TinyhandRawWriter writer, scoped ref TinyhandGroupWriter groupWriter, bool omitTopLevelBracket = false, bool convertToIdentifier = false)
@@ -143,7 +146,7 @@ public static partial class TinyhandTreeConverter
     }
 
     /// <summary>
-    /// Checks whether the data can be an LZ4 block array ([Ext, bin, bin...]) without allocating anything.
+    /// Checks whether the data starts with the header of an LZ4 block array ([Ext(98), bin, bin...]) without allocating anything.
     /// </summary>
     private static bool MayBeCompressed(ReadOnlySpan<byte> span)
     {
@@ -176,9 +179,32 @@ public static partial class TinyhandTreeConverter
             return false;
         }
 
+        // Only the header of an LZ4 block array may reach TryDecompress, which reads the headers with the limits of the reader.
         code = span[headerLength];
-        return (code >= MessagePackCode.Ext8 && code <= MessagePackCode.Ext32) ||
-            (code >= MessagePackCode.FixExt1 && code <= MessagePackCode.FixExt16);
+        int typeCodeOffset;
+        if (code >= MessagePackCode.FixExt1 && code <= MessagePackCode.FixExt16)
+        {
+            typeCodeOffset = 1;
+        }
+        else if (code == MessagePackCode.Ext8)
+        {
+            typeCodeOffset = 2;
+        }
+        else if (code == MessagePackCode.Ext16)
+        {
+            typeCodeOffset = 3;
+        }
+        else if (code == MessagePackCode.Ext32)
+        {
+            typeCodeOffset = 5;
+        }
+        else
+        {
+            return false;
+        }
+
+        var index = headerLength + typeCodeOffset;
+        return index < span.Length && span[index] == MessagePackExtensionCodes.Lz4BlockArray;
     }
 
     internal static void ConvertAllToUtf8(ReadOnlySpan<byte> source, ref TinyhandRawWriter writer, TinyhandComposeOption compose, bool omitTopLevelBracket)
@@ -1225,10 +1251,10 @@ AfterElement:
     /// Finds the position in UTF-8 text that belongs to a position in the binary data that was created from the text. Use it to report the location of an error.
     /// </summary>
     /// <param name="utf8">The UTF-8 text.</param>
-    /// <param name="position">The position in the binary data, in bytes.</param>
+    /// <param name="position">The zero-based index of a byte in the binary data, such as the first byte of a value.</param>
     /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
-    /// <returns>The position of the value that contains the byte, or the default value if there is none.</returns>
-    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
+    /// <returns>The position of the last value that starts at or before the byte, or the default value if there is none.</returns>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position in most cases.</exception>
     public static TinyhandUtf8LinePosition GetTextPositionFromBinaryPosition(ReadOnlySpan<byte> utf8, long position, bool omitTopLevelBracket = false)
     {
         var positions = new List<AtomPosition>();
@@ -1264,8 +1290,11 @@ AfterElement:
     /// </summary>
     /// <param name="utf8">The UTF-8 text.</param>
     /// <param name="writer">The writer that receives the binary data.</param>
-    /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted.</param>
-    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position.</exception>
+    /// <param name="omitTopLevelBracket"><see langword="true"/> if the braces around the whole text are omitted: the top-level items form one array or map. Otherwise, they are written one after another, without an array or a map around them.</param>
+    /// <exception cref="TinyhandException">The text is not valid. The message contains the line and the byte position in most cases.</exception>
+    /// <remarks>
+    /// A group with assignments becomes a map, and another group becomes an array. Identifiers and strings become strings. Modifiers and comments are ignored.
+    /// </remarks>
     public static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, ref TinyhandWriter writer, bool omitTopLevelBracket = false)
     {
         var buffer = BinaryBuffer.Acquire();
@@ -1286,14 +1315,19 @@ AfterElement:
     /// <param name="utf8">UTF-8 text.</param>
     /// <param name="omitTopLevelBracket"><see langword="true"/> if the input omits its outer group delimiters.</param>
     /// <param name="buffer">The buffer that receives the binary.</param>
-    internal static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer)
+    /// <param name="maximumDiagnosticBytes">The position of an error is not searched if the text is longer, because this can use far more memory than the text.</param>
+    internal static void FromUtf8ToBinary(ReadOnlySpan<byte> utf8, bool omitTopLevelBracket, ref BinaryBuffer buffer, int maximumDiagnosticBytes = int.MaxValue)
     {
         bool isRegular;
         try
         {
             isRegular = FromUtf8ToBinaryFast(utf8, omitTopLevelBracket, ref buffer);
         }
-        catch (Exception ex) when (ex is TinyhandException or FormatException)
+        catch (FormatException ex) when (utf8.Length > maximumDiagnosticBytes)
+        {
+            throw new TinyhandException("Invalid Tinyhand syntax.", ex);
+        }
+        catch (Exception ex) when (ex is TinyhandException or FormatException && utf8.Length <= maximumDiagnosticBytes)
         {// The specialized lexer does not track positions,
             // so the reader, which recognizes the same syntax, reports the error with the exact position.
             // If the reader accepts the text, the lexer disagrees with it, and its own exception is rethrown.
@@ -1303,6 +1337,11 @@ AfterElement:
 
         if (!isRegular)
         {
+            if (utf8.Length > maximumDiagnosticBytes)
+            {
+                ThrowInvalidText();
+            }
+
             ThrowIrregularGroup(utf8);
         }
     }
@@ -1863,8 +1902,8 @@ AfterElement:
                 {
                     isMap = true;
                 }
-                else if (x.Type == ElementType.Modifier)
-                {// Modifiers have no binary representation.
+                else if (x.Type is ElementType.Modifier or ElementType.LineFeed or ElementType.Comment)
+                {// These elements have no binary representation.
                     count--;
                 }
             }
@@ -1887,7 +1926,7 @@ AfterElement:
                         FromAssignmentToBinary((Assignment)x, ref writer, state);
                     }
                 }
-                else if (x.Type != ElementType.Modifier)
+                else if (x.Type is not (ElementType.Modifier or ElementType.LineFeed or ElementType.Comment))
                 {
                     if (isMap)
                     {
@@ -1904,8 +1943,12 @@ AfterElement:
     /// Converts binary data to a syntax tree. LZ4-compressed data is decompressed automatically.
     /// </summary>
     /// <param name="byteArray">The binary data.</param>
-    /// <param name="element">The syntax tree.</param>
+    /// <param name="element">The syntax tree: a <see cref="Group"/> for an array or a map, and a <see cref="Value"/> otherwise.</param>
     /// <param name="options">The options. The security limits are used.</param>
+    /// <remarks>
+    /// Only the first value is converted. Data after it is ignored, or causes a <see cref="TinyhandException"/> with <see cref="TinyhandSecurity.RequireCompleteInput"/>.<br/>
+    /// A string key of a map becomes an <see cref="IdentifierValue"/> if it can be written without quotation marks; otherwise, it becomes a <see cref="StringValue"/>.
+    /// </remarks>
     public static void FromBinaryToElement(byte[] byteArray, out Element element, TinyhandSerializerOptions options)
     {
         TinyhandReader.DeserializationBudget budget = default;

@@ -138,8 +138,8 @@ These are static methods of `TinyhandSerializer`:
 
 - Namespaces: `Tinyhand` (serializer, options, attributes), `Tinyhand.IO` (`TinyhandReader`, `TinyhandWriter`, `JournalHelper`), `Tinyhand.Tree` (syntax trees), `Tinyhand.Resolvers` (`GeneratedResolver`), and `Arc.IO` (`ByteSequence`, a buffer writer with pooled memory).
 - Most methods accept [options](#serializer-options) as the last argument. The XML documentation comments describe each overload, its exceptions, and who owns the memory.
-- `Serialize`, `Deserialize`, and the text methods wrap every error in `TinyhandException`; `InnerException` has the cause. Only `OperationCanceledException` is not wrapped.
-- `SerializeObject`, `DeserializeObject`, `ReconstructObject`, and `CloneObject` call the generated code of a `[TinyhandObject]` type directly, without looking up a formatter. The data format is the same. `SerializeObject(value)` and `DeserializeObject<T>(bytes)` do not support LZ4.
+- `Serialize`, `Deserialize`, and the text methods wrap errors in `TinyhandException`; `InnerException` has the cause. These exceptions are not wrapped: `OperationCanceledException` after you cancel the `CancellationToken` of a method that reads a stream, `ArgumentNullException` for a null stream, and some exceptions of your own `IBufferWriter<byte>`.
+- `SerializeObject`, `DeserializeObject`, `ReconstructObject`, and `CloneObject` call the generated code of a `[TinyhandObject]` type directly, without looking up a formatter. The data format is the same. `SerializeObject(value)` never compresses the data, and the `DeserializeObject` methods cannot read LZ4 data.
 
 ## Defining types
 
@@ -181,7 +181,7 @@ public partial record Size([property: Key(0)] int Width, [property: Key(1)] int 
 
 Readers skip unknown keys, and missing members keep their default values. Old and new versions of a type can therefore read each other's data if you follow these rules:
 
-- Add new members with new keys. For integer keys, use the next number.
+- Add new members with new keys. For integer keys, use the next number. A new member with a string key and a [union](#unions) type must be nullable.
 - Do not change the key or the type of an existing member. To rename a member with a string key, keep the old key: `[Key("OldName")]`.
 - Do not change the initializer of an existing member. Values that are equal to the initializer are written as nil, so they would be read as the new initializer. Data that was written with `SkipDefaultValues = false` does not have this problem.
 - Do not reuse the key of a removed member.
@@ -219,18 +219,20 @@ Use these properties in `[TinyhandObject(...)]`. They apply to this type, but no
 | `[MemberNameAsKey]` | Serializes the member with its name as the string key. |
 | `[IgnoreMember]` | Excludes the member from serialization and cloning. |
 | `[MaxLength(10)]`, `[MaxLength(10, 20)]` | Limits the length of a string, an array, or a list, and the length of its elements. |
-| `[Reuse(false)]` | Always creates a new instance for this member. Overrides `ReuseMembers`. |
-| `[Reconstruct(true)]` | Creates a nullable member if its string key is missing in the data. Overrides `ReconstructMembers`. |
+| `[Reuse(false)]` | Reads the data of this member into a new instance instead of the existing one. Nil keeps the existing one. Overrides `ReuseMembers`. |
+| `[Reconstruct(true)]` | Creates a nullable member if its string key is missing in the data. Overrides `ReconstructMembers`. Has no effect on `string?`, and on arrays and lists of `string` or a primitive type, such as `string[]?` and `List<int>?`. |
 
 ### Default values and null
 
 Use field and property initializers for default values.
 
-- **Writing**: a member that is equal to its constant initializer is written as nil (`null` in text). Constant initializers are numbers, characters, non-empty strings, enum values, and `[]` for arrays. Structs always write all members. Set `SkipDefaultValues = false` to always write the values.
-- **Reading**: nil members keep the value that the constructor or the initializer has set. Missing members do the same, with one exception: with string keys, a missing member is reset to its constant initializer (except `[]`) after reading. Do not set such a member in a constructor or in the setter of another member.
+- **Writing**: a member that is equal to its constant initializer is written as nil (`null` in text). Constant initializers are numbers, characters, non-empty strings, enum values, `[]` for arrays, and `null` for strings. Structs always write all members. Set `SkipDefaultValues = false` to always write the values.
+- **Reading**: nil members keep the value that the constructor or the initializer has set. Missing members do the same, with two exceptions for string keys. These also apply to the text of a type with `AddAlternateKey = true`.
+  - A missing member with a constant initializer (except `[]`) is reset to it after reading. Do not set such a member in a constructor or in the setter of another member. The members of a missing struct are reset in the same way, unless the struct is nullable.
+  - A missing non-nullable member of a `[TinyhandObject]` type is replaced by a new object if it is not reused, because of `[Reuse(false)]` or `ReuseMembers = false`. The values of an initializer such as `new() { Value = 9 }` are then lost.
 - **Null**: for the same reason, a null member with a non-null initializer is read back as the initializer value. If null has a meaning, declare the member without an initializer.
-- **Missing non-nullable members**: with string keys, a missing non-nullable reference member that is still null becomes an empty string, an empty collection, or a new object. With integer keys it stays null, so always use initializers.
-- **Structs**: the constructor and the initializers of a struct are not executed when it is read.
+- **Missing non-nullable members**: with string keys, a missing non-nullable reference member that is still null becomes an empty string, an empty collection, or a new object. There are two exceptions: a string with the initializer `= null!` stays null, and a [union](#unions) member causes a `TinyhandException`. With integer keys, a missing member that is null always stays null, so always use initializers.
+- **Structs**: the constructor and the initializers of a struct are not executed when it is read. With string keys, missing members still get their constant initializers.
 
 A type can implement `ITinyhandDefault` to decide when its values are written as nil.
 
@@ -245,8 +247,8 @@ TinyhandSerializer.DeserializeObject(bytes, ref existing);
 
 - Members of a `[TinyhandObject]` type are read in place too, unless `ReuseMembers` or `[Reuse(false)]` disables it. Dictionaries and sets are cleared and filled again. Arrays, lists, and other collections are replaced by new instances.
 - Nil keeps the **current** value. Default values are written as nil, so set `SkipDefaultValues = false` for types that are read in place. A null value never replaces the current value.
-- Missing members also keep their current values, but with string keys, constant initializers are set again as described above.
-- The same applies to a member whose initializer differs from the defaults of its type, for example `public Child Child { get; set; } = new() { Value = 9 };`. Add `[Reuse(false)]` to such a member.
+- Missing members also keep their current values, with the exceptions for string keys that are described in [Default values and null](#default-values-and-null).
+- Nil also keeps the values of an initializer such as `public Child Child { get; set; } = new() { Value = 9 };`. For example, if `Child` declares `Value` with the initializer `= 1`, the value 1 is written as nil and comes back as 9. Add `[Reuse(false)]` to such a member.
 - To reload settings, read into a new object. Values that are missing in the data are then set to their defaults.
 
 ### Constructors
@@ -307,7 +309,8 @@ public partial class Rectangle : IShape
 ```
 
 - Use the interface or abstract class as `T` for both writing and reading. The data of `Serialize<Circle>` has no union key.
-- A type that is not listed is written as nil **without an error**. An unknown key is read as null, or rejected with `UntrustedData`.
+- A value of a type that is not listed is written **without an error** as a map with a nil key and a nil value. This data, and data with an unknown key, is read like null, or rejected with `UntrustedData`.
+- Declare a union member with a string key as nullable (`IShape?`). If the key of a non-nullable member is missing in the data, reading fails, even if the member has an initializer. Null elements of `IShape[]`, and of a `List<IShape>` member, cannot be read either: use `List<IShape?>`.
 - `Clone` does not support unions, also not as members. Serialize and deserialize the value instead.
 
 ### Callbacks and locks
@@ -318,9 +321,9 @@ Callbacks are instance methods without parameters. A derived class does not inhe
 | --- | --- |
 | `[TinyhandOnSerializing]`, `[TinyhandOnSerialized]` | Before and after the members are written |
 | `[TinyhandOnDeserializing]`, `[TinyhandOnDeserialized]` | Before and after the members are read |
-| `[TinyhandOnReconstructed]` | After `Reconstruct<T>()` |
+| `[TinyhandOnReconstructed]` | After `Reconstruct<T>()`. Reading data also calls it for an object that is created in place of nil, such as an element of `Item[]`, and for a member whose string key is missing, if the member is not nullable or has `[Reconstruct(true)]` |
 
-`LockMemberName` makes Tinyhand hold a lock while it writes or reads the object and calls the callbacks. The lock is a field or property of type `Lock`, `object`, or `Arc.Threading.SemaphoreLock`.
+`LockMemberName` makes Tinyhand hold a lock while it writes or reads the object and calls the callbacks. A new instance is read without the lock. The lock is a field or property of type `Lock`, `object`, or `Arc.Threading.SemaphoreLock`.
 
 ```csharp
 [TinyhandObject(LockMemberName = nameof(lockObject))]
@@ -413,7 +416,7 @@ Map = { a = 1, "key 2" = 2 }
 
 Read text with the options that were used to write it. In particular, text written with `ConvertToStrictString` must be read with `ConvertToStrictString`.
 
-**Errors.** Syntax errors, such as a missing `=` or an unclosed brace, have the position in `Message` (`Line: 3, Byte Position: 2, ...`). Values of a wrong type have it in `InnerException.Message` (`... (Line:1 BytePosition:8)`). Some errors, such as numbers that are too large, have no position. These mistakes are **not** reported:
+**Errors.** Syntax errors, such as a missing `=` or an unclosed brace, have the position in `Message` (`Line: 3, Byte Position: 2, ...`). Values of a wrong type have it in `InnerException.Message` (`... (Line:1 BytePosition:8)`). Some errors, such as numbers that are too large, and syntax errors in text that is longer than `MaximumInputBytes`, have no position. These mistakes are **not** reported:
 
 - Unknown keys and duplicate keys. `UntrustedData` rejects duplicate keys.
 - Extra values of an object with integer keys.
@@ -528,7 +531,7 @@ The limits apply to **reading only**. Larger data is written without an error, b
 | `HashCollisionResistant` | Uses hash codes that attackers cannot predict. Dictionaries and sets with `object` keys, or with other key types that have no such hash, are rejected. |
 | `ValidateStringValues` | Rejects invalid UTF-8, invalid enum names, and strings that cannot be converted completely. |
 | `RejectDuplicateKeys` | Rejects duplicate keys of maps and objects. |
-| `RejectUnknownUnionTypes` | Rejects unknown union keys instead of returning null. |
+| `RejectUnknownUnionTypes` | Rejects unknown union keys, and the data of types that are not listed in the union, instead of reading them like null. |
 | `RequireCompleteInput` | Rejects extra bytes after the value. Streams, readers, and `out bytesRead` still allow them. Text after a value is always rejected. |
 | `CheckAvailableStack` | Checks the free stack space before reading a nested value. |
 | `SortBeforeInsertion` | Sorts the input before filling a sorted collection, to avoid slow insertions. |
@@ -634,7 +637,7 @@ public partial class Job
 - Handle null when writing and nil when reading.
 - To allow later versions, read the number of elements and call `reader.Skip()` for the elements that you do not know.
 - Before you read a nested value or a collection, call `options.Security.IncrementDepth(ref reader)`, and decrement `reader.Depth` in a `finally` block. Call `reader.ReserveCollectionStorage<T>(count)` before you allocate a collection.
-- Built-in formatters take precedence over registered ones. To replace a built-in formatter, implement `IFormatterResolver`, pass other types on to `TinyhandSerializerOptions.Standard.Resolver`, and use `Standard with { Resolver = yourResolver }`. Generated code reads and writes simple members, such as `int`, `string`, `DateTime`, and enums, directly and does not ask the resolver for them.
+- Built-in formatters take precedence over registered ones. To replace a built-in formatter, implement `IFormatterResolver`, pass other types on to `TinyhandSerializerOptions.Standard.Resolver`, and use `Standard with { Resolver = yourResolver }`. Generated code reads and writes simple members, such as `int`, `string`, `DateTime`, and enums, directly and does not ask the resolver for them. The built-in formatters of arrays and lists of such types, such as `int[]` and `List<string>`, do not ask it either.
 
 ## NativeAOT and type registration
 
@@ -727,10 +730,12 @@ dotnet run --project TinyhandProcessor/TinyhandProcessor.csproj -- script.tinyha
 **Data that changes or gets lost**
 
 - A null member with a non-null initializer comes back as the initializer value.
-- Null elements of `string[]` and `List<string>` come back as empty strings.
+- Null elements of `string[]` and `List<string>` come back as empty strings. Null elements of an array of a class type (`Item[]`), and of a `List<Item>` member, come back as new objects.
+- To keep null elements, declare a member as `string?[]`, `List<string?>`, `Item?[]`, or `List<Item?>`. Arrays and lists of these types, such as `Item?[][]`, also work. As the root value, or inside another type such as a dictionary or a tuple, only `List<Item?>` keeps them.
+- `Memory<T>`, `ReadOnlyMemory<T>`, `ArraySegment<T>`, and `ReadOnlySequence<T>` never keep null elements: null strings come back as empty strings, and null objects of a class type as new objects.
 - Default values are written as nil. In [existing objects](#reading-into-existing-objects), nil keeps the current value.
 - `Serialize<Base>(derived)` writes only the members of `Base`. Use a union to keep the derived type.
-- A union type that is not listed is written as nil without an error.
+- A value of a type that is not listed in its union is lost without an error when it is written. The data is read like null, or rejected with `UntrustedData`.
 - `[MaxLength]` cuts values without an error.
 - Unknown keys and a few other mistakes in text are not reported. See [Text format](#text-format).
 - The limits of `TinyhandSecurity` apply to reading only, so data can be written that is too large to be read.
@@ -760,7 +765,7 @@ Compiler messages:
 | ID | Cause and solution |
 | --- | --- |
 | TG001, TG002 | The type or a containing type is not `partial`. |
-| TG004 | A property without a setter has a key. Add a setter, or use a readonly field. |
+| TG004 | A property without a setter has a key. Add a setter, or use a readonly field. Indexers, explicit interface implementations, and members of type `dynamic`, a pointer, or a fixed buffer cannot have a key. |
 | TG007 | A public member has no key. Add `[Key]` or `[IgnoreMember]`, or set `ImplicitMemberNameAsKey` or `ExplicitKeysOnly`. |
 | TG008, TG010, TG012 | Integer and string keys are mixed, or a key is used twice (also in base types). |
 | TG013, TG014 | There are large gaps between integer keys, or a key is not between 0 and 5000. |
@@ -769,8 +774,8 @@ Compiler messages:
 | TG039 | A key is reserved by the base type. |
 | TG041 to TG044 | The text file of `TinyhandGenerateMember` or `TinyhandGenerateHash` is missing or invalid. |
 | TG045, TG048 | `[MaxLength]` has no effect: the type is not supported, or the property is not generated. |
-| TG049 to TG051 | The member in `LockMemberName` does not exist, is not accessible, or is a value type. |
-| TG053, TG054 | A callback has parameters or is static, or has two callback attributes. |
+| TG049 to TG051 | The member in `LockMemberName` does not exist, is not accessible, is static, or is a value type. |
+| TG053, TG054 | A callback has parameters, is static or generic, is an explicit interface implementation, or has two callback attributes. |
 | TG059 | A readonly field has a key. Set `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. |
 | THAOT001 to THAOT004 | A type cannot be registered. See [NativeAOT notes](doc/NativeAOT.md). |
 

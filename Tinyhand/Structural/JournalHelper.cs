@@ -94,7 +94,7 @@ public static class JournalHelper
     /// <param name="journalRecord">The type of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Write(ref this TinyhandWriter writer, JournalRecordType journalRecord)
-        => writer.Write((byte)journalRecord);
+        => writer.WriteRawUInt8((byte)journalRecord); // Not Write(byte): MessagePack needs two bytes for 128 or more, and the readers take one.
 
     /// <summary>
     /// Writes <see cref="JournalRecordType.Locator"/>.
@@ -102,7 +102,7 @@ public static class JournalHelper
     /// <param name="writer">The writer of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void WriteLocatorRecord(ref this TinyhandWriter writer)
-        => writer.Write((byte)JournalRecordType.Locator);
+        => writer.WriteRawUInt8((byte)JournalRecordType.Locator);
 
     /// <summary>
     /// Writes <see cref="JournalRecordType.Key"/>.
@@ -110,7 +110,7 @@ public static class JournalHelper
     /// <param name="writer">The writer of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void WriteKeyRecord(ref this TinyhandWriter writer)
-        => writer.Write((byte)JournalRecordType.Key);
+        => writer.WriteRawUInt8((byte)JournalRecordType.Key);
 
     /// <summary>
     /// Writes <see cref="JournalRecordType.Value"/>.
@@ -118,7 +118,7 @@ public static class JournalHelper
     /// <param name="writer">The writer of the record.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void WriteValueRecord(ref this TinyhandWriter writer)
-        => writer.Write((byte)JournalRecordType.Value);
+        => writer.WriteRawUInt8((byte)JournalRecordType.Value);
 
     /// <summary>
     /// Reads the type of a journal record (1 byte).

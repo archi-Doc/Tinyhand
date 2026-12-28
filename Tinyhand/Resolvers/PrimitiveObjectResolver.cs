@@ -1,30 +1,18 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
-using System;
 using Tinyhand.Formatters;
 
 namespace Tinyhand.Resolvers;
 
 /// <summary>
-/// Template code for resolver.
+/// Resolves <see cref="PrimitiveObjectFormatter"/> for <see cref="object"/>, and no formatter for other types.
 /// </summary>
 internal sealed class PrimitiveObjectResolver : IFormatterResolver
 {
     /// <summary>
     /// The singleton instance that can be used.
     /// </summary>
-    public static readonly PrimitiveObjectResolver Instance;
-
-    /// <summary>
-    /// A <see cref="TinyhandSerializerOptions"/> instance with this formatter pre-configured.
-    /// </summary>
-    public static readonly TinyhandSerializerOptions Options;
-
-    static PrimitiveObjectResolver()
-    {
-        Instance = new PrimitiveObjectResolver();
-        Options = new TinyhandSerializerOptions(Instance);
-    }
+    public static readonly PrimitiveObjectResolver Instance = new();
 
     private PrimitiveObjectResolver()
     {

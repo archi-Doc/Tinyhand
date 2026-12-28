@@ -5,23 +5,23 @@
 <#@ import namespace="System.Collections.Generic" #>
 <#@ output extension=".cs" #>
 <#
-var allTypes = new (string Simple, string Name, int Size)[] // Size: The maximum number of bytes for a value.
+var allTypes = new (string Simple, string Name, int Size, bool Decoder)[] // Size: The maximum number of bytes for a value. Decoder: BuiltinDecoder reads the type.
 {
-    ("byte", "UInt8", 2),
-    ("sbyte", "Int8", 2),
-    ("ushort", "UInt16", 3),
-    ("short", "Int16", 3),
-    ("uint", "UInt32", 5),
-    ("int", "Int32", 5),
-    ("ulong", "UInt64", 9),
-    ("long", "Int64", 9),
-    ("float", "Single", 5),
-    ("double", "Double", 9),
-    ("bool", "Boolean", 1),
-    ("char", "Char", 3),
-    ("DateTime", "DateTime", 10),
-    ("Int128", "Int128", 18),
-    ("UInt128", "UInt128", 18),
+    ("byte", "UInt8", 2, true),
+    ("sbyte", "Int8", 2, true),
+    ("ushort", "UInt16", 3, true),
+    ("short", "Int16", 3, true),
+    ("uint", "UInt32", 5, true),
+    ("int", "Int32", 5, true),
+    ("ulong", "UInt64", 9, true),
+    ("long", "Int64", 9, true),
+    ("float", "Single", 5, true),
+    ("double", "Double", 9, true),
+    ("bool", "Boolean", 1, true),
+    ("char", "Char", 3, true),
+    ("DateTime", "DateTime", 10, false), // The reader charges the limits for each value of the last three types.
+    ("Int128", "Int128", 18, false),
+    ("UInt128", "UInt128", 18, false),
 };
 #>
 // Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
@@ -79,6 +79,15 @@ public static partial class Builtin
         {
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<<#= t.Simple #>>(len);
+<# if (t.Decoder) { #>
+            if (len == 0)
+            {
+                return Array.Empty<<#= t.Simple #>>();
+            }
+
+            var array = new <#= t.Simple #>[len];
+            Read<#= t.Name #>Span(ref reader, array);
+<# } else { #>
             var array = len == 0 ? Array.Empty<<#= t.Simple #>>() : new <#= t.Simple #>[len];
             var span = array.AsSpan();
             for (var i = 0; i < span.Length; i++)
@@ -86,6 +95,7 @@ public static partial class Builtin
                 span[i] = reader.Read<#= t.Name #>();
             }
 
+<# } #>
             return array;
         }
     }
@@ -125,10 +135,18 @@ public static partial class Builtin
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<<#= t.Simple #>>(len);
             var list = new List<<#= t.Simple #>>(len);
+<# if (t.Decoder) { #>
+            if (len > 0)
+            {
+                CollectionsMarshal.SetCount(list, len);
+                Read<#= t.Name #>Span(ref reader, CollectionsMarshal.AsSpan(list));
+            }
+<# } else { #>
             for (int i = 0; i < len; i++)
             {
                 list.Add(reader.Read<#= t.Name #>());
             }
+<# } #>
 
             return list;
         }
@@ -194,6 +212,38 @@ public static partial class Builtin
 
     [MethodImpl(MethodImplOptions.NoInlining)] // Rarely called. The loop above becomes slower if this is inlined.
     private static void WriteElement(ref TinyhandWriter writer, <#= t.Simple #> value) => writer.Write(value);
+<# } #>
+<# if (t.Decoder) { #>
+
+    private static void Read<#= t.Name #>Span(ref TinyhandReader reader, Span<<#= t.Simple #>> destination)
+    {
+        var i = 0;
+        var source = reader.UnreadSpan;
+        if (source.Length >= <#= t.Size #>)
+        {
+            ref var start = ref MemoryMarshal.GetReference(source);
+            ref var position = ref start;
+            ref var last = ref Unsafe.Add(ref start, source.Length - <#= t.Size #>); // The decoder reads <#= t.Size == 1 ? "1 byte" : t.Size + " bytes or less" #>, so this is the last position for it.
+            while (i < destination.Length && !Unsafe.IsAddressGreaterThan(ref position, ref last))
+            {
+                var size = BuiltinDecoder.TryRead(ref position, out destination[i]);
+                if (size == 0)
+                {// Another form.
+                    break;
+                }
+
+                position = ref Unsafe.Add(ref position, size);
+                i++;
+            }
+
+            reader.Advance((int)Unsafe.ByteOffset(ref start, ref position));
+        }
+
+        for (; i < destination.Length; i++)
+        {// The reader converts a value in another form, and throws at the end of the data.
+            destination[i] = reader.Read<#= t.Name #>();
+        }
+    }
 <# } #>
 <# } #>
 }

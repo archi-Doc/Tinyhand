@@ -9,6 +9,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 #pragma warning disable SA1202 // Elements should be ordered by access
 
@@ -71,6 +72,32 @@ internal static class VisceralHelper
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// Adds @ to a name which is a C# keyword.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <returns>The identifier for C# code.</returns>
+    public static string ToIdentifier(string name)
+        => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
+
+    /// <summary>
+    /// Creates the name of a generated source file, which cannot contain @, and must be unique without regard to case.
+    /// </summary>
+    /// <param name="hintNames">The names in use.</param>
+    /// <param name="name">The desired name.</param>
+    /// <returns>The name of the file.</returns>
+    public static string GetHintName(HashSet<string> hintNames, string name)
+    {
+        name = name.Replace("@", string.Empty);
+        var hintName = name;
+        for (var i = 2; !hintNames.Add(hintName); i++)
+        {
+            hintName = $"{name}_{i}";
+        }
+
+        return hintName;
     }
 
     public static bool IsValidIdentifier(string identifier)

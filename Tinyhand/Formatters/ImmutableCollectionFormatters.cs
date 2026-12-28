@@ -3,7 +3,11 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Tinyhand.IO;
+using Tinyhand.Resolvers;
 
 #pragma warning disable SA1009 // Closing parenthesis should be spaced correctly
 
@@ -25,6 +29,13 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
         else
         {
             ITinyhandFormatter<T> formatter = options.Resolver.GetFormatter<T>();
+            if (typeof(T) != typeof(byte) &&
+                CollectionCloneHelper.CanCopy(formatter) &&
+                BuiltinResolver.Instance.TryGetFormatter<T[]>() is { } arrayFormatter)
+            {// The formatter of the array writes primitive types much faster. An array of bytes has a different format.
+                arrayFormatter.Serialize(ref writer, ImmutableCollectionsMarshal.AsArray(value), options);
+                return;
+            }
 
             writer.WriteArrayHeader(value.Length);
             foreach (T item in value)
@@ -42,6 +53,18 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
         }
         else
         {
+            if (typeof(T) != typeof(byte) &&
+                !RuntimeHelpers.IsReferenceOrContainsReferences<T>() &&
+                reader.NextCode != MessagePackCode.MinFixArray && // An empty array is read below, without a formatter.
+                BuiltinResolver.Instance.TryGetFormatter<T[]>() is { } arrayFormatter &&
+                CollectionCloneHelper.CanCopy(options.Resolver.GetFormatter<T>()))
+            {// The formatter of the array reads primitive types faster, as it writes them in Serialize(). A string[] would turn nil elements into empty strings.
+                T[]? array = default;
+                arrayFormatter.Deserialize(ref reader, ref array, options);
+                value = array is { Length: > 0 } ? ImmutableCollectionsMarshal.AsImmutableArray(array) : ImmutableArray<T>.Empty;
+                return;
+            }
+
             var len = reader.ReadArrayHeader();
             reader.ReserveCollectionStorage<T>(len);
             if (len == 0)
@@ -89,6 +112,11 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
         else
         {
             var formatter = options.Resolver.GetFormatter<T>();
+            if (CollectionCloneHelper.CanCopy(formatter))
+            {// The array and its elements are immutable.
+                return value;
+            }
+
             var builder = ImmutableArray.CreateBuilder<T>(len);
             for (int i = 0; i < len; i++)
             {
@@ -102,6 +130,8 @@ internal class ImmutableArrayFormatter<T> : ITinyhandFormatter<ImmutableArray<T>
 
 internal class ImmutableListFormatter<T> : ArrayCollectionFormatterBase<T, ImmutableList<T>.Enumerator, ImmutableList<T>>
 {
+    protected override bool IsImmutable(ImmutableList<T> source, TinyhandSerializerOptions options) => true;
+
     protected override ImmutableList<T> Complete(T[] intermediateCollection)
     {// The tree is built at once instead of being balanced for each element.
         return ImmutableList.Create(intermediateCollection);
@@ -116,6 +146,12 @@ internal class ImmutableListFormatter<T> : ArrayCollectionFormatterBase<T, Immut
 internal class ImmutableDictionaryFormatter<TKey, TValue> : DictionaryFormatterBase<TKey, TValue, ImmutableDictionary<TKey, TValue>.Builder, ImmutableDictionary<TKey, TValue>.Enumerator, ImmutableDictionary<TKey, TValue>>
     where TKey : notnull
 {
+    protected override bool TryCopy(ImmutableDictionary<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out ImmutableDictionary<TKey, TValue> copy)
+    {
+        copy = source; // An immutable collection is its own copy, unless the security policy requires another comparer.
+        return !options.Security.HashCollisionResistant;
+    }
+
     protected override void Add(ImmutableDictionary<TKey, TValue>.Builder collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
         if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
@@ -150,6 +186,8 @@ internal class ImmutableDictionaryFormatter<TKey, TValue> : DictionaryFormatterB
 
 internal class ImmutableHashSetFormatter<T> : CollectionFormatterBase<T, ImmutableHashSet<T>.Builder, ImmutableHashSet<T>.Enumerator, ImmutableHashSet<T>>
 {
+    protected override bool IsImmutable(ImmutableHashSet<T> source, TinyhandSerializerOptions options) => !options.Security.HashCollisionResistant;
+
     protected override void Add(ImmutableHashSet<T>.Builder collection, int index, T value, TinyhandSerializerOptions options)
     {
         collection.Add(value);
@@ -185,6 +223,12 @@ internal class ImmutableHashSetFormatter<T> : CollectionFormatterBase<T, Immutab
 internal class ImmutableSortedDictionaryFormatter<TKey, TValue> : DictionaryFormatterBase<TKey, TValue, ImmutableSortedDictionary<TKey, TValue>.Builder, ImmutableSortedDictionary<TKey, TValue>.Enumerator, ImmutableSortedDictionary<TKey, TValue>>
     where TKey : notnull
 {
+    protected override bool TryCopy(ImmutableSortedDictionary<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out ImmutableSortedDictionary<TKey, TValue> copy)
+    {
+        copy = source; // An immutable collection is its own copy.
+        return true;
+    }
+
     protected override void Add(ImmutableSortedDictionary<TKey, TValue>.Builder collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
         if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
@@ -202,7 +246,9 @@ internal class ImmutableSortedDictionaryFormatter<TKey, TValue> : DictionaryForm
         => ImmutableSortedDictionary.CreateBuilder(reuse?.KeyComparer, reuse?.ValueComparer);
 
     protected override ImmutableSortedDictionary<TKey, TValue>.Builder CreateForClone(ImmutableSortedDictionary<TKey, TValue> source, int count, TinyhandSerializerOptions options)
-        => ImmutableSortedDictionary.CreateBuilder(source.KeyComparer, source.ValueComparer);
+    {
+        return this.Create(source, count, options); // Keeps the comparers.
+    }
 
     protected override ImmutableSortedDictionary<TKey, TValue>.Enumerator GetSourceEnumerator(ImmutableSortedDictionary<TKey, TValue> source)
     {
@@ -212,6 +258,8 @@ internal class ImmutableSortedDictionaryFormatter<TKey, TValue> : DictionaryForm
 
 internal class ImmutableSortedSetFormatter<T> : CollectionFormatterBase<T, ImmutableSortedSet<T>.Builder, ImmutableSortedSet<T>.Enumerator, ImmutableSortedSet<T>>
 {
+    protected override bool IsImmutable(ImmutableSortedSet<T> source, TinyhandSerializerOptions options) => true;
+
     protected override void Add(ImmutableSortedSet<T>.Builder collection, int index, T value, TinyhandSerializerOptions options)
     {
         collection.Add(value);
@@ -229,7 +277,7 @@ internal class ImmutableSortedSetFormatter<T> : CollectionFormatterBase<T, Immut
 
     protected override ImmutableSortedSet<T>.Builder CreateForClone(ImmutableSortedSet<T> source, int count, TinyhandSerializerOptions options)
     {
-        return ImmutableSortedSet.CreateBuilder<T>(source.KeyComparer);
+        return this.CreateForDeserialize(source, count, options); // Keeps the comparer.
     }
 
     protected override ImmutableSortedSet<T>.Builder CreateForDeserialize(ImmutableSortedSet<T>? existing, int count, TinyhandSerializerOptions options)
@@ -246,6 +294,8 @@ internal class ImmutableSortedSetFormatter<T> : CollectionFormatterBase<T, Immut
 // not best for performance(does not use ImmutableQueue<T>.Enumerator)
 internal class ImmutableQueueFormatter<T> : ArrayCollectionFormatterBase<T, ImmutableQueue<T>>
 {
+    protected override bool IsImmutable(ImmutableQueue<T> source, TinyhandSerializerOptions options) => true;
+
     protected override ImmutableQueue<T> Complete(T[] intermediateCollection)
     {
         return ImmutableQueue.Create(intermediateCollection);
@@ -255,6 +305,8 @@ internal class ImmutableQueueFormatter<T> : ArrayCollectionFormatterBase<T, Immu
 // not best for performance(does not use ImmutableQueue<T>.Enumerator)
 internal class ImmutableStackFormatter<T> : CollectionFormatterBase<T, T[], ImmutableStack<T>>
 {
+    protected override bool IsImmutable(ImmutableStack<T> source, TinyhandSerializerOptions options) => true;
+
     protected override void Add(T[] collection, int index, T value, TinyhandSerializerOptions options)
     {
         collection[collection.Length - 1 - index] = value;
@@ -273,6 +325,8 @@ internal class ImmutableStackFormatter<T> : CollectionFormatterBase<T, T[], Immu
 
 internal class InterfaceImmutableListFormatter<T> : ArrayCollectionFormatterBase<T, IImmutableList<T>>
 {
+    protected override bool IsImmutable(IImmutableList<T> source, TinyhandSerializerOptions options) => source is ImmutableList<T>;
+
     protected override IImmutableList<T> Complete(T[] intermediateCollection)
     {
         return ImmutableList.Create(intermediateCollection);
@@ -282,6 +336,12 @@ internal class InterfaceImmutableListFormatter<T> : ArrayCollectionFormatterBase
 internal class InterfaceImmutableDictionaryFormatter<TKey, TValue> : DictionaryFormatterBase<TKey, TValue, ImmutableDictionary<TKey, TValue>.Builder, IImmutableDictionary<TKey, TValue>>
     where TKey : notnull
 {
+    protected override bool TryCopy(IImmutableDictionary<TKey, TValue> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out IImmutableDictionary<TKey, TValue> copy)
+    {
+        copy = source; // An immutable collection is its own copy, unless the security policy requires another comparer.
+        return source is ImmutableDictionary<TKey, TValue> && !options.Security.HashCollisionResistant;
+    }
+
     protected override void Add(ImmutableDictionary<TKey, TValue>.Builder collection, int index, TKey key, TValue value, TinyhandSerializerOptions options)
     {
         if (!collection.TryAdd(key, value) && options.Security.RejectDuplicateKeys)
@@ -311,6 +371,8 @@ internal class InterfaceImmutableDictionaryFormatter<TKey, TValue> : DictionaryF
 
 internal class InterfaceImmutableSetFormatter<T> : CollectionFormatterBase<T, ImmutableHashSet<T>.Builder, IImmutableSet<T>>
 {
+    protected override bool IsImmutable(IImmutableSet<T> source, TinyhandSerializerOptions options) => source is ImmutableHashSet<T> && !options.Security.HashCollisionResistant;
+
     protected override void Add(ImmutableHashSet<T>.Builder collection, int index, T value, TinyhandSerializerOptions options)
     {
         collection.Add(value);
@@ -340,6 +402,8 @@ internal class InterfaceImmutableSetFormatter<T> : CollectionFormatterBase<T, Im
 
 internal class InterfaceImmutableQueueFormatter<T> : ArrayCollectionFormatterBase<T, IImmutableQueue<T>>
 {
+    protected override bool IsImmutable(IImmutableQueue<T> source, TinyhandSerializerOptions options) => source is ImmutableQueue<T>;
+
     protected override IImmutableQueue<T> Complete(T[] intermediateCollection)
     {
         return ImmutableQueue.Create(intermediateCollection);
@@ -348,6 +412,8 @@ internal class InterfaceImmutableQueueFormatter<T> : ArrayCollectionFormatterBas
 
 internal class InterfaceImmutableStackFormatter<T> : CollectionFormatterBase<T, T[], IImmutableStack<T>>
 {
+    protected override bool IsImmutable(IImmutableStack<T> source, TinyhandSerializerOptions options) => source is ImmutableStack<T>;
+
     protected override void Add(T[] collection, int index, T value, TinyhandSerializerOptions options)
     {
         collection[collection.Length - 1 - index] = value;

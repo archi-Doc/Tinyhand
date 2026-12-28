@@ -2,7 +2,6 @@
 
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Linq;
 using Arc.Visceral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -222,7 +221,7 @@ internal sealed class TinyhandGeneratorRun : IGeneratorInformation
         }
     }
 
-    private void SalvageCloseGeneric(TinyhandBody body, VisceralGenerics generics, HashSet<INamedTypeSymbol?> processed)
+    /*private void SalvageCloseGeneric(TinyhandBody body, VisceralGenerics generics, HashSet<INamedTypeSymbol?> processed)
     {
         var stack = new Stack<INamedTypeSymbol>();
         foreach (var x in generics.ItemDictionary.Values.Where(a => a.GenericsKind == VisceralGenericsKind.ClosedGeneric))
@@ -274,7 +273,7 @@ internal sealed class TinyhandGeneratorRun : IGeneratorInformation
                 stack.Pop();
             }
         }
-    }
+    }*/
 
     private bool generatorOptionIsSet;
     private INamedTypeSymbol? tinyhandObjectAttributeSymbol;

@@ -582,9 +582,7 @@ var myClass2 = TinyhandSerializer.DeserializeFromString<MyClass>(st);
 結果はこちら。JSONに似たノリです。もちろんテキストからデシリアライズも可能です。
 
 ```
-{
-  10, "hoge", "huga", null, null
-}
+10, "hoge", "huga", null, null
 ```
 
 UTF-8版はこちら。
@@ -597,6 +595,42 @@ var myClass3 = TinyhandSerializer.DeserializeFromUtf8<MyClass>(utf8);
 結構頑張ったんですが、ObjectをBinaryにしてから（通常はここまで）、Binaryを解釈してTextに変換する、という余計な処理が多いので、遅いです。だいたい5-8倍。
 
 全然使えないほどではないですが、基本はバイナリを勧めます。
+
+#### テキスト形式（.tinyhand）の文法
+
+```
+// コメントは //、#、/* */ の3種類
+Name = "Ada"
+Age = 36
+Ratio = 1.5
+Enabled = true
+Nickname = null
+Data = b"AQID"             // byte[]（Base64Url）
+Path = "C:\\temp"          // エスケープ: \" \' \\ \/ \b \f \n \r \t \uXXXX
+Note = """1行目
+2行目には "引用符" も書けます"""
+Tags = { "a", "b" }        // 波括弧によるグループ
+Address =                  // インデントによるグループ。{ City = "London", Zip = "N1" } と同じ
+  City = "London"
+  Zip = "N1"
+Servers =                  // "+ " ごとに1つのグループ
+  + Host = "s1"
+    Port = 80
+  + Host = "s2"
+    Port = 81
+Map = { a = 1, "key 2" = 2 }
+```
+
+- 項目は、改行、空白、`,`、`;` で区切ります。
+- 文字列は引用符で囲みます。省略できるのは、`localhost` や `C:\temp` のような単純な文字列だけです。空白や記号を含む文字列、数値に見える文字列（`10.0.0.1`、`2025-01-01`）、`true`、`false`、`null` には引用符が必要です。
+- オブジェクト、配列、リスト、マップはグループです。全体を囲む `{ }` は、`[TinyhandObject]` の型では書きません（`Port = 80`）。それ以外の型では必要です（`List<int>` なら `{ 1, 2, 3 }`）。
+- `=` を含むグループでは、すべての項目を `key = value` の形にします。
+- インデントは1段につき半角スペース2個です。タブは使わないでください。最初の項目は行頭から書きます。
+- グループのネストは48段までです。
+- キーは大文字と小文字を区別します。
+- 未知のキーや重複したキーは、エラーになりません。
+
+型ごとの扱いやエラーの詳細は、[英語版のText format](../README.md#text-format)を参照してください。
 
 
 

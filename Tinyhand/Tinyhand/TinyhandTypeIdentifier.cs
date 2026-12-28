@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Arc;
@@ -17,7 +18,9 @@ namespace Tinyhand;
 /// Serializes values whose type is known only at run time. A type is represented by a 32-bit identifier, which you store together with the data.
 /// </summary>
 /// <remarks>
-/// Built-in types, types with a <see cref="TinyhandObjectAttribute"/>, and the types of their members are registered automatically. Register other closed generic types with <see cref="TinyhandRegisterAttribute"/>.<br/>
+/// Types with a <see cref="TinyhandObjectAttribute"/>, simple built-in types such as <c>int</c>, <c>string</c>, <c>int[]</c>, and <c>List&lt;int&gt;</c>, and the supported types that your source code mentions, such as <c>List&lt;Person&gt;</c>, are registered automatically.
+/// Register other types, such as a collection type that the code never mentions, with <see cref="TinyhandRegisterAttribute"/>.<br/>
+/// The types of a library are registered when code of the library is used for the first time. Before that, their identifiers are unknown, unless your own source code uses the types.<br/>
 /// The <c>Try...</c> methods throw no exceptions, and return the default value if the operation fails.<br/>
 /// An identifier can select every registered type. If it comes from a network or a user, accept only the identifiers that you expect, and use <see cref="TinyhandSerializerOptions.Security"/>.
 /// </remarks>
@@ -31,7 +34,7 @@ namespace Tinyhand;
 /// </example>
 public static class TinyhandTypeIdentifier
 {
-    private static readonly ConcurrentDictionary<uint, MethodClass> Methods = new();
+    private static readonly ConcurrentDictionary<uint, Entry> Methods = new();
     private static readonly ThreadSafeTypeKeyHashtable<uint> TypeToTypeIdentifier = new();
 
     static TinyhandTypeIdentifier()
@@ -39,12 +42,28 @@ public static class TinyhandTypeIdentifier
         Resolvers.BuiltinResolver.Instance.RegisterInstantiableTypes();
     }
 
+    // A registered type. Its adapter is created when the type is looked up by its identifier for the first time:
+    // most registered types never are, and creating the adapter of a value type compiles several methods.
+    private sealed unsafe class Entry
+    {
+        private readonly delegate*<MethodClass> factory;
+        private MethodClass? adapter;
+
+        internal Entry(Type type, delegate*<MethodClass> factory)
+        {
+            this.Type = type;
+            this.factory = factory;
+        }
+
+        internal Type Type { get; }
+
+        internal MethodClass Adapter => this.adapter ??= this.factory(); // The factory always returns the same instance, so no lock is needed.
+    }
+
     // One statically compiled adapter per registered type replaces nine compiled
     // expression delegates. Generic calls bypass this adapter to avoid boxing.
     private abstract class MethodClass
     {
-        public abstract Type Type { get; }
-
         public abstract byte[] Serialize(object value, TinyhandSerializerOptions? options);
 
         public abstract BytePool.RentedMemory SerializeRentMemory(object value, TinyhandSerializerOptions? options);
@@ -68,8 +87,6 @@ public static class TinyhandTypeIdentifier
 
         internal Func<ReadOnlySpan<char>, TinyhandSerializerOptions?, object?>? Parser; // Returns null if the text is not valid.
 
-        public override Type Type => typeof(T);
-
         public override byte[] Serialize(object value, TinyhandSerializerOptions? options) => TinyhandSerializer.Serialize((T)value, options);
 
         public override BytePool.RentedMemory SerializeRentMemory(object value, TinyhandSerializerOptions? options) => TinyhandSerializer.SerializeToRentMemory((T)value, options);
@@ -91,10 +108,11 @@ public static class TinyhandTypeIdentifier
         public override object? Reconstruct(TinyhandSerializerOptions? options) => TinyhandSerializer.Reconstruct<T>(options);
     }
 
+    // Registration does not use this class: its static constructor would be compiled for every registered value type.
     private static class TypeCache<T>
     {
         internal static readonly uint Identifier = GetTypeIdentifier(typeof(T));
-        internal static bool Registered;
+        internal static bool Registered; // Set when IsRegistered<T>() finds the type. A registered type stays registered.
     }
 
     /// <summary>
@@ -104,7 +122,7 @@ public static class TinyhandTypeIdentifier
     /// <returns><see langword="true"/> if it is registered; otherwise, <see langword="false"/>.</returns>
     public static bool IsRegistered<T>()
     {
-        return Volatile.Read(ref TypeCache<T>.Registered);
+        return Volatile.Read(ref TypeCache<T>.Registered) || FindRegistered<T>();
     }
 
     /// <summary>
@@ -114,7 +132,7 @@ public static class TinyhandTypeIdentifier
     /// <returns><see langword="true"/> if it is registered; otherwise, <see langword="false"/>.</returns>
     public static bool IsRegistered(Type type)
     {
-        return Methods.TryGetValue(GetTypeIdentifier(type), out var methods) && methods.Type == type;
+        return Methods.TryGetValue(GetTypeIdentifier(type), out var entry) && entry.Type == type;
     }
 
     /// <summary>
@@ -185,7 +203,7 @@ public static class TinyhandTypeIdentifier
     /// <returns>The identifier of the type and the data, or (0, null) if the type is not registered or the value cannot be serialized.</returns>
     public static (uint TypeIdentifier, byte[]? ByteArray) TrySerialize(uint typeIdentifier, object value, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return default;
         }
@@ -235,7 +253,7 @@ public static class TinyhandTypeIdentifier
     /// <returns>The identifier of the type and the data, or the default value if the type is not registered or the value cannot be serialized. Call <c>Return()</c> of the data after use, and do not use the memory after that.</returns>
     public static (uint TypeIdentifier, BytePool.RentedMemory RentMemory) TrySerializeRentMemory(uint typeIdentifier, object value, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return default;
         }
@@ -261,7 +279,7 @@ public static class TinyhandTypeIdentifier
     /// <returns><see langword="true"/> if the value was written; otherwise, <see langword="false"/>.</returns>
     public static bool TrySerialize(ref TinyhandWriter writer, uint typeIdentifier, object value, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return false;
         }
@@ -286,7 +304,7 @@ public static class TinyhandTypeIdentifier
     /// <returns>The value, or null if the type is not registered or the text is not valid.</returns>
     public static object? TryDeserializeFromString(uint typeIdentifier, ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return default;
         }
@@ -302,15 +320,16 @@ public static class TinyhandTypeIdentifier
     }
 
     /// <summary>
-    /// Converts text to a value. If the type implements <see cref="IStringConvertible{T}"/>, text in the format of the type is also accepted.
+    /// Converts text to a value. For a type with a <see cref="TinyhandObjectAttribute"/> that implements <see cref="IStringConvertible{T}"/>, text in braces is deserialized, and other text is parsed with <c>T.TryParse</c>.
+    /// For other types, this method is the same as <see cref="TryDeserializeFromString(uint, ReadOnlySpan{char}, TinyhandSerializerOptions?)"/>.
     /// </summary>
     /// <param name="typeIdentifier">The identifier of the type.</param>
     /// <param name="utf16">The text.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The value, or null if the type is not registered or the text is not valid.</returns>
+    /// <returns>The value, or null if the type is not registered or the text is not valid. Characters that <c>T.TryParse</c> does not read are ignored.</returns>
     public static object? TryParseOrDeserializeFromString(uint typeIdentifier, ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return default;
         }
@@ -334,7 +353,7 @@ public static class TinyhandTypeIdentifier
     /// <returns>The value, or null if the type is not registered or the data is not valid.</returns>
     public static object? TryDeserialize(uint typeIdentifier, ReadOnlySpan<byte> source, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return default;
         }
@@ -358,7 +377,7 @@ public static class TinyhandTypeIdentifier
     /// <returns>The value, or null if the type is not registered or the data is not valid.</returns>
     public static object? TryDeserialize(uint typeIdentifier, ref TinyhandReader reader, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return default;
         }
@@ -381,7 +400,7 @@ public static class TinyhandTypeIdentifier
     /// <returns>The new value, or null if the type is not registered or the value cannot be created.</returns>
     public static object? TryReconstruct(uint typeIdentifier, TinyhandSerializerOptions? options = null)
     {
-        if (!Methods.TryGetValue(typeIdentifier, out var methodClass))
+        if (!TryGetMethods(typeIdentifier, out var methodClass))
         {
             return default;
         }
@@ -401,21 +420,8 @@ public static class TinyhandTypeIdentifier
     /// </summary>
     /// <typeparam name="T">The type.</typeparam>
     /// <exception cref="InvalidOperationException">Another type has the same identifier.</exception>
-    public static void Register<T>()
-    {
-        if (Volatile.Read(ref TypeCache<T>.Registered))
-        {
-            return;
-        }
-
-        var registeredType = Methods.GetOrAdd(TypeCache<T>.Identifier, MethodClass<T>.Instance).Type;
-        if (registeredType != typeof(T))
-        {// Types which differ only in the assembly have the same identifier, so the assemblies are part of the message.
-            throw new InvalidOperationException($"Type identifier collision: {typeof(T).AssemblyQualifiedName} and {registeredType.AssemblyQualifiedName}.");
-        }
-
-        Volatile.Write(ref TypeCache<T>.Registered, true);
-    }
+    public static unsafe void Register<T>()
+        => RegisterType(typeof(T), &CreateMethods<T>); // Keep this method small: it is compiled for every registered value type.
 
     /// <summary>
     /// Registers a type that implements <see cref="IStringConvertible{T}"/>. This method is called by generated code.
@@ -450,4 +456,44 @@ public static class TinyhandTypeIdentifier
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint GetTypeIdentifier(Type type)
         => TypeToTypeIdentifier.GetOrAdd(type, static x => (uint)Arc.Crypto.FarmHash.Hash64(x.ToString())); // Not Type.FullName, which contains the assembly versions of the type arguments.
+
+    private static unsafe void RegisterType(Type type, delegate*<MethodClass> factory)
+    {
+        var typeIdentifier = GetTypeIdentifier(type);
+        if (!Methods.TryGetValue(typeIdentifier, out var entry))
+        {
+            entry = Methods.GetOrAdd(typeIdentifier, new Entry(type, factory));
+        }
+
+        if (entry.Type != type)
+        {// Types which differ only in the assembly have the same identifier, so the assemblies are part of the message.
+            throw new InvalidOperationException($"Type identifier collision: {type.AssemblyQualifiedName} and {entry.Type.AssemblyQualifiedName}.");
+        }
+    }
+
+    private static MethodClass CreateMethods<T>() => MethodClass<T>.Instance;
+
+    private static bool TryGetMethods(uint typeIdentifier, [NotNullWhen(true)] out MethodClass? methods)
+    {
+        if (Methods.TryGetValue(typeIdentifier, out var entry))
+        {
+            methods = entry.Adapter;
+            return true;
+        }
+
+        methods = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool FindRegistered<T>()
+    {
+        if (!Methods.TryGetValue(TypeCache<T>.Identifier, out var entry) || entry.Type != typeof(T))
+        {
+            return false;
+        }
+
+        Volatile.Write(ref TypeCache<T>.Registered, true);
+        return true;
+    }
 }

@@ -6,6 +6,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Provides coders for the types for which Tinyhand generates serialization code.
+/// </summary>
 public sealed class ObjectResolver : ICoderResolver
 {
     public ObjectResolver()
@@ -28,11 +31,11 @@ public sealed class ObjectResolver : ICoderResolver
         return value;
     }
 
-    public ITinyhandCoder AddCoder(string fullNameWithNullable, bool nonNullableReference, bool isStringConvertible)
+    public ITinyhandCoder AddCoder(string fullNameWithNullable, string globalName, bool nonNullableReference, bool isStringConvertible)
     {
         if (!this.stringToCoder.TryGetValue(fullNameWithNullable, out var coder))
         {
-            coder = new ObjectCoder(fullNameWithNullable, nonNullableReference, isStringConvertible);
+            coder = new ObjectCoder(globalName, nonNullableReference, isStringConvertible);
             this.stringToCoder[fullNameWithNullable] = coder;
         }
 
@@ -50,8 +53,9 @@ public sealed class ObjectResolver : ICoderResolver
         if (withNullable.Object.Kind.IsReferenceType())
         {// Reference type
             var fullName = withNullable.FullNameWithNullable.TrimEnd('?');
-            var c = this.AddCoder(fullName, true, isStringConvertible); // T (non-nullable)
-            var c2 = this.AddCoder(fullName + "?", false, isStringConvertible); // T?
+            var globalName = withNullable.GlobalNameWithNullable.TrimEnd('?');
+            var c = this.AddCoder(fullName, globalName, true, isStringConvertible); // T (non-nullable)
+            var c2 = this.AddCoder(fullName + "?", globalName, false, isStringConvertible); // T?
 
             if (withNullable.Nullable == NullableAnnotation.NotAnnotated)
             {// T
@@ -64,7 +68,7 @@ public sealed class ObjectResolver : ICoderResolver
         }
         else
         {// Value type
-            return this.AddCoder(withNullable.FullNameWithNullable, false, isStringConvertible); // T
+            return this.AddCoder(withNullable.FullNameWithNullable, withNullable.GlobalNameWithNullable.TrimEnd('?'), false, isStringConvertible); // T
         }
     }
 
@@ -73,19 +77,16 @@ public sealed class ObjectResolver : ICoderResolver
 
 internal class ObjectCoder : ITinyhandCoder
 {
-    public ObjectCoder(string fullNameWithNullable, bool nonNullableReference, bool isStringConvertible)
+    public ObjectCoder(string globalName, bool nonNullableReference, bool isStringConvertible)
     {
-        this.FullNameWithNullable = fullNameWithNullable;
-        this.FullName = fullNameWithNullable.TrimEnd('?');
+        this.GlobalName = globalName;
         this.NonNullableReference = nonNullableReference;
         this.IsStringConvertible = isStringConvertible;
     }
 
     public bool RequiresRefValue => true;
 
-    public string FullName { get; }
-
-    public string FullNameWithNullable { get; }
+    public string GlobalName { get; }
 
     public bool NonNullableReference { get; }
 
@@ -121,23 +122,23 @@ internal class ObjectCoder : ITinyhandCoder
         {
             if (!this.NonNullableReference)
             {// Value type or Nullable reference type
-                ssb.AppendLine($"TinyhandSerializer.DeserializeObject<{this.FullName}>(ref reader, ref {ssb.FullObject}, options);");
+                ssb.AppendLine($"TinyhandSerializer.DeserializeObject<{this.GlobalName}>(ref reader, ref {ssb.FullObject}, options);");
             }
             else
             {// Non-nullable reference type
-                ssb.AppendLine($"TinyhandSerializer.DeserializeAndReconstructObject<{this.FullName}>(ref reader, ref {ssb.FullObject}, options);");
+                ssb.AppendLine($"TinyhandSerializer.DeserializeAndReconstructObject<{this.GlobalName}>(ref reader, ref {ssb.FullObject}, options);");
             }
         }
     }
 
     public void CodeReconstruct(ScopingStringBuilder ssb, GenerationContext info)
     {
-        ssb.AppendLine($"{ssb.FullObject} ??= TinyhandSerializer.ReconstructObject<{this.FullName}>(options);");
+        ssb.AppendLine($"{ssb.FullObject} ??= TinyhandSerializer.ReconstructObject<{this.GlobalName}>(options);");
     }
 
     public void CodeClone(ScopingStringBuilder ssb, GenerationContext info, string sourceObject)
     {
-        ssb.AppendLine($"{ssb.FullObject} = TinyhandSerializer.CloneObject<{this.FullName}>({sourceObject}, options)!;");
+        ssb.AppendLine($"{ssb.FullObject} = TinyhandSerializer.CloneObject<{this.GlobalName}>({sourceObject}, options)!;");
         // ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{this.FullNameWithNullable}>().Clone({sourceObject}, options)!;");
     }
 }

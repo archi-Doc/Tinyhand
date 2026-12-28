@@ -5,6 +5,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Generates the code that serializes, deserializes, reconstructs, and clones the values of a type.
+/// </summary>
 public interface ITinyhandCoder
 {
     /// <summary>

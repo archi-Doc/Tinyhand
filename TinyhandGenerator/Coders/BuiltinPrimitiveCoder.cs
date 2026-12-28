@@ -3,7 +3,6 @@
 /* THIS (.cs) FILE IS GENERATED. DO NOT CHANGE IT.
  * CHANGE THE .tt FILE INSTEAD. */
 
-using System;
 using Arc.Visceral;
 using Tinyhand.Generator;
 
@@ -11,6 +10,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Generates the code for <c>byte</c>.
+/// </summary>
 public sealed class UInt8Coder : ITinyhandCoder
 {
     public static readonly UInt8Coder Instance = new ();
@@ -42,6 +44,9 @@ public sealed class UInt8Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>byte</c>.
+/// </summary>
 public sealed class NullableUInt8Coder : ITinyhandCoder
 {
     public static readonly NullableUInt8Coder Instance = new ();
@@ -96,6 +101,9 @@ public sealed class NullableUInt8Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>sbyte</c>.
+/// </summary>
 public sealed class Int8Coder : ITinyhandCoder
 {
     public static readonly Int8Coder Instance = new ();
@@ -127,6 +135,9 @@ public sealed class Int8Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>sbyte</c>.
+/// </summary>
 public sealed class NullableInt8Coder : ITinyhandCoder
 {
     public static readonly NullableInt8Coder Instance = new ();
@@ -181,6 +192,9 @@ public sealed class NullableInt8Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>sbyte</c>.
+/// </summary>
 public sealed class Int8ArrayCoder : ITinyhandCoder
 {
     public static readonly Int8ArrayCoder Instance = new ();
@@ -212,6 +226,9 @@ public sealed class Int8ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>sbyte</c>.
+/// </summary>
 public sealed class NullableInt8ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableInt8ArrayCoder Instance = new ();
@@ -243,6 +260,9 @@ public sealed class NullableInt8ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>sbyte</c>.
+/// </summary>
 public sealed class Int8ListCoder : ITinyhandCoder
 {
     public static readonly Int8ListCoder Instance = new ();
@@ -274,6 +294,9 @@ public sealed class Int8ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>sbyte</c>.
+/// </summary>
 public sealed class NullableInt8ListCoder : ITinyhandCoder
 {
     public static readonly NullableInt8ListCoder Instance = new ();
@@ -305,6 +328,9 @@ public sealed class NullableInt8ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>ushort</c>.
+/// </summary>
 public sealed class UInt16Coder : ITinyhandCoder
 {
     public static readonly UInt16Coder Instance = new ();
@@ -336,6 +362,9 @@ public sealed class UInt16Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>ushort</c>.
+/// </summary>
 public sealed class NullableUInt16Coder : ITinyhandCoder
 {
     public static readonly NullableUInt16Coder Instance = new ();
@@ -390,6 +419,9 @@ public sealed class NullableUInt16Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>ushort</c>.
+/// </summary>
 public sealed class UInt16ArrayCoder : ITinyhandCoder
 {
     public static readonly UInt16ArrayCoder Instance = new ();
@@ -421,6 +453,9 @@ public sealed class UInt16ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>ushort</c>.
+/// </summary>
 public sealed class NullableUInt16ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableUInt16ArrayCoder Instance = new ();
@@ -452,6 +487,9 @@ public sealed class NullableUInt16ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>ushort</c>.
+/// </summary>
 public sealed class UInt16ListCoder : ITinyhandCoder
 {
     public static readonly UInt16ListCoder Instance = new ();
@@ -483,6 +521,9 @@ public sealed class UInt16ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>ushort</c>.
+/// </summary>
 public sealed class NullableUInt16ListCoder : ITinyhandCoder
 {
     public static readonly NullableUInt16ListCoder Instance = new ();
@@ -514,6 +555,9 @@ public sealed class NullableUInt16ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>short</c>.
+/// </summary>
 public sealed class Int16Coder : ITinyhandCoder
 {
     public static readonly Int16Coder Instance = new ();
@@ -545,6 +589,9 @@ public sealed class Int16Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>short</c>.
+/// </summary>
 public sealed class NullableInt16Coder : ITinyhandCoder
 {
     public static readonly NullableInt16Coder Instance = new ();
@@ -599,6 +646,9 @@ public sealed class NullableInt16Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>short</c>.
+/// </summary>
 public sealed class Int16ArrayCoder : ITinyhandCoder
 {
     public static readonly Int16ArrayCoder Instance = new ();
@@ -630,6 +680,9 @@ public sealed class Int16ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>short</c>.
+/// </summary>
 public sealed class NullableInt16ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableInt16ArrayCoder Instance = new ();
@@ -661,6 +714,9 @@ public sealed class NullableInt16ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>short</c>.
+/// </summary>
 public sealed class Int16ListCoder : ITinyhandCoder
 {
     public static readonly Int16ListCoder Instance = new ();
@@ -692,6 +748,9 @@ public sealed class Int16ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>short</c>.
+/// </summary>
 public sealed class NullableInt16ListCoder : ITinyhandCoder
 {
     public static readonly NullableInt16ListCoder Instance = new ();
@@ -723,6 +782,9 @@ public sealed class NullableInt16ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>uint</c>.
+/// </summary>
 public sealed class UInt32Coder : ITinyhandCoder
 {
     public static readonly UInt32Coder Instance = new ();
@@ -754,6 +816,9 @@ public sealed class UInt32Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>uint</c>.
+/// </summary>
 public sealed class NullableUInt32Coder : ITinyhandCoder
 {
     public static readonly NullableUInt32Coder Instance = new ();
@@ -808,6 +873,9 @@ public sealed class NullableUInt32Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>uint</c>.
+/// </summary>
 public sealed class UInt32ArrayCoder : ITinyhandCoder
 {
     public static readonly UInt32ArrayCoder Instance = new ();
@@ -839,6 +907,9 @@ public sealed class UInt32ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>uint</c>.
+/// </summary>
 public sealed class NullableUInt32ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableUInt32ArrayCoder Instance = new ();
@@ -870,6 +941,9 @@ public sealed class NullableUInt32ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>uint</c>.
+/// </summary>
 public sealed class UInt32ListCoder : ITinyhandCoder
 {
     public static readonly UInt32ListCoder Instance = new ();
@@ -901,6 +975,9 @@ public sealed class UInt32ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>uint</c>.
+/// </summary>
 public sealed class NullableUInt32ListCoder : ITinyhandCoder
 {
     public static readonly NullableUInt32ListCoder Instance = new ();
@@ -932,6 +1009,9 @@ public sealed class NullableUInt32ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>int</c>.
+/// </summary>
 public sealed class Int32Coder : ITinyhandCoder
 {
     public static readonly Int32Coder Instance = new ();
@@ -963,6 +1043,9 @@ public sealed class Int32Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>int</c>.
+/// </summary>
 public sealed class NullableInt32Coder : ITinyhandCoder
 {
     public static readonly NullableInt32Coder Instance = new ();
@@ -1017,6 +1100,9 @@ public sealed class NullableInt32Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>int</c>.
+/// </summary>
 public sealed class Int32ArrayCoder : ITinyhandCoder
 {
     public static readonly Int32ArrayCoder Instance = new ();
@@ -1048,6 +1134,9 @@ public sealed class Int32ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>int</c>.
+/// </summary>
 public sealed class NullableInt32ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableInt32ArrayCoder Instance = new ();
@@ -1079,6 +1168,9 @@ public sealed class NullableInt32ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>int</c>.
+/// </summary>
 public sealed class Int32ListCoder : ITinyhandCoder
 {
     public static readonly Int32ListCoder Instance = new ();
@@ -1110,6 +1202,9 @@ public sealed class Int32ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>int</c>.
+/// </summary>
 public sealed class NullableInt32ListCoder : ITinyhandCoder
 {
     public static readonly NullableInt32ListCoder Instance = new ();
@@ -1141,6 +1236,9 @@ public sealed class NullableInt32ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>ulong</c>.
+/// </summary>
 public sealed class UInt64Coder : ITinyhandCoder
 {
     public static readonly UInt64Coder Instance = new ();
@@ -1172,6 +1270,9 @@ public sealed class UInt64Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>ulong</c>.
+/// </summary>
 public sealed class NullableUInt64Coder : ITinyhandCoder
 {
     public static readonly NullableUInt64Coder Instance = new ();
@@ -1226,6 +1327,9 @@ public sealed class NullableUInt64Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>ulong</c>.
+/// </summary>
 public sealed class UInt64ArrayCoder : ITinyhandCoder
 {
     public static readonly UInt64ArrayCoder Instance = new ();
@@ -1257,6 +1361,9 @@ public sealed class UInt64ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>ulong</c>.
+/// </summary>
 public sealed class NullableUInt64ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableUInt64ArrayCoder Instance = new ();
@@ -1288,6 +1395,9 @@ public sealed class NullableUInt64ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>ulong</c>.
+/// </summary>
 public sealed class UInt64ListCoder : ITinyhandCoder
 {
     public static readonly UInt64ListCoder Instance = new ();
@@ -1319,6 +1429,9 @@ public sealed class UInt64ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>ulong</c>.
+/// </summary>
 public sealed class NullableUInt64ListCoder : ITinyhandCoder
 {
     public static readonly NullableUInt64ListCoder Instance = new ();
@@ -1350,6 +1463,9 @@ public sealed class NullableUInt64ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>long</c>.
+/// </summary>
 public sealed class Int64Coder : ITinyhandCoder
 {
     public static readonly Int64Coder Instance = new ();
@@ -1381,6 +1497,9 @@ public sealed class Int64Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>long</c>.
+/// </summary>
 public sealed class NullableInt64Coder : ITinyhandCoder
 {
     public static readonly NullableInt64Coder Instance = new ();
@@ -1435,6 +1554,9 @@ public sealed class NullableInt64Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>long</c>.
+/// </summary>
 public sealed class Int64ArrayCoder : ITinyhandCoder
 {
     public static readonly Int64ArrayCoder Instance = new ();
@@ -1466,6 +1588,9 @@ public sealed class Int64ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>long</c>.
+/// </summary>
 public sealed class NullableInt64ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableInt64ArrayCoder Instance = new ();
@@ -1497,6 +1622,9 @@ public sealed class NullableInt64ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>long</c>.
+/// </summary>
 public sealed class Int64ListCoder : ITinyhandCoder
 {
     public static readonly Int64ListCoder Instance = new ();
@@ -1528,6 +1656,9 @@ public sealed class Int64ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>long</c>.
+/// </summary>
 public sealed class NullableInt64ListCoder : ITinyhandCoder
 {
     public static readonly NullableInt64ListCoder Instance = new ();
@@ -1559,6 +1690,9 @@ public sealed class NullableInt64ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>float</c>.
+/// </summary>
 public sealed class SingleCoder : ITinyhandCoder
 {
     public static readonly SingleCoder Instance = new ();
@@ -1590,6 +1724,9 @@ public sealed class SingleCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>float</c>.
+/// </summary>
 public sealed class NullableSingleCoder : ITinyhandCoder
 {
     public static readonly NullableSingleCoder Instance = new ();
@@ -1644,6 +1781,9 @@ public sealed class NullableSingleCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>float</c>.
+/// </summary>
 public sealed class SingleArrayCoder : ITinyhandCoder
 {
     public static readonly SingleArrayCoder Instance = new ();
@@ -1675,6 +1815,9 @@ public sealed class SingleArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>float</c>.
+/// </summary>
 public sealed class NullableSingleArrayCoder : ITinyhandCoder
 {
     public static readonly NullableSingleArrayCoder Instance = new ();
@@ -1706,6 +1849,9 @@ public sealed class NullableSingleArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>float</c>.
+/// </summary>
 public sealed class SingleListCoder : ITinyhandCoder
 {
     public static readonly SingleListCoder Instance = new ();
@@ -1737,6 +1883,9 @@ public sealed class SingleListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>float</c>.
+/// </summary>
 public sealed class NullableSingleListCoder : ITinyhandCoder
 {
     public static readonly NullableSingleListCoder Instance = new ();
@@ -1768,6 +1917,9 @@ public sealed class NullableSingleListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>double</c>.
+/// </summary>
 public sealed class DoubleCoder : ITinyhandCoder
 {
     public static readonly DoubleCoder Instance = new ();
@@ -1799,6 +1951,9 @@ public sealed class DoubleCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>double</c>.
+/// </summary>
 public sealed class NullableDoubleCoder : ITinyhandCoder
 {
     public static readonly NullableDoubleCoder Instance = new ();
@@ -1853,6 +2008,9 @@ public sealed class NullableDoubleCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>double</c>.
+/// </summary>
 public sealed class DoubleArrayCoder : ITinyhandCoder
 {
     public static readonly DoubleArrayCoder Instance = new ();
@@ -1884,6 +2042,9 @@ public sealed class DoubleArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>double</c>.
+/// </summary>
 public sealed class NullableDoubleArrayCoder : ITinyhandCoder
 {
     public static readonly NullableDoubleArrayCoder Instance = new ();
@@ -1915,6 +2076,9 @@ public sealed class NullableDoubleArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>double</c>.
+/// </summary>
 public sealed class DoubleListCoder : ITinyhandCoder
 {
     public static readonly DoubleListCoder Instance = new ();
@@ -1946,6 +2110,9 @@ public sealed class DoubleListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>double</c>.
+/// </summary>
 public sealed class NullableDoubleListCoder : ITinyhandCoder
 {
     public static readonly NullableDoubleListCoder Instance = new ();
@@ -1977,6 +2144,9 @@ public sealed class NullableDoubleListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>bool</c>.
+/// </summary>
 public sealed class BooleanCoder : ITinyhandCoder
 {
     public static readonly BooleanCoder Instance = new ();
@@ -2008,6 +2178,9 @@ public sealed class BooleanCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>bool</c>.
+/// </summary>
 public sealed class NullableBooleanCoder : ITinyhandCoder
 {
     public static readonly NullableBooleanCoder Instance = new ();
@@ -2062,6 +2235,9 @@ public sealed class NullableBooleanCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>bool</c>.
+/// </summary>
 public sealed class BooleanArrayCoder : ITinyhandCoder
 {
     public static readonly BooleanArrayCoder Instance = new ();
@@ -2093,6 +2269,9 @@ public sealed class BooleanArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>bool</c>.
+/// </summary>
 public sealed class NullableBooleanArrayCoder : ITinyhandCoder
 {
     public static readonly NullableBooleanArrayCoder Instance = new ();
@@ -2124,6 +2303,9 @@ public sealed class NullableBooleanArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>bool</c>.
+/// </summary>
 public sealed class BooleanListCoder : ITinyhandCoder
 {
     public static readonly BooleanListCoder Instance = new ();
@@ -2155,6 +2337,9 @@ public sealed class BooleanListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>bool</c>.
+/// </summary>
 public sealed class NullableBooleanListCoder : ITinyhandCoder
 {
     public static readonly NullableBooleanListCoder Instance = new ();
@@ -2186,6 +2371,9 @@ public sealed class NullableBooleanListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>char</c>.
+/// </summary>
 public sealed class CharCoder : ITinyhandCoder
 {
     public static readonly CharCoder Instance = new ();
@@ -2217,6 +2405,9 @@ public sealed class CharCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>char</c>.
+/// </summary>
 public sealed class NullableCharCoder : ITinyhandCoder
 {
     public static readonly NullableCharCoder Instance = new ();
@@ -2271,6 +2462,9 @@ public sealed class NullableCharCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>char</c>.
+/// </summary>
 public sealed class CharArrayCoder : ITinyhandCoder
 {
     public static readonly CharArrayCoder Instance = new ();
@@ -2302,6 +2496,9 @@ public sealed class CharArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>char</c>.
+/// </summary>
 public sealed class NullableCharArrayCoder : ITinyhandCoder
 {
     public static readonly NullableCharArrayCoder Instance = new ();
@@ -2333,6 +2530,9 @@ public sealed class NullableCharArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>char</c>.
+/// </summary>
 public sealed class CharListCoder : ITinyhandCoder
 {
     public static readonly CharListCoder Instance = new ();
@@ -2364,6 +2564,9 @@ public sealed class CharListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>char</c>.
+/// </summary>
 public sealed class NullableCharListCoder : ITinyhandCoder
 {
     public static readonly NullableCharListCoder Instance = new ();
@@ -2395,6 +2598,9 @@ public sealed class NullableCharListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>DateTime</c>.
+/// </summary>
 public sealed class DateTimeCoder : ITinyhandCoder
 {
     public static readonly DateTimeCoder Instance = new ();
@@ -2426,6 +2632,9 @@ public sealed class DateTimeCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>DateTime</c>.
+/// </summary>
 public sealed class NullableDateTimeCoder : ITinyhandCoder
 {
     public static readonly NullableDateTimeCoder Instance = new ();
@@ -2480,6 +2689,9 @@ public sealed class NullableDateTimeCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>DateTime</c>.
+/// </summary>
 public sealed class DateTimeArrayCoder : ITinyhandCoder
 {
     public static readonly DateTimeArrayCoder Instance = new ();
@@ -2511,6 +2723,9 @@ public sealed class DateTimeArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>DateTime</c>.
+/// </summary>
 public sealed class NullableDateTimeArrayCoder : ITinyhandCoder
 {
     public static readonly NullableDateTimeArrayCoder Instance = new ();
@@ -2542,6 +2757,9 @@ public sealed class NullableDateTimeArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>DateTime</c>.
+/// </summary>
 public sealed class DateTimeListCoder : ITinyhandCoder
 {
     public static readonly DateTimeListCoder Instance = new ();
@@ -2573,6 +2791,9 @@ public sealed class DateTimeListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>DateTime</c>.
+/// </summary>
 public sealed class NullableDateTimeListCoder : ITinyhandCoder
 {
     public static readonly NullableDateTimeListCoder Instance = new ();
@@ -2604,6 +2825,9 @@ public sealed class NullableDateTimeListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>Int128</c>.
+/// </summary>
 public sealed class Int128Coder : ITinyhandCoder
 {
     public static readonly Int128Coder Instance = new ();
@@ -2635,6 +2859,9 @@ public sealed class Int128Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>Int128</c>.
+/// </summary>
 public sealed class NullableInt128Coder : ITinyhandCoder
 {
     public static readonly NullableInt128Coder Instance = new ();
@@ -2689,6 +2916,9 @@ public sealed class NullableInt128Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>Int128</c>.
+/// </summary>
 public sealed class Int128ArrayCoder : ITinyhandCoder
 {
     public static readonly Int128ArrayCoder Instance = new ();
@@ -2720,6 +2950,9 @@ public sealed class Int128ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>Int128</c>.
+/// </summary>
 public sealed class NullableInt128ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableInt128ArrayCoder Instance = new ();
@@ -2751,6 +2984,9 @@ public sealed class NullableInt128ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>Int128</c>.
+/// </summary>
 public sealed class Int128ListCoder : ITinyhandCoder
 {
     public static readonly Int128ListCoder Instance = new ();
@@ -2782,6 +3018,9 @@ public sealed class Int128ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>Int128</c>.
+/// </summary>
 public sealed class NullableInt128ListCoder : ITinyhandCoder
 {
     public static readonly NullableInt128ListCoder Instance = new ();
@@ -2813,6 +3052,9 @@ public sealed class NullableInt128ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for <c>UInt128</c>.
+/// </summary>
 public sealed class UInt128Coder : ITinyhandCoder
 {
     public static readonly UInt128Coder Instance = new ();
@@ -2844,6 +3086,9 @@ public sealed class UInt128Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable <c>UInt128</c>.
+/// </summary>
 public sealed class NullableUInt128Coder : ITinyhandCoder
 {
     public static readonly NullableUInt128Coder Instance = new ();
@@ -2898,6 +3143,9 @@ public sealed class NullableUInt128Coder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for an array of <c>UInt128</c>.
+/// </summary>
 public sealed class UInt128ArrayCoder : ITinyhandCoder
 {
     public static readonly UInt128ArrayCoder Instance = new ();
@@ -2929,6 +3177,9 @@ public sealed class UInt128ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c>UInt128</c>.
+/// </summary>
 public sealed class NullableUInt128ArrayCoder : ITinyhandCoder
 {
     public static readonly NullableUInt128ArrayCoder Instance = new ();
@@ -2960,6 +3211,9 @@ public sealed class NullableUInt128ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c>UInt128</c>.
+/// </summary>
 public sealed class UInt128ListCoder : ITinyhandCoder
 {
     public static readonly UInt128ListCoder Instance = new ();
@@ -2991,6 +3245,9 @@ public sealed class UInt128ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c>UInt128</c>.
+/// </summary>
 public sealed class NullableUInt128ListCoder : ITinyhandCoder
 {
     public static readonly NullableUInt128ListCoder Instance = new ();

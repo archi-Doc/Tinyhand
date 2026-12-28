@@ -18,7 +18,8 @@ public static class TinyhandFormatterExtensions
     /// <param name="formatter">The formatter of the type.</param>
     /// <param name="reader">The reader that provides the data. It is positioned after the value when the method returns.</param>
     /// <param name="options">The options.</param>
-    /// <returns>The value, or the default value if the data is nil.</returns>
+    /// <returns>The value, or null if the data is nil. For a value type that is not nullable, nil causes a <see cref="TinyhandException"/> with most formatters;
+    /// some return the default value, such as an empty <see cref="System.Memory{T}"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T? Deserialize<T>(this ITinyhandFormatter<T> formatter, ref TinyhandReader reader, TinyhandSerializerOptions options)
     {
@@ -80,7 +81,7 @@ public interface ITinyhandFormatter<T> : ITinyhandFormatter
     /// <param name="value">The existing value, or null. The formatter can read into it, or replace it.</param>
     /// <param name="options">The options. Pass them on when you deserialize nested values.</param>
     /// <remarks>
-    /// Call <see cref="TinyhandSecurity.IncrementDepth(ref TinyhandReader)"/> before you read nested values.
+    /// Call <see cref="TinyhandSecurity.IncrementDepth(ref TinyhandReader)"/> before you read nested values, and decrement <see cref="TinyhandReader.Depth"/> after that, in a <see langword="finally"/> block.
     /// </remarks>
     void Deserialize(ref TinyhandReader reader, ref T? value, TinyhandSerializerOptions options);
 

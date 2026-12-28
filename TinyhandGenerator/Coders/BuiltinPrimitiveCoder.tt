@@ -29,7 +29,6 @@ var allTypes = new (string Simple, string Name, string Reconstruct)[]
 /* THIS (.cs) FILE IS GENERATED. DO NOT CHANGE IT.
  * CHANGE THE .tt FILE INSTEAD. */
 
-using System;
 using Arc.Visceral;
 using Tinyhand.Generator;
 
@@ -39,6 +38,9 @@ namespace Tinyhand.Coders;
 <# foreach(var t in allTypes) {  #>
 <# if(t.Name != "String") { #>
 
+/// <summary>
+/// Generates the code for <c><#= t.Simple #></c>.
+/// </summary>
 public sealed class <#= t.Name #>Coder : ITinyhandCoder
 {
     public static readonly <#= t.Name #>Coder Instance = new ();
@@ -71,6 +73,9 @@ public sealed class <#= t.Name #>Coder : ITinyhandCoder
 }
 <# } #>
 
+/// <summary>
+/// Generates the code for a nullable <c><#= t.Simple #></c>.
+/// </summary>
 public sealed class Nullable<#= t.Name #>Coder : ITinyhandCoder
 {
     public static readonly Nullable<#= t.Name #>Coder Instance = new ();
@@ -126,6 +131,9 @@ public sealed class Nullable<#= t.Name #>Coder : ITinyhandCoder
 }
 <# if(t.Name != "UInt8") { #>
 
+/// <summary>
+/// Generates the code for an array of <c><#= t.Simple #></c>.
+/// </summary>
 public sealed class <#= t.Name #>ArrayCoder : ITinyhandCoder
 {
     public static readonly <#= t.Name #>ArrayCoder Instance = new ();
@@ -157,6 +165,9 @@ public sealed class <#= t.Name #>ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable array of <c><#= t.Simple #></c>.
+/// </summary>
 public sealed class Nullable<#= t.Name #>ArrayCoder : ITinyhandCoder
 {
     public static readonly Nullable<#= t.Name #>ArrayCoder Instance = new ();
@@ -188,6 +199,9 @@ public sealed class Nullable<#= t.Name #>ArrayCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a list of <c><#= t.Simple #></c>.
+/// </summary>
 public sealed class <#= t.Name #>ListCoder : ITinyhandCoder
 {
     public static readonly <#= t.Name #>ListCoder Instance = new ();
@@ -219,6 +233,9 @@ public sealed class <#= t.Name #>ListCoder : ITinyhandCoder
     }
 }
 
+/// <summary>
+/// Generates the code for a nullable list of <c><#= t.Simple #></c>.
+/// </summary>
 public sealed class Nullable<#= t.Name #>ListCoder : ITinyhandCoder
 {
     public static readonly Nullable<#= t.Name #>ListCoder Instance = new ();

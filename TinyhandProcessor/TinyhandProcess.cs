@@ -23,6 +23,9 @@ using Tinyhand.Tree;
 
 namespace Tinyhand;
 
+/// <summary>
+/// Creates the process with the specified name, and keeps its only instance.
+/// </summary>
 public class TinyhandProcessCoreInfo
 {
     public TinyhandProcessCoreInfo(ProcessEnvironment environment, string processName, Func<IProcessCore> factory)
@@ -58,6 +61,9 @@ public class TinyhandProcessCoreInfo
     public Func<IProcessCore> Factory { get; }
 }
 
+/// <summary>
+/// A process that does nothing. It is the current process until another one is selected.
+/// </summary>
 public class TinyhandProcessCore_None : IProcessCore
 {
     public static string StaticName => "none";
@@ -108,6 +114,9 @@ public class ConsoleAndResultFileLogger : ILogOutput
     }
 }
 
+/// <summary>
+/// Executes the elements of a process file, and provides the paths and loggers for the processes.
+/// </summary>
 public class ProcessEnvironment : IProcessEnvironment, IDisposable
 {
     public ProcessEnvironment(Group root, string? tinyhandFile)
@@ -661,6 +670,9 @@ public class ProcessEnvironment : IProcessEnvironment, IDisposable
     }
 }
 
+/// <summary>
+/// Registers plugins, and executes process files.
+/// </summary>
 public static class TinyhandProcess
 {
     internal static readonly ConcurrentDictionary<string, Func<IProcessCore>> Plugins = new(StringComparer.Ordinal);

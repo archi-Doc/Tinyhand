@@ -107,7 +107,8 @@ public enum ValueElementType
 }
 
 /// <summary>
-/// A modifier, such as <c>&amp;i32</c>. Modifiers are parsed and written, but they have no effect when text is converted to a value.
+/// A modifier, such as <c>&amp;i32</c>. Modifiers are parsed and written, but they have no effect when text is converted directly to a value.
+/// In a syntax tree, a modifier after an equals sign is the right side of the assignment, and the value is a separate element. Such a tree cannot be converted to a value.
 /// </summary>
 public class Modifier : Element
 {
@@ -139,6 +140,7 @@ public class Modifier : Element
         this.utf16 = valueStringUtf16;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Modifier)base.DeepCopy();
@@ -146,6 +148,7 @@ public class Modifier : Element
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Modifier: " + this.Utf16;
 
     private byte[]? utf8;
@@ -343,6 +346,9 @@ public class Value : Element
 /// <summary>
 /// A line break. The parser keeps line breaks only with <see cref="TinyhandParserOptions.ContextualInformation"/>.
 /// </summary>
+/// <remarks>
+/// Line breaks are stored and written like comments. See <see cref="Comment"/>.
+/// </remarks>
 public class LineFeed : Element
 {
     /// <summary>
@@ -353,12 +359,17 @@ public class LineFeed : Element
     {
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "LF";
 }
 
 /// <summary>
 /// A comment. The parser keeps comments only with <see cref="TinyhandParserOptions.ContextualInformation"/>.
 /// </summary>
+/// <remarks>
+/// The comments and line breaks of parsed text are not in <see cref="Group.ElementList"/>, and cannot be enumerated. They stay with the element in front of them, or with their group if they are at its start, and are written with <see cref="TinyhandComposeOption.UseContextualInformation"/>.
+/// A comment that you add to a group is written with this option only.
+/// </remarks>
 public class Comment : Element
 {
     /// <summary>
@@ -371,6 +382,7 @@ public class Comment : Element
         this.commentUtf8 = commentUtf8;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Comment)base.DeepCopy();
@@ -397,6 +409,7 @@ public class Comment : Element
         }
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Comment: " + this.Utf16;
 
     private string? commentUtf16;
@@ -446,6 +459,7 @@ public class IdentifierValue : Value
         this.utf8 = identifierUtf8;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (IdentifierValue)base.DeepCopy();
@@ -496,6 +510,7 @@ public class IdentifierValue : Value
         }
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Identifier: " + this.Utf16;
 }
 
@@ -527,6 +542,7 @@ public class BoolValue : Value
     /// </summary>
     public bool ValueBool { get; set; }
 
+    /// <inheritdoc/>
     public override string ToString() => "Bool: " + this.ValueBool.ToString();
 }
 
@@ -553,6 +569,7 @@ public class NullValue : Value
         this.contextualChain = (Element?)original?.contextualChain?.DeepCopy();
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Null";
 }
 
@@ -579,6 +596,7 @@ public class LongValue : Value
         this.ValueLong = valueLong;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Long: " + this.ValueLong.ToString();
 
     /// <summary>
@@ -610,6 +628,7 @@ public class ULongValue : Value
         this.ValueULong = valueULong;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "ULong: " + this.ValueULong.ToString();
 
     /// <summary>
@@ -621,6 +640,10 @@ public class ULongValue : Value
 /// <summary>
 /// A floating-point number.
 /// </summary>
+/// <remarks>
+/// A whole number such as 1.0 is written as <c>1</c>, and the parser reads this text as a <see cref="LongValue"/>: check for both classes when you read a number.
+/// Values that are not finite are written as <c>double.NaN</c>, <c>double.PositiveInfinity</c>, and <c>double.NegativeInfinity</c>.
+/// </remarks>
 public class DoubleValue : Value
 {
     /// <summary>
@@ -641,6 +664,7 @@ public class DoubleValue : Value
         this.ValueDouble = valueDouble;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Double: " + this.ValueDouble.ToString(CultureInfo.InvariantCulture) + "d";
 
     /// <summary>
@@ -694,6 +718,7 @@ public class StringValue : Value
         this.utf16 = valueStringUtf16;
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (StringValue)base.DeepCopy();
@@ -701,10 +726,11 @@ public class StringValue : Value
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "String: " + this.Utf16;
 
     /// <summary>
-    /// Gets or sets a value indicating whether the string is written as <c>"""text"""</c>. A normal string is written if the text cannot be written this way.
+    /// Gets or sets a value indicating whether the string is written as <c>"""text"""</c>. A normal string is written if the text cannot be written this way, or if it has a line break and the layout is on one line (<see cref="TinyhandComposeOption.Simple"/>, <see cref="TinyhandComposeOption.Strict"/>).
     /// </summary>
     public bool IsTripleQuoted { get; set; }
 
@@ -776,6 +802,7 @@ public class BinaryValue : Value
         this.ValueBinary = valueBinary ?? Array.Empty<byte>();
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (BinaryValue)base.DeepCopy();
@@ -783,6 +810,7 @@ public class BinaryValue : Value
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Binary";
 
     /// <summary>
@@ -823,6 +851,7 @@ public class Assignment : Element
         }
     }
 
+    /// <inheritdoc/>
     public override void RemoveChild(Element child)
     {
         if (child.parent == this)
@@ -841,6 +870,7 @@ public class Assignment : Element
         }
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Assignment)base.DeepCopy();
@@ -860,6 +890,7 @@ public class Assignment : Element
         return instance;
     }
 
+    /// <inheritdoc/>
     public override string ToString() => (this.LeftElement == null ? "Null" : this.LeftElement.ToString()) +
         " = " + (this.RightElement == null ? "Null" : this.RightElement.ToString());
 
@@ -952,6 +983,7 @@ public class Group : Element, IEnumerable<Element>
         this.ElementList = new();
     }
 
+    /// <inheritdoc/>
     public override string ToString() => "Group(" + this.ElementList.Count + ")";
 
     /// <summary>
@@ -964,6 +996,7 @@ public class Group : Element, IEnumerable<Element>
         this.ElementList = new(capacity);
     }
 
+    /// <inheritdoc/>
     public override void RemoveChild(Element child)
     {
         if (child.parent == this)
@@ -973,6 +1006,7 @@ public class Group : Element, IEnumerable<Element>
         }
     }
 
+    /// <inheritdoc/>
     public override object DeepCopy()
     {
         var instance = (Group)base.DeepCopy();

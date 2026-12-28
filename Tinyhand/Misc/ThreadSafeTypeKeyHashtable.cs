@@ -12,7 +12,7 @@ using System.Threading;
 namespace Tinyhand;
 
 /// <summary>
-/// A thread-safe dictionary with <see cref="Type"/> keys that is optimized for reading. Reading does not lock. Entries cannot be removed or replaced.
+/// A thread-safe dictionary with <see cref="Type"/> keys that is optimized for reading. Lookups do not lock. Entries cannot be removed or replaced.
 /// </summary>
 /// <typeparam name="TValue">The type of the values.</typeparam>
 public class ThreadSafeTypeKeyHashtable<TValue>
@@ -72,6 +72,17 @@ public class ThreadSafeTypeKeyHashtable<TValue>
     {// The value is used if the factory is null.
         using (this.writerLock.EnterScope())
         {
+            if (valueFactory is not null)
+            {// The factory may add other entries to this table, so it is called before a slot is chosen.
+                if (this.TryGetValue(key, out var existingValue))
+                {
+                    resultingValue = existingValue;
+                    return false;
+                }
+
+                value = valueFactory(key);
+            }
+
             var nextCapacity = CalculateCapacity(this.size + 1, this.loadFactor);
 
             if (this.buckets.Length < nextCapacity)
@@ -87,13 +98,13 @@ public class ThreadSafeTypeKeyHashtable<TValue>
 
                         // Pass the entry's own key: using the key being added would make an existing
                         // entry with that key abort the insertion and drop this entry.
-                        this.AddToBuckets(nextBucket, newEntry.Key, newEntry, null, default!, out resultingValue);
+                        this.AddToBuckets(nextBucket, newEntry.Key, newEntry, default!, out resultingValue);
                         e = e.Next;
                     }
                 }
 
                 // add entry(if failed to add, only do resize)
-                var successAdd = this.AddToBuckets(nextBucket, key, null, valueFactory, value, out resultingValue);
+                var successAdd = this.AddToBuckets(nextBucket, key, null, value, out resultingValue);
 
                 // replace field(threadsafe for read)
                 System.Threading.Volatile.Write(ref this.buckets, nextBucket);
@@ -108,7 +119,7 @@ public class ThreadSafeTypeKeyHashtable<TValue>
             else
             {
                 // add entry(insert last is thread safe for read)
-                var successAdd = this.AddToBuckets(this.buckets, key, null, valueFactory, value, out resultingValue);
+                var successAdd = this.AddToBuckets(this.buckets, key, null, value, out resultingValue);
                 if (successAdd)
                 {
                     this.size++;
@@ -119,7 +130,7 @@ public class ThreadSafeTypeKeyHashtable<TValue>
         }
     }
 
-    private bool AddToBuckets(Entry[] buckets, Type newKey, Entry? newEntryOrNull, Func<Type, TValue>? valueFactory, TValue value, out TValue resultingValue)
+    private bool AddToBuckets(Entry[] buckets, Type newKey, Entry? newEntryOrNull, TValue value, out TValue resultingValue)
     {
         var h = (newEntryOrNull != null) ? newEntryOrNull.Hash : newKey.GetHashCode();
         if (buckets[h & (buckets.Length - 1)] == null)
@@ -131,7 +142,7 @@ public class ThreadSafeTypeKeyHashtable<TValue>
             }
             else
             {
-                resultingValue = valueFactory is null ? value : valueFactory(newKey);
+                resultingValue = value;
                 System.Threading.Volatile.Write(ref buckets[h & (buckets.Length - 1)], new Entry(newKey, resultingValue, h));
             }
         }
@@ -155,7 +166,7 @@ public class ThreadSafeTypeKeyHashtable<TValue>
                     }
                     else
                     {
-                        resultingValue = valueFactory is null ? value : valueFactory(newKey);
+                        resultingValue = value;
                         System.Threading.Volatile.Write(ref searchLastEntry.Next!, new Entry(newKey, resultingValue, h));
                     }
 
@@ -233,11 +244,6 @@ public class ThreadSafeTypeKeyHashtable<TValue>
                 var entry = table[i];
                 while (entry is not null)
                 {
-                    if (j >= size)
-                    {
-                        break;
-                    }
-
                     keys[j++] = entry.Key;
                     entry = entry.Next;
                 }
@@ -265,11 +271,6 @@ public class ThreadSafeTypeKeyHashtable<TValue>
                 var entry = table[i];
                 while (entry is not null)
                 {
-                    if (j >= size)
-                    {
-                        break;
-                    }
-
                     values[j++] = entry.Value;
                     entry = entry.Next;
                 }
@@ -296,11 +297,6 @@ public class ThreadSafeTypeKeyHashtable<TValue>
             var entry = table[i];
             while (entry is not null)
             {
-                if (j >= size)
-                {
-                    break;
-                }
-
                 kv[j++] = new(entry.Key, entry.Value);
                 entry = entry.Next;
             }

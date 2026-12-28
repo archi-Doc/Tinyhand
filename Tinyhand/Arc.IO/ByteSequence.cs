@@ -28,10 +28,16 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
     /// </summary>
     public const int DefaultVaultSize = 32 * 1024;
 
+    /// <summary>
+    /// The length, in bytes, from which a copy of the data is written to an array that is not cleared first.
+    /// </summary>
+    internal const int UninitializedArrayLength = 24 * 1024; // From 16 to 20 KB it was slower than a cleared array when the caller allocates other objects in between.
+
     #region FieldAndProperty
 
     private ByteVault? firstVault;
     private ByteVault? lastVault;
+    private BytePool.RentedArray? contiguousArray; // A copy of all vaults.
 
     #endregion
 
@@ -39,6 +45,7 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
     /// Copies the data to pooled memory.
     /// </summary>
     /// <returns>The data. It stays valid after this instance is disposed. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
+    /// <exception cref="OverflowException">The data is larger than 2 GB.</exception>
     public BytePool.RentedMemory ToRentMemory()
     {
         if (this.firstVault == null)
@@ -53,7 +60,7 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         }
         else
         {// Multiple vaults
-            var size = (int)this.lastVault!.RunningIndex + this.lastVault!.Size;
+            var size = checked((int)(this.lastVault!.RunningIndex + this.lastVault!.Size));
             var memory = BytePool.Default.Rent(size).AsMemory(0, size);
             var span = memory.Span;
             var vault = this.firstVault;
@@ -95,7 +102,7 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         }
         else
         {// Multiple vaults
-            return new ReadOnlySequence<byte>(this.firstVault, 0, this.lastVault!, this.lastVault!.Size).ToArray();
+            return this.ToArray();
         }
     }
 
@@ -138,6 +145,8 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         }
 
         this.firstVault = this.lastVault = null;
+        this.contiguousArray?.Return();
+        this.contiguousArray = null;
     }
 
     /// <summary>
@@ -153,6 +162,24 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
     /// <param name="sizeHint">The minimum size, in bytes, or 0 for any size.</param>
     /// <returns>The memory. It can be larger than requested.</returns>
     public Span<byte> GetSpan(int sizeHint = 0) => this.GetVault(sizeHint).RemainingSpan;
+
+    /// <summary>
+    /// Copies the data to a new array with the exact size. A large array is not cleared first, because every byte is written.
+    /// </summary>
+    /// <returns>The copy.</returns>
+    internal byte[] ToArray()
+    {
+        var sequence = this.ToReadOnlySequence();
+        var length = checked((int)sequence.Length);
+        if (length < UninitializedArrayLength)
+        {
+            return sequence.ToArray();
+        }
+
+        var array = GC.AllocateUninitializedArray<byte>(length);
+        sequence.CopyTo(array); // Not a loop over the vaults: with the concurrent garbage collector, that was slower for large arrays.
+        return array;
+    }
 
     /// <summary>
     /// Gets the written data followed by <paramref name="pending"/> bytes that were written to the last vault but not advanced yet.
@@ -172,7 +199,14 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
         else
         {// Multiple vaults
             var lastVault = this.lastVault!;
-            var array = new byte[(int)lastVault.RunningIndex + lastVault.Size + pending];
+            var length = checked((int)(lastVault.RunningIndex + lastVault.Size + pending));
+            if (this.contiguousArray is null || this.contiguousArray.Array.Length < length)
+            {
+                this.contiguousArray?.Return();
+                this.contiguousArray = BytePool.Default.Rent(length);
+            }
+
+            var array = this.contiguousArray.Array;
             var span = array.AsSpan();
             for (var vault = this.firstVault; vault != lastVault; vault = (ByteVault)vault.Next!)
             {
@@ -181,7 +215,7 @@ public class ByteSequence : IBufferWriter<byte>, IDisposable
             }
 
             lastVault.RentArray.Array.AsSpan(0, lastVault.Size + pending).CopyTo(span);
-            return array;
+            return array.AsSpan(0, length);
         }
     }
 

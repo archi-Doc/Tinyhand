@@ -748,7 +748,7 @@ _last_literals:
                     // copy repeated sequence
                     if ((long)length + MINMATCH > dst_LASTLITERALS - dst_p)
                     {
-                        goto _output_error;
+                        goto _output_error; // Error : last 5 bytes must be literals
                     }
 
                     if ((dst_p - dst_ref) < STEPSIZE_64)
@@ -776,12 +776,7 @@ _last_literals:
                     dst_cpy = dst_p + length - (STEPSIZE_64 - 4);
 
                     if (dst_cpy > dst_COPYLENGTH_STEPSIZE_4)
-                    {
-                        if (dst_cpy > dst_LASTLITERALS)
-                        {
-                            goto _output_error; // Error : last 5 bytes must be literals
-                        }
-
+                    {// dst_cpy is the end of the match, which was compared with dst_LASTLITERALS above.
                         while (dst_p < dst_COPYLENGTH)
                         {
                             *(ulong*)dst_p = *(ulong*)dst_ref;

@@ -1,7 +1,6 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using Arc.Visceral;
-using Tinyhand.Generator;
 
 namespace Tinyhand.Generator.Internal;
 
@@ -57,8 +56,7 @@ internal ref struct ValueAssignment
             {// Special handling for specific types is undesirable, but...
                 if (this.@object.RefFieldDelegate is not null)
                 {// Access the backing field through its generated accessor.
-                    var prefix = this.info.GeneratingStaticMethod ? (this.parent + ".") : string.Empty;
-                    this.ssb.AppendLine($"var vd = {prefix}{this.@object.RefFieldDelegate}({this.parent.InModifierIfStruct}{this.destObject});");
+                    this.ssb.AppendLine($"var vd = {this.@object.RefFieldDelegate}({this.parent.InModifierIfStruct}{this.destObject});");
                 }
                 else
                 {
@@ -67,7 +65,7 @@ internal ref struct ValueAssignment
             }
             else
             {
-                this.ssb.AppendLine(withNullable.FullNameWithNullable + " vd;");
+                this.ssb.AppendLine(withNullable.GlobalNameWithNullable + " vd;");
             }
         }
     }
@@ -89,11 +87,11 @@ internal ref struct ValueAssignment
             }
 
             this.temporaryValue = this.ssb.ScopeFullObject("vd");
-            prefix = $"{withNullable.FullNameWithNullable} ";
+            prefix = $"{withNullable.GlobalNameWithNullable} ";
         }
 
         var sourceName = this.@object.RefFieldDelegate is { } accessor
-            ? $"{(this.info.GeneratingStaticMethod ? (this.parent.RegionalName + ".") : string.Empty)}{accessor}({this.parent.InModifierIfStruct}{this.destObject})" // The getter may be inaccessible.
+            ? $"{accessor}({this.parent.InModifierIfStruct}{this.destObject})" // The getter may be inaccessible.
             : this.parent.GetSourceName(this.destObject, this.@object);
         if (withNullable.Object.Kind == VisceralObjectKind.TypeParameter)
         {
@@ -110,14 +108,7 @@ internal ref struct ValueAssignment
         {
             if (reuse)
             {// Reuse Instance
-                if (this.@object.Kind.IsReferenceType())
-                {// Reference type
-                    this.ssb.AppendLine($"{prefix}vd = {sourceName} ?? {withNullable.Object.NewInstanceCode()};");
-                }
-                else
-                {// Value type
-                    this.ssb.AppendLine($"{prefix}vd = {sourceName}!;");
-                }
+                this.ssb.AppendLine($"{prefix}vd = {sourceName}!;");
             }
             else
             {// New Instance
@@ -140,7 +131,7 @@ internal ref struct ValueAssignment
         if (this.temporaryValue is null)
         {
             this.temporaryValue = this.ssb.ScopeFullObject("vd");
-            prefix = $"{withNullable.FullNameWithNullable} ";
+            prefix = $"{withNullable.GlobalNameWithNullable} ";
         }
 
         this.ssb.AppendLine($"{prefix}vd = default!;");
@@ -159,10 +150,13 @@ internal ref struct ValueAssignment
             this.temporaryValue.Dispose();
             this.temporaryValue = null;
 
-            if (this.@object.RefFieldDelegate is not null)
+            if (this.@object.SetMethodDelegate is not null)
+            {// SetMethodDelegate(obj, vd);
+                this.ssb.AppendLine($"{this.@object.SetMethodDelegate}({this.parent.InModifierIfStruct}{this.destObject}, vd!);");
+            }
+            else if (this.@object.RefFieldDelegate is not null)
             {// RefFieldDelegate(obj) = vd;
-                var prefix = this.info.GeneratingStaticMethod ? (this.parent.RegionalName + ".") : string.Empty;
-                this.ssb.AppendLine($"{prefix}{this.@object.RefFieldDelegate}({this.parent.InModifierIfStruct}{this.destObject}) = vd;");
+                this.ssb.AppendLine($"{this.@object.RefFieldDelegate}({this.parent.InModifierIfStruct}{this.destObject}) = vd;");
             }
             else if (this.@object.IsReadOnly)
             {
@@ -170,16 +164,16 @@ internal ref struct ValueAssignment
                 {
                     if (this.parent.Kind == VisceralObjectKind.Struct && isFixedObject)
                     {// Already fixed -> *(ulong*)&value.Id0 = vd;
-                        this.ssb.AppendLine($"*({withNullable.FullNameWithNullable}*)&{this.parent.GetSourceName(this.destObject, this.@object)} = vd;"); // {destObject}.{x.SimpleName}
+                        this.ssb.AppendLine($"*({withNullable.GlobalNameWithNullable}*)&{this.parent.GetSourceName(this.destObject, this.@object)} = vd;"); // {destObject}.{x.SimpleName}
                     }
                     else
                     {// fixed (ulong* ptr = &this.Id0) *ptr = 11;
-                        this.ssb.AppendLine($"fixed ({withNullable.FullNameWithNullable}* ptr = &{this.parent.GetSourceName(this.destObject, this.@object)}) *ptr = vd;");
+                        this.ssb.AppendLine($"fixed ({withNullable.GlobalNameWithNullable}* ptr = &{this.parent.GetSourceName(this.destObject, this.@object)}) *ptr = vd;");
                     }
                 }
                 else
                 {// Unsafe.AsRef(in {this.array) = vd;
-                    this.ssb.AppendLine($"Unsafe.AsRef(in {this.parent.GetSourceName(this.destObject, this.@object)}) = vd;"); // {destObject}.{x.SimpleName}
+                    this.ssb.AppendLine($"global::System.Runtime.CompilerServices.Unsafe.AsRef(in {this.parent.GetSourceName(this.destObject, this.@object)}) = vd;"); // {destObject}.{x.SimpleName}
                 }
             }
             else

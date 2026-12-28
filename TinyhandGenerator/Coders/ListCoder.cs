@@ -5,6 +5,9 @@ using Tinyhand.Generator;
 
 namespace Tinyhand.Coders;
 
+/// <summary>
+/// Provides coders for lists.
+/// </summary>
 public sealed class ListResolver : ICoderResolver
 {
     /// <summary>
@@ -26,13 +29,15 @@ public sealed class ListResolver : ICoderResolver
             {
                 if (arguments.Length == 1)
                 {
-                    if (arguments[0].Object.DependsOnTypeParameter)
+                    var element = arguments[0];
+                    if (element.Object.DependsOnTypeParameter)
                     {// The methods for lists are not generic.
                         return null;
                     }
 
-                    var elementCoder = withNullable.Object.Body.CoderResolver.TryGetCoder(arguments[0]);
-                    return new ListCoder(arguments[0], elementCoder, withNullable.Nullable);
+                    var elementCoder = withNullable.Object.Body.CoderResolver.TryGetCoder(element);
+                    var listCoder = new ListCoder(element, elementCoder, withNullable.Nullable);
+                    return element.Object.IsAccessibleInAssembly ? listCoder : new GenericArrayCoder(withNullable.GlobalName, withNullable.Nullable, element.Object.ContainsEnum ? listCoder : null);
                 }
             }
         }
@@ -41,6 +46,9 @@ public sealed class ListResolver : ICoderResolver
     }
 }
 
+/// <summary>
+/// Generates the code for a list, which calls the generated methods for the list type.
+/// </summary>
 public class ListCoder : ITinyhandCoder
 {
     public ListCoder(WithNullable<TinyhandObject> element, ITinyhandCoder? elementCoder, NullableAnnotation nullableAnnotation)
@@ -120,7 +128,7 @@ public class ListCoder : ITinyhandCoder
 
     public void CodeClone(ScopingStringBuilder ssb, GenerationContext info, string sourceObject)
     {
-        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<System.Collections.Generic.List<{this.element.FullNameWithNullable}>>().Clone({sourceObject}, options)!;");
+        ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<global::System.Collections.Generic.List<{this.element.GlobalNameWithNullable}>>().Clone({sourceObject}, options)!;");
     }
 
     private void GenerateMethod(GenerationContext info)
@@ -144,7 +152,7 @@ public class ListCoder : ITinyhandCoder
 
     private void GenerateSerializer(ScopingStringBuilder ssb, GenerationContext info)
     {
-        using (var m = ssb.ScopeBrace($"internal static void SerializeList_{this.block!.SerialNumber:0000}(ref TinyhandWriter writer, System.Collections.Generic.List<{this.element.FullNameWithNullable}>? value, TinyhandSerializerOptions options)"))
+        using (var m = ssb.ScopeBrace($"internal static void SerializeList_{this.block!.SerialNumber:0000}(ref TinyhandWriter writer, global::System.Collections.Generic.List<{this.element.GlobalNameWithNullable}>? value, TinyhandSerializerOptions options)"))
         using (var v = ssb.ScopeObject("value"))
         {
             ssb.AppendLine($"if ({ssb.FullObject} == null) writer.WriteNil();");
@@ -152,7 +160,7 @@ public class ListCoder : ITinyhandCoder
             {
                 if (this.elementCoder == null)
                 {// use option.Resolver.GetFormatter<T>()
-                    ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.FullName}>();");
+                    ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.GlobalName}>();");
                 }
 
                 ssb.AppendLine($"writer.WriteArrayHeader({ssb.FullObject}.Count);");
@@ -187,27 +195,27 @@ public class ListCoder : ITinyhandCoder
 
     private void GenerateDeserializer(ScopingStringBuilder ssb, GenerationContext info)
     {
-        using (var m = ssb.ScopeBrace($"internal static System.Collections.Generic.List<{this.element.FullNameWithNullable}>? DeserializeList_{this.block!.SerialNumber:0000}(ref TinyhandReader reader, TinyhandSerializerOptions options)"))
+        using (var m = ssb.ScopeBrace($"internal static global::System.Collections.Generic.List<{this.element.GlobalNameWithNullable}>? DeserializeList_{this.block!.SerialNumber:0000}(ref TinyhandReader reader, TinyhandSerializerOptions options)"))
         {
             ssb.AppendLine("reader.ApplySecurity(options.Security);");
             if (this.elementCoder == null)
             {// use option.Resolver.GetFormatter<T>()
-                ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.FullName}>();");
+                ssb.AppendLine($"var formatter = options.Resolver.GetFormatter<{this.element.GlobalName}>();");
             }
 
             ssb.AppendLine("var len = reader.ReadArrayHeader();");
             ssb.AppendLine("options.Security.IncrementDepth(ref reader);");
             using (var scopeSecurityTry = ssb.ScopeBrace("try"))
             {
-                ssb.AppendLine($"reader.ReserveCollectionStorage<{this.element.FullNameWithNullable}>(len);");
-                ssb.AppendLine($"var list = new System.Collections.Generic.List<{this.element.FullNameWithNullable}>(len);");
+                ssb.AppendLine($"reader.ReserveCollectionStorage<{this.element.GlobalNameWithNullable}>(len);");
+                ssb.AppendLine($"var list = new global::System.Collections.Generic.List<{this.element.GlobalNameWithNullable}>(len);");
                 using (var c2 = ssb.ScopeBrace("for (int i = 0; i < len; i++)"))
                 {// list[i]
                     if (this.elementCoder == null)
                     {// use option.Resolver.GetFormatter<T>()
                         if (this.element.Object.ObjectFlags.HasFlag(TinyhandObjectFlags.HasIStringConvertible))
                         {
-                            ssb.AppendLine($"{this.element.FullNameWithNullable} lv = default!;");
+                            ssb.AppendLine($"{this.element.GlobalNameWithNullable} lv = default!;");
                             if (this.element.Nullable == NullableAnnotation.NotAnnotated)
                             {
                                 ssb.AppendLine($"TinyhandSerializer.ReadStringConvertibleOrDeserializeObject(ref reader, ref lv, options);");
@@ -228,11 +236,11 @@ public class ListCoder : ITinyhandCoder
                     {// use coder
                         if (this.elementCoder.RequiresRefValue)
                         {
-                            ssb.AppendLine($"{this.element.FullNameWithNullable} lv = default!;");
+                            ssb.AppendLine($"{this.element.GlobalNameWithNullable} lv = default!;");
                         }
                         else
                         {
-                            ssb.AppendLine($"{this.element.FullNameWithNullable} lv;");
+                            ssb.AppendLine($"{this.element.GlobalNameWithNullable} lv;");
                         }
 
                         using (var listValue = ssb.ScopeObject("lv"))

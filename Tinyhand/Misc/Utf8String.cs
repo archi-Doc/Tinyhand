@@ -9,7 +9,7 @@ namespace Tinyhand;
 /// A string that is stored as UTF-8 bytes. It is serialized as a normal string, but it is not converted to UTF-16. Use it for text that is only passed on or compared.
 /// </summary>
 /// <remarks>
-/// The bytes are not validated. The default value is an empty string.
+/// The constructors do not validate the bytes. When a value is read, invalid UTF-8 is rejected if <see cref="TinyhandSecurity.ValidateStringValues"/> is set; otherwise the bytes are kept as they are. Binary data is accepted too, but its bytes are not validated. The default value is an empty string.
 /// </remarks>
 public readonly struct Utf8String : IEquatable<Utf8String>
 {
@@ -82,9 +82,11 @@ public readonly struct Utf8String : IEquatable<Utf8String>
     public bool Equals(Utf8String other)
         => this.Span.SequenceEqual(other.Span);
 
+    /// <inheritdoc/>
     public override bool Equals(object? obj)
         => obj is Utf8String other && this.Equals(other);
 
+    /// <inheritdoc/>
     public override int GetHashCode()
     {// (int)FarmHash.Hash64(this.Value);
         return unchecked((int)Arc.Crypto.XxHash3.Hash64(this.Span)); // Every byte counts: strings often differ only in the middle.
@@ -94,15 +96,5 @@ public readonly struct Utf8String : IEquatable<Utf8String>
     /// Converts the text to a <see cref="string"/>. Invalid bytes are replaced.
     /// </summary>
     /// <returns>The string.</returns>
-    public override string ToString()
-    {
-        try
-        {
-            return Encoding.UTF8.GetString(this.Span);
-        }
-        catch
-        {
-            return string.Empty;
-        }
-    }
+    public override string ToString() => Encoding.UTF8.GetString(this.Span);
 }

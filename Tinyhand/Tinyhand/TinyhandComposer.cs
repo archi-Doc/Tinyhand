@@ -25,12 +25,16 @@ public enum TinyhandComposeOption
     /// </summary>
     /// <remarks>
     /// The rest of the layout can change: indented groups are written with braces, and line breaks are written as <c>\n</c>.
+    /// A syntax tree without comments and line breaks is written on one line. Objects and binary data are written as with <see cref="Standard"/>.
     /// </remarks>
     UseContextualInformation,
 
     /// <summary>
     /// Text on one line. The braces around the whole text are omitted for types with a <see cref="TinyhandObjectAttribute"/>.
     /// </summary>
+    /// <remarks>
+    /// When an object or binary data is converted, string keys are written in quotation marks, such as <c>"Id"=1</c>. The other layouts omit the quotation marks where possible.
+    /// </remarks>
     Simple,
 
     /// <summary>
@@ -43,15 +47,11 @@ public enum TinyhandComposeOption
 /// Converts a syntax tree to Tinyhand text. To convert an object to text, use <see cref="TinyhandSerializer.SerializeToString{T}(T, TinyhandSerializerOptions?)"/>.
 /// </summary>
 /// <remarks>
-/// The braces of the top-level group are not written, with every <see cref="TinyhandComposeOption"/>.
+/// The braces of a group without a parent are not written, with every <see cref="TinyhandComposeOption"/>. A group that was parsed from text in braces keeps its braces.
+/// An empty group without a parent is written as <c>{}</c>, or as empty text with <see cref="TinyhandComposeOption.UseContextualInformation"/>.
 /// </remarks>
 public static class TinyhandComposer
 {
-    private const int InitialBufferLength = 32 * 1024;
-
-    [ThreadStatic]
-    private static byte[]? initialBuffer;
-
     /// <summary>
     /// Converts a syntax tree to a string.
     /// </summary>
@@ -60,9 +60,7 @@ public static class TinyhandComposer
     /// <returns>The text.</returns>
     public static string ComposeToString(Element element, TinyhandComposeOption option = TinyhandComposeOption.Standard)
     {
-        initialBuffer ??= new byte[InitialBufferLength];
-
-        var writer = new TinyhandRawWriter(initialBuffer);
+        var writer = TinyhandRawWriter.CreateFromThreadStaticBuffer();
         try
         {
             Compose(ref writer, element, option);
@@ -83,12 +81,7 @@ public static class TinyhandComposer
     /// <returns>The text.</returns>
     public static byte[] Compose(Element element, TinyhandComposeOption option = TinyhandComposeOption.Standard)
     {
-        if (initialBuffer == null)
-        {
-            initialBuffer = new byte[InitialBufferLength];
-        }
-
-        var writer = new TinyhandRawWriter(initialBuffer);
+        var writer = TinyhandRawWriter.CreateFromThreadStaticBuffer();
         try
         {
             Compose(ref writer, element, option);
@@ -129,11 +122,12 @@ public static class TinyhandComposer
 
     /// <summary>
     /// Determines whether the text can be written as a """literal""" (<see cref="StringValue.HasTripleQuote"/> is checked separately).<br/>
-    /// A trailing quote would merge with the closing quotes, and the only control characters allowed are \t \n \v \f \r.
+    /// A trailing quote would merge with the closing quotes, and the only control characters allowed are \t \n \v \f \r, and only \t in a layout on one line.
     /// </summary>
     /// <param name="utf8">The text.</param>
+    /// <param name="singleLine"><see langword="true"/> if the layout is on one line, so the text must not have a line break.</param>
     /// <returns><see langword="true"/> if the text can be written as it is.</returns>
-    private static bool CanBeTripleQuoted(ReadOnlySpan<byte> utf8)
+    private static bool CanBeTripleQuoted(ReadOnlySpan<byte> utf8, bool singleLine)
     {
         if (utf8.Length > 0 && utf8[utf8.Length - 1] == TinyhandConstants.Quote)
         {
@@ -142,7 +136,7 @@ public static class TinyhandComposer
 
         foreach (var b in utf8)
         {
-            if (b < 0x20 && (b < 0x09 || b > 0x0D))
+            if (b < 0x20 && (b < 0x09 || b > 0x0D || (singleLine && b != 0x09)))
             {
                 return false;
             }
@@ -151,7 +145,8 @@ public static class TinyhandComposer
         return true;
     }
 
-    internal class ComposerCore
+    // A struct, so that a call allocates nothing for it. Do not copy it: the methods change its fields.
+    internal struct ComposerCore
     {
         private TinyhandComposeOption option;
 
@@ -246,11 +241,8 @@ public static class TinyhandComposer
                 return;
             }*/
 
-            if (!this.useContextualInformation)
-            {
-                writer.WriteLineFeed();
-            }
-
+            // Only the layouts without contextual information come here.
+            writer.WriteLineFeed();
             this.requireIndentation = true;
             this.indent += indent;
         }
@@ -331,7 +323,7 @@ public static class TinyhandComposer
 
                 case ValueElementType.String:
                     var s = (StringValue)element;
-                    if (!s.IsTripleQuoted || s.HasTripleQuote() || !CanBeTripleQuoted(s.Utf8))
+                    if (!s.IsTripleQuoted || s.HasTripleQuote() || !CanBeTripleQuoted(s.Utf8, this.option is TinyhandComposeOption.Simple or TinyhandComposeOption.Strict))
                     { // Escape.
                         writer.WriteUInt8(TinyhandConstants.Quote);
                         writer.WriteEscapedUtf8(s.Utf8);
@@ -396,7 +388,10 @@ public static class TinyhandComposer
             writer.WriteUInt8(TinyhandConstants.EqualsSign);
 
             // this.requireDelimiter = true;
-            this.ComposeContextualInformation(ref writer, element.contextualChain);
+            if (this.useContextualInformation)
+            {// The chain has only comments and line feeds, which the other layouts leave out.
+                this.ComposeContextualInformation(ref writer, element.contextualChain);
+            }
 
             if (element.RightElement != null)
             {
@@ -446,8 +441,6 @@ public static class TinyhandComposer
                 writer.WriteUInt8(TinyhandConstants.OpenBrace);
                 writer.WriteUInt8(TinyhandConstants.CloseBrace);
             }
-
-            this.ComposeContextualInformation(ref writer, element.forwardContextual?.contextualChain);
 
             if (brace)
             {

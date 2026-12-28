@@ -45,7 +45,7 @@ public static class TinyhandHelper
     }
 
     /// <summary>
-    /// Gets the words that must be quoted as text. The value is 1 for <c>null</c>, <c>true</c>, and <c>false</c>, and 2 for the names of modifiers.
+    /// Gets the reserved words. A key that is equal to one of them is written in quotation marks. The value is 1 for <c>null</c>, <c>true</c>, and <c>false</c>, and 2 for the names of modifiers.
     /// </summary>
     public static Utf8Hashtable<int> ReservedTable { get; } = new();
 
@@ -71,7 +71,11 @@ public static class TinyhandHelper
     /// </summary>
     /// <param name="utf8Source">The content of a quoted string as UTF-8 text, without quotation marks.</param>
     /// <returns>The result in a new array.</returns>
-    /// <exception cref="TinyhandException">An escape sequence is not valid.</exception>
+    /// <exception cref="TinyhandException">A <c>\uXXXX</c> escape sequence is not valid.</exception>
+    /// <remarks>
+    /// A backslash before a character other than <c>b</c>, <c>f</c>, <c>n</c>, <c>r</c>, <c>t</c>, and <c>u</c> stands for that character, and a backslash at the end is ignored.
+    /// Control characters below U+0020 are removed, except U+0009 to U+000D.
+    /// </remarks>
     public static ReadOnlySpan<byte> GetUnescapedSpan(ReadOnlySpan<byte> utf8Source)
     {
         // The escaped name is always >= than the unescaped, so it is safe to use escaped name for the buffer length.
@@ -203,6 +207,7 @@ public static class TinyhandHelper
     /// <param name="dest">The memory that receives the bytes. It must be large enough.</param>
     /// <returns>The number of bytes that were written.</returns>
     /// <exception cref="TinyhandException">The text contains a surrogate without its partner.</exception>
+    /// <exception cref="ArgumentException"><paramref name="dest"/> is too small.</exception>
     public static int GetUtf8FromText(ReadOnlySpan<char> text, Span<byte> dest)
     {
         try
@@ -267,10 +272,142 @@ public static class TinyhandHelper
         }
     }
 
+    private const int LongStringLength = 64; // Strings of at least this length are unescaped by UnescapeLong.
+    private const int LongRunLength = 32; // After this number of ordinary bytes, the end of the run is searched.
+
+    // Control characters and the backslash: every byte that is not copied as it is.
+    private static readonly SearchValues<byte> EscapeOrControl = SearchValues.Create(
+    [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
+        TinyhandConstants.BackSlash,
+    ]);
+
     internal static void Unescape(ReadOnlySpan<byte> source, Span<byte> destination, out int written)
     {
         Debug.Assert(destination.Length >= source.Length);
 
+        // Two methods: searching for the end of a run makes the simple loop slower for short strings.
+        if (source.Length >= LongStringLength)
+        {
+            UnescapeLong(source, destination, out written);
+        }
+        else
+        {
+            UnescapeShort(source, destination, out written);
+        }
+    }
+
+    /// <summary>
+    /// Unescapes a long string. The first bytes of a run of ordinary bytes are copied one at a time;
+    /// if the run is longer than <see cref="LongRunLength"/>, its end is searched and the rest is copied at once.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UnescapeLong(ReadOnlySpan<byte> source, Span<byte> destination, out int written)
+    {
+        var w = 0;
+        var i = 0;
+        while (i < source.Length)
+        {
+            var limit = Math.Min(i + LongRunLength, source.Length);
+            byte b = 0;
+            while (i < limit)
+            {
+                b = source[i];
+                if (b < 0x20 || b == TinyhandConstants.BackSlash)
+                {
+                    break;
+                }
+
+                destination[w++] = b;
+                i++;
+            }
+
+            if (i == limit)
+            {
+                if (i == source.Length)
+                {
+                    break;
+                }
+
+                // A long run.
+                var rest = source.Slice(i);
+                var run = rest.IndexOfAny(EscapeOrControl);
+                if (run < 0)
+                {
+                    run = rest.Length;
+                }
+
+                rest.Slice(0, run).CopyTo(destination.Slice(w));
+                w += run;
+                i += run;
+                if (i == source.Length)
+                {
+                    break;
+                }
+
+                b = source[i];
+            }
+
+            if (b < 0x20)
+            { // Control characters.
+                if (b >= 0x09 && b <= 0x0D)
+                {
+                    destination[w++] = b;
+                }
+
+                i++;
+                continue;
+            }
+
+            // Escape.
+            i++;
+            if (i >= source.Length)
+            {
+                break;
+            }
+
+            b = source[i];
+            switch (b)
+            {
+                case (byte)'b':
+                    destination[w++] = TinyhandConstants.Backspace;
+                    break;
+                case (byte)'f':
+                    destination[w++] = TinyhandConstants.FormFeed;
+                    break;
+                case (byte)'n':
+                    destination[w++] = TinyhandConstants.LineFeed;
+                    break;
+                case (byte)'r':
+                    destination[w++] = TinyhandConstants.CarriageReturn;
+                    break;
+                case (byte)'t':
+                    destination[w++] = TinyhandConstants.Tab;
+                    break;
+                case (byte)'u':
+                    var position = w; // A copy, so that w stays in a register.
+                    UnescapeUnicodeCharacter(source.Slice(i - 1), out var consumed, destination, ref position); // Throws if the sequence is not valid.
+                    w = position;
+                    i += consumed - 2;
+                    break;
+                default: // Any other escaped character stands for itself.
+                    destination[w++] = b;
+                    break;
+            }
+
+            i++;
+        }
+
+        written = w;
+    }
+
+    /// <summary>
+    /// Unescapes a short string, one byte at a time.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UnescapeShort(ReadOnlySpan<byte> source, Span<byte> destination, out int written)
+    {
         written = 0;
         for (var i = 0; i < source.Length; i++)
         {
@@ -316,12 +453,7 @@ public static class TinyhandHelper
 
                     case (byte)'u':
                         i--;
-                        var ret = UnescapeUnicodeCharacter(source.Slice(i), out var consumed, destination, ref written);
-                        if (ret != true)
-                        {
-                            return;
-                        }
-
+                        UnescapeUnicodeCharacter(source.Slice(i), out var consumed, destination, ref written); // Throws if the sequence is not valid.
                         i += consumed;
                         i--; // i++ in for loop.
                         break;
@@ -338,7 +470,7 @@ public static class TinyhandHelper
         }
     }
 
-    internal static bool UnescapeUnicodeCharacter(ReadOnlySpan<byte> source, out int consumed, Span<byte> destination, ref int written)
+    private static void UnescapeUnicodeCharacter(ReadOnlySpan<byte> source, out int consumed, Span<byte> destination, ref int written)
     {
         consumed = 0;
 
@@ -399,8 +531,6 @@ public static class TinyhandHelper
 
         EncodeToUtf8Bytes((uint)scalar, destination.Slice(written), out int bytesWritten);
         written += bytesWritten;
-
-        return true;
     }
 
     /// <summary>

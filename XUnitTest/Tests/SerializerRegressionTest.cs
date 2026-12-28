@@ -2,7 +2,11 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
+using Arc;
 using Arc.IO;
 using Tinyhand;
 using Tinyhand.IO;
@@ -158,6 +162,9 @@ public class SerializerRegressionTest
         Assert.Throws<ArgumentOutOfRangeException>(() => default(ContiguousBuffer).Advance(1));
         Assert.Throws<ArgumentOutOfRangeException>(() => default(ContiguousBuffer).GetSpan(-1).Clear());
 
+        // The request is larger than an array can be. The message tells the check of the buffer from the one of the runtime.
+        Assert.Contains("contiguous", Assert.Throws<OutOfMemoryException>(() => default(ContiguousBuffer).GetSpan(int.MaxValue).Clear()).Message, StringComparison.Ordinal);
+
         var buffer = default(ContiguousBuffer);
         Assert.True(buffer.WrittenSpan.IsEmpty);
         buffer.Dispose(); // Nothing was rented.
@@ -173,6 +180,12 @@ public class SerializerRegressionTest
             Assert.Equal(Enumerable.Range(0, 100_000).Select(x => unchecked((byte)x)), buffer.WrittenSpan.ToArray());
 
             Assert.True(buffer.GetMemory(1_000_000).Length >= 1_000_000);
+            Assert.Equal(100_000, buffer.WrittenCount);
+            Assert.Equal(unchecked((byte)99_999), buffer.WrittenSpan[^1]);
+
+            // The written data and the request together do not fit into an array. Nothing is rented before the exception, so a copy can be used.
+            var copy = buffer;
+            Assert.Throws<OutOfMemoryException>(() => { copy.GetMemory(Array.MaxLength); });
             Assert.Equal(100_000, buffer.WrittenCount);
             Assert.Equal(unchecked((byte)99_999), buffer.WrittenSpan[^1]);
         }
@@ -205,6 +218,104 @@ public class SerializerRegressionTest
 
         public NestedDeserialization? Clone(NestedDeserialization? value, TinyhandSerializerOptions options) => value;
     }
+
+    [Fact]
+    public void UnusedMemoryOfTheWriterIsNotCompressed()
+    {
+        // The writer creates an empty segment if the requested memory is not used. An empty block was written, which cannot be read.
+        for (var length = 32_400; length < 32_800; length++)
+        {
+            var value = new RegressionReservation() { Data = new byte[length] };
+            var binary = TinyhandSerializer.Serialize(value, TinyhandSerializerOptions.Lz4);
+            Assert.Equal(length, TinyhandSerializer.Deserialize<RegressionReservation>(binary, TinyhandSerializerOptions.Lz4)!.Data.Length);
+        }
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(65_535)]
+    [InlineData(65_536)]
+    public void ExtensionOfAStringConvertibleMemberIsNotAnIdentifier(int length)
+    {
+        // An extension with a 32-bit length was read as an identifier.
+        var value = new RegressionExtensionOwner() { Extension = new() { Data = new byte[length] } };
+        Assert.Equal(length, TinyhandSerializer.Deserialize<RegressionExtensionOwner>(TinyhandSerializer.Serialize(value))!.Extension.Data.Length);
+    }
+
+    [Fact]
+    public async Task ExceptionsOfTheStreamAreWrapped()
+    {
+        var writable = new MemoryStream();
+        writable.Write([1, 2, 3]);
+        writable.Dispose();
+        var readOnly = new MemoryStream([1, 2, 3]);
+        readOnly.Dispose();
+        foreach (var stream in new Stream[] { writable, readOnly, new StreamWithoutLength([1, 2, 3]) })
+        {
+            Assert.NotNull(Assert.Throws<TinyhandException>(() => TinyhandSerializer.Deserialize<int>(stream, null, TestContext.Current.CancellationToken)).InnerException);
+            Assert.NotNull((await Assert.ThrowsAsync<TinyhandException>(() => TinyhandSerializer.DeserializeAsync<int>(stream, null, TestContext.Current.CancellationToken).AsTask())).InnerException);
+        }
+    }
+
+    [Fact]
+    public void LevelOfAWriterIsTheDefaultLevel()
+    {
+        // The level was 0 if no constructor was called, so members with a level were not written.
+        Assert.Equal(TinyhandWriter.DefaultLevel, default(TinyhandWriter).Level);
+        var writer = new TinyhandWriter();
+        try
+        {
+            Assert.Equal(TinyhandWriter.DefaultLevel, writer.Level);
+            foreach (var level in new[] { int.MinValue, -1, 0, 1, TinyhandWriter.DefaultLevel, int.MaxValue })
+            {
+                writer.Level = level;
+                Assert.Equal(level, writer.Level);
+                Assert.Equal(level, writer.CreateWithSameSettings().Level);
+            }
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
+
+    [Fact]
+    public void ExceptionsOfExternalBufferWritersNameTheMethod()
+    {
+        using var sequence = new ByteSequence();
+        Assert.Contains("FlushAndGetRentMemory()", Assert.Throws<InvalidOperationException>(() => new TinyhandWriter(sequence).FlushAndGetRentMemory()).Message);
+        Assert.Contains("FlushAndGetReadOnlySpan()", Assert.Throws<InvalidOperationException>(() => new TinyhandWriter(sequence).FlushAndGetReadOnlySpan(out _, out _)).Message);
+    }
+
+    [Fact]
+    public void ContiguousCopyOfSeveralSegmentsIsReused()
+    {
+        using var sequence = new ByteSequence();
+        var expected = new List<byte>();
+        for (var i = 0; i < 5; i++)
+        {
+            var span = sequence.GetSpan(ByteSequence.DefaultVaultSize);
+            span.Slice(0, ByteSequence.DefaultVaultSize).Fill((byte)i);
+            sequence.Advance(ByteSequence.DefaultVaultSize);
+            expected.AddRange(Enumerable.Repeat((byte)i, ByteSequence.DefaultVaultSize));
+            Assert.Equal(expected, sequence.ToReadOnlySpan().ToArray());
+        }
+
+        var length = 0;
+        Assert.Equal(0, Tinyhand.Tests.TestHelper.MeasureAllocation(() => length = sequence.ToReadOnlySpan().Length));
+        Assert.Equal(expected.Count, length);
+
+        sequence.Dispose();
+        Assert.True(sequence.ToReadOnlySpan().IsEmpty);
+        sequence.GetSpan(1)[0] = 9;
+        sequence.Advance(1);
+        Assert.Equal([9], sequence.ToReadOnlySpan().ToArray());
+    }
+
+    private sealed class StreamWithoutLength(byte[] data) : MemoryStream(data)
+    {
+        public override long Length => throw new IOException();
+    }
 }
 
 [TinyhandObject(ImplicitMemberNameAsKey = true)]
@@ -219,4 +330,57 @@ public partial class RegressionText
 public partial class RegressionFailure
 {
     public int Number { get => throw new InvalidOperationException(); set { } }
+}
+
+[TinyhandObject]
+public partial class RegressionReservation
+{
+    [IgnoreMember]
+    public byte[] Data { get; set; } = [];
+
+    static void ITinyhandSerializable<RegressionReservation>.Serialize(ref TinyhandWriter writer, scoped ref RegressionReservation? value, TinyhandSerializerOptions options)
+    {
+        writer.Write(value!.Data);
+        writer.Ensure(200); // Memory for optional data that is not written.
+    }
+
+    static void ITinyhandSerializable<RegressionReservation>.Deserialize(ref TinyhandReader reader, scoped ref RegressionReservation? value, TinyhandSerializerOptions options)
+        => value = new() { Data = reader.ReadBytesToArray() };
+}
+
+[TinyhandObject]
+public partial class RegressionExtension : IStringConvertible<RegressionExtension>
+{
+    [IgnoreMember]
+    public byte[] Data { get; set; } = [];
+
+    static int IStringConvertible<RegressionExtension>.MaxStringLength => 100;
+
+    static void ITinyhandSerializable<RegressionExtension>.Serialize(ref TinyhandWriter writer, scoped ref RegressionExtension? value, TinyhandSerializerOptions options)
+        => writer.WriteExtensionFormat(new ExtensionResult(42, value!.Data));
+
+    static void ITinyhandSerializable<RegressionExtension>.Deserialize(ref TinyhandReader reader, scoped ref RegressionExtension? value, TinyhandSerializerOptions options)
+        => value = new() { Data = reader.ReadRaw((int)reader.ReadExtensionFormatHeader().Length).ToArray() };
+
+    static bool IStringConvertible<RegressionExtension>.TryParse(ReadOnlySpan<char> source, out RegressionExtension? @object, out int charsRead, IConversionOptions? conversionOptions)
+    {
+        @object = default;
+        charsRead = 0;
+        return false;
+    }
+
+    int IStringConvertible<RegressionExtension>.GetStringLength() => -1;
+
+    bool IStringConvertible<RegressionExtension>.TryFormat(Span<char> destination, out int charsWritten, IConversionOptions? conversionOptions)
+    {
+        charsWritten = 0;
+        return false;
+    }
+}
+
+[TinyhandObject]
+public partial class RegressionExtensionOwner
+{
+    [Key(0)]
+    public RegressionExtension Extension { get; set; } = new();
 }

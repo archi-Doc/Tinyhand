@@ -8,9 +8,11 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Arc.Collections;
 using Tinyhand.IO;
+using Tinyhand.Resolvers;
 
 #pragma warning disable SA1009 // Closing parenthesis should be spaced correctly
 
@@ -108,7 +110,7 @@ internal sealed class Utf16HashtableFormatter<T> : ITinyhandFormatter<Utf16Hasht
         ITinyhandFormatter<T> valueFormatter = options.Resolver.GetFormatter<T>();
         var pairs = value.ToKeyValuePairs();
 
-        var table = new Utf16Hashtable<T>();
+        var table = new Utf16Hashtable<T>(); // The capacity changes the order of the entries, and therefore the serialized data.
         foreach (var x in pairs)
         {
             table.TryAdd(x.Key, valueFormatter.Clone(x.Value, options)!);
@@ -120,6 +122,8 @@ internal sealed class Utf16HashtableFormatter<T> : ITinyhandFormatter<Utf16Hasht
 
 internal sealed class ArrayFormatter<T> : ITinyhandFormatter<T[]>
 {
+    internal static readonly ArrayFormatter<T> Instance = new();
+
     public void Serialize(ref TinyhandWriter writer, T[]? value, TinyhandSerializerOptions options)
     {
         if (value == null)
@@ -241,14 +245,7 @@ internal sealed class CharMemoryFormatter : ITinyhandFormatter<Memory<char>>
     }
 
     public void Serialize(ref TinyhandWriter writer, Memory<char> value, TinyhandSerializerOptions options)
-    {
-        var span = value.Span;
-        writer.WriteArrayHeader(span.Length);
-        foreach (var x in span)
-        {
-            writer.Write(x);
-        }
-    }
+        => Builtin.SerializeCharSpan(ref writer, value.Span);
 
     public void Deserialize(ref TinyhandReader reader, ref Memory<char> value, TinyhandSerializerOptions options)
     {
@@ -290,14 +287,7 @@ internal sealed class CharReadOnlyMemoryFormatter : ITinyhandFormatter<ReadOnlyM
     }
 
     public void Serialize(ref TinyhandWriter writer, ReadOnlyMemory<char> value, TinyhandSerializerOptions options)
-    {
-        var span = value.Span;
-        writer.WriteArrayHeader(span.Length);
-        foreach (var x in span)
-        {
-            writer.Write(x);
-        }
-    }
+        => Builtin.SerializeCharSpan(ref writer, value.Span);
 
     public void Deserialize(ref TinyhandReader reader, ref ReadOnlyMemory<char> value, TinyhandSerializerOptions options)
     {
@@ -384,7 +374,13 @@ internal sealed class ByteArraySegmentFormatter : ITinyhandFormatter<ArraySegmen
     public void Deserialize(ref TinyhandReader reader, ref ArraySegment<byte> value, TinyhandSerializerOptions options)
     {
         reader.ApplySecurity(options.Security);
-        value = new ArraySegment<byte>(reader.ReadBytesToArray());
+        if (reader.TryReadNil())
+        {
+        }
+        else
+        {
+            value = new ArraySegment<byte>(reader.ReadBytesToArray());
+        }
     }
 
     public ArraySegment<byte> Reconstruct(TinyhandSerializerOptions options)
@@ -405,7 +401,7 @@ internal sealed class MemoryFormatter<T> : ITinyhandFormatter<Memory<T>>
 
     public void Deserialize(ref TinyhandReader reader, ref Memory<T> value, TinyhandSerializerOptions options)
     {
-        value = options.Resolver.GetFormatter<T[]>().Deserialize(ref reader, options);
+        value = CollectionCloneHelper.DeserializeArray<T>(ref reader, options);
     }
 
     public Memory<T> Reconstruct(TinyhandSerializerOptions options)
@@ -421,6 +417,16 @@ internal sealed class ReadOnlyMemoryFormatter<T> : ITinyhandFormatter<ReadOnlyMe
     public void Serialize(ref TinyhandWriter writer, ReadOnlyMemory<T> value, TinyhandSerializerOptions options)
     {
         ITinyhandFormatter<T> formatter = options.Resolver.GetFormatter<T>();
+        if (CollectionCloneHelper.CanCopy(formatter) &&
+            MemoryMarshal.TryGetArray(value, out var segment) &&
+            segment.Array is { } array &&
+            segment.Count == array.Length &&
+            array.GetType() == typeof(T[]) &&
+            BuiltinResolver.Instance.TryGetFormatter<T[]>() is { } arrayFormatter)
+        {// The formatter of the array writes primitive types much faster, but it does not use a formatter of T that replaces the built-in one.
+            arrayFormatter.Serialize(ref writer, array, options);
+            return;
+        }
 
         var span = value.Span;
         writer.WriteArrayHeader(span.Length);
@@ -433,7 +439,7 @@ internal sealed class ReadOnlyMemoryFormatter<T> : ITinyhandFormatter<ReadOnlyMe
 
     public void Deserialize(ref TinyhandReader reader, ref ReadOnlyMemory<T> value, TinyhandSerializerOptions options)
     {
-        value = options.Resolver.GetFormatter<T[]>().Deserialize(ref reader, options);
+        value = CollectionCloneHelper.DeserializeArray<T>(ref reader, options);
     }
 
     public ReadOnlyMemory<T> Reconstruct(TinyhandSerializerOptions options)
@@ -463,7 +469,7 @@ internal sealed class ReadOnlySequenceFormatter<T> : ITinyhandFormatter<ReadOnly
 
     public void Deserialize(ref TinyhandReader reader, ref ReadOnlySequence<T> value, TinyhandSerializerOptions options)
     {
-        value = new ReadOnlySequence<T>(options.Resolver.GetFormatter<T[]>().Deserialize(ref reader, options) ?? Array.Empty<T>());
+        value = new ReadOnlySequence<T>(CollectionCloneHelper.DeserializeArray<T>(ref reader, options) ?? Array.Empty<T>());
     }
 
     public ReadOnlySequence<T> Reconstruct(TinyhandSerializerOptions options)
@@ -484,8 +490,8 @@ internal sealed class ArraySegmentFormatter<T> : ITinyhandFormatter<ArraySegment
         }
         else
         {
-            var formatter = options.Resolver.GetFormatter<Memory<T>>();
-            formatter.Serialize(ref writer, value, options);
+            var formatter = options.Resolver.GetFormatter<ReadOnlyMemory<T>>(); // Memory<T> does not accept an array of a derived type.
+            formatter.Serialize(ref writer, new ReadOnlyMemory<T>(value.Array, value.Offset, value.Count), options);
         }
     }
 
@@ -496,7 +502,7 @@ internal sealed class ArraySegmentFormatter<T> : ITinyhandFormatter<ArraySegment
         }
         else
         {
-            var array = options.Resolver.GetFormatter<T[]>().Deserialize(ref reader, options);
+            var array = CollectionCloneHelper.DeserializeArray<T>(ref reader, options);
             value = array == null ? ArraySegment<T>.Empty : new ArraySegment<T>(array);
         }
     }
@@ -508,7 +514,7 @@ internal sealed class ArraySegmentFormatter<T> : ITinyhandFormatter<ArraySegment
 
     public ArraySegment<T> Clone(ArraySegment<T> value, TinyhandSerializerOptions options)
     {
-        return value.Array is null ? default : new ArraySegment<T>(CollectionCloneHelper.Clone<T>(value.AsSpan(), options));
+        return value.Array is null ? default : new ArraySegment<T>(CollectionCloneHelper.Clone<T>(new ReadOnlySpan<T>(value.Array, value.Offset, value.Count), options));
     }
 }
 
@@ -557,6 +563,7 @@ internal sealed class ListFormatter<T> : ITinyhandFormatter<List<T>>
                 else
                 {
                     value.Clear();
+                    value.EnsureCapacity(len); // Like the new list above: a reused one must not grow step by step.
                 }
 
                 for (int i = 0; i < len; i++)
@@ -630,25 +637,14 @@ internal abstract class CollectionFormatterBase<TElement, TIntermediate, TEnumer
             {
                 // knows count or not.
                 var seqCount = this.GetCount(value);
-                if (seqCount != null)
+                if (value.GetType() == typeof(HashSet<TElement>))
+                {// The enumerator of an interface, such as ISet<T>, would be boxed.
+                    var set = (HashSet<TElement>)(object)value;
+                    WriteElements(ref writer, set.GetEnumerator(), set.Count, formatter, options);
+                }
+                else if (seqCount != null)
                 {
-                    var remaining = seqCount.Value;
-                    writer.WriteArrayHeader(remaining);
-
-                    // Unity's foreach struct enumerator causes boxing so iterate manually.
-                    using (var e = this.GetSourceEnumerator(value))
-                    {
-                        while (e.MoveNext())
-                        {
-                            remaining--;
-                            formatter.Serialize(ref writer, e.Current, options);
-                        }
-                    }
-
-                    if (remaining != 0)
-                    {// The header does not match the elements.
-                        CollectionHelper.ThrowModified();
-                    }
+                    WriteElements(ref writer, this.GetSourceEnumerator(value), seqCount.Value, formatter, options);
                 }
                 else
                 {
@@ -677,7 +673,7 @@ internal abstract class CollectionFormatterBase<TElement, TIntermediate, TEnumer
         }
     }
 
-    public void Deserialize(ref TinyhandReader reader, ref TCollection? value, TinyhandSerializerOptions options)
+    public virtual void Deserialize(ref TinyhandReader reader, ref TCollection? value, TinyhandSerializerOptions options)
     {
         reader.ApplySecurity(options.Security);
         if (reader.TryReadNil())
@@ -722,9 +718,16 @@ internal abstract class CollectionFormatterBase<TElement, TIntermediate, TEnumer
         }
 
         var formatter = options.Resolver.GetFormatter<TElement>();
-        if (CollectionCloneHelper.CanCopy(formatter) && this.TryCopy(value, options, out var copy))
+        if (CollectionCloneHelper.CanCopy(formatter))
         {
-            return this.Complete(copy);
+            if (this.IsImmutable(value, options))
+            {
+                return value;
+            }
+            else if (this.TryCopy(value, options, out var copy))
+            {
+                return this.Complete(copy);
+            }
         }
 
         var isSpan = this.TryGetSpan(value, out var span);
@@ -794,6 +797,9 @@ internal abstract class CollectionFormatterBase<TElement, TIntermediate, TEnumer
     // A concurrent collection can change between reading its count and enumerating it, so it provides an atomic snapshot instead.
     protected virtual TElement[]? GetSnapshot(TCollection sequence) => null;
 
+    // An immutable collection is its own clone if its elements do not have to be cloned, and if the security policy does not require another comparer.
+    protected virtual bool IsImmutable(TCollection source, TinyhandSerializerOptions options) => false;
+
     // Copies all elements at once (they do not have to be cloned individually) if the collection supports it.
     protected virtual bool TryCopy(TCollection source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out TIntermediate copy)
     {
@@ -835,6 +841,29 @@ internal abstract class CollectionFormatterBase<TElement, TIntermediate, TEnumer
         span = default;
         return false;
     }
+
+    private static void WriteElements<TSource>(ref TinyhandWriter writer, TSource e, int count, ITinyhandFormatter<TElement> formatter, TinyhandSerializerOptions options)
+        where TSource : IEnumerator<TElement>
+    {
+        writer.WriteArrayHeader(count);
+        try
+        {
+            while (e.MoveNext())
+            {
+                count--;
+                formatter.Serialize(ref writer, e.Current, options);
+            }
+        }
+        finally
+        {
+            e.Dispose();
+        }
+
+        if (count != 0)
+        {// The header does not match the elements.
+            CollectionHelper.ThrowModified();
+        }
+    }
 }
 
 internal abstract class CollectionFormatterBase<TElement, TIntermediate, TCollection> : CollectionFormatterBase<TElement, TIntermediate, IEnumerator<TElement>, TCollection>
@@ -860,6 +889,21 @@ internal abstract class ArrayCollectionFormatterBase<TElement, TEnumerator, TCol
     where TCollection : IEnumerable<TElement>
     where TEnumerator : IEnumerator<TElement>
 {
+    public sealed override void Deserialize(ref TinyhandReader reader, ref TCollection? value, TinyhandSerializerOptions options)
+    {
+        if (!RuntimeHelpers.IsReferenceOrContainsReferences<TElement>() && // Removes the lookup from the code of reference types.
+            CollectionCloneHelper.PrimitiveArrayFormatter<TElement>.Instance is { } arrayFormatter &&
+            !reader.IsNil &&
+            CollectionCloneHelper.CanCopy(options.Resolver.GetFormatter<TElement>()))
+        {// The formatter of the array reads primitive types faster. Like the array, the collection is not a nesting level then.
+            value = this.Complete(arrayFormatter.Deserialize(ref reader, options)!);
+        }
+        else
+        {
+            base.Deserialize(ref reader, ref value, options);
+        }
+    }
+
     protected sealed override void Add(TElement[] collection, int index, TElement value, TinyhandSerializerOptions options)
     {
         collection[index] = value;
@@ -917,7 +961,19 @@ internal sealed class GenericCollectionFormatter<TElement, TCollection> : Collec
             return (TCollection)(object)new SortedSet<TElement>(set.Comparer);
         }
 
-        return this.Create(count, options);
+        return this.CreateEmpty(count, options);
+    }
+
+    protected override bool TryCopy(TCollection source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out TCollection copy)
+    {
+        if (typeof(TCollection) == typeof(SortedSet<TElement>) && source is SortedSet<TElement> set)
+        {// The constructor copies the tree of a set that has the same comparer, without comparing the elements.
+            copy = (TCollection)(object)new SortedSet<TElement>(set, set.Comparer);
+            return true;
+        }
+
+        copy = default;
+        return false;
     }
 
     protected override TCollection CreateForDeserialize(TCollection? existing, int count, TinyhandSerializerOptions options)
@@ -928,12 +984,24 @@ internal sealed class GenericCollectionFormatter<TElement, TCollection> : Collec
             return existing;
         }
 
-        return this.Create(count, options);
+        return this.CreateEmpty(count, options);
     }
 
     protected override void Add(TCollection collection, int index, TElement value, TinyhandSerializerOptions options)
     {
         collection.Add(value);
+    }
+
+    // The elements that the constructor of the type adds are not a part of the data.
+    private TCollection CreateEmpty(int count, TinyhandSerializerOptions options)
+    {
+        var collection = this.Create(count, options);
+        if (collection.Count != 0)
+        {
+            collection.Clear();
+        }
+
+        return collection;
     }
 }
 
@@ -986,6 +1054,29 @@ internal sealed class QueueFormatter<T> : CollectionFormatterBase<T, Queue<T>, Q
     {
         return intermediateCollection;
     }
+
+    protected override bool TryCopy(Queue<T> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out Queue<T> copy)
+    {// Queue<T> is not an ICollection<T>, so its constructor would enumerate the source. An array segment is copied at once.
+        var count = source.Count;
+        if (count == 0)
+        {
+            copy = new Queue<T>();
+            return true;
+        }
+
+        var array = ArrayPool<T>.Shared.Rent(count);
+        try
+        {
+            source.CopyTo(array, 0);
+            copy = new Queue<T>(new ArraySegment<T>(array, 0, count));
+        }
+        finally
+        {
+            ArrayPool<T>.Shared.Return(array, RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        }
+
+        return true;
+    }
 }
 
 // should deserialize reverse order.
@@ -1015,6 +1106,13 @@ internal sealed class StackFormatter<T> : CollectionFormatterBase<T, T[], Stack<
     protected override Stack<T> Complete(T[] intermediateCollection)
     {
         return new Stack<T>(intermediateCollection);
+    }
+
+    protected override bool TryCopy(Stack<T> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out T[] copy)
+    {
+        copy = source.ToArray(); // Top first.
+        Array.Reverse(copy); // Complete() pushes the elements in the order of the array.
+        return true;
     }
 }
 
@@ -1059,6 +1157,7 @@ internal sealed class HashSetFormatter<T> : CollectionFormatterBase<T, HashSet<T
         if (existing is not null && (!options.Security.HashCollisionResistant || ReferenceEquals(existing.Comparer, comparer)))
         {
             existing.Clear();
+            existing.EnsureCapacity(count); // Like the new instance below: a reused one must not grow step by step.
             return existing;
         }
 
@@ -1220,7 +1319,7 @@ internal sealed class InterfaceGroupingFormatter<TKey, TElement> : ITinyhandForm
     }
 }
 
-internal sealed class InterfaceLookupFormatter<TKey, TElement> : CollectionFormatterBase<IGrouping<TKey, TElement>, Dictionary<TKey, IGrouping<TKey, TElement>>, ILookup<TKey, TElement>>
+internal sealed class InterfaceLookupFormatter<TKey, TElement> : CollectionFormatterBase<IGrouping<TKey, TElement>, Lookup<TKey, TElement>, ILookup<TKey, TElement>>
     where TKey : notnull
 {
     protected override int? GetCount(ILookup<TKey, TElement> sequence)
@@ -1228,27 +1327,27 @@ internal sealed class InterfaceLookupFormatter<TKey, TElement> : CollectionForma
         return sequence.Count;
     }
 
-    protected override void Add(Dictionary<TKey, IGrouping<TKey, TElement>> collection, int index, IGrouping<TKey, TElement> value, TinyhandSerializerOptions options)
+    protected override void Add(Lookup<TKey, TElement> collection, int index, IGrouping<TKey, TElement> value, TinyhandSerializerOptions options)
     {
-        if (value is null || value.Key is null)
+        if (value is null)
         {
             throw new TinyhandException("Invalid Lookup format.");
         }
 
-        if (!collection.TryAdd(value.Key, value))
+        if (!collection.TryAdd(value))
         {
             throw new TinyhandException("Duplicate lookup key.");
         }
     }
 
-    protected override ILookup<TKey, TElement> Complete(Dictionary<TKey, IGrouping<TKey, TElement>> intermediateCollection)
+    protected override ILookup<TKey, TElement> Complete(Lookup<TKey, TElement> intermediateCollection)
     {
-        return new Lookup<TKey, TElement>(intermediateCollection);
+        return intermediateCollection;
     }
 
-    protected override Dictionary<TKey, IGrouping<TKey, TElement>> Create(int count, TinyhandSerializerOptions options)
+    protected override Lookup<TKey, TElement> Create(int count, TinyhandSerializerOptions options)
     {
-        return new Dictionary<TKey, IGrouping<TKey, TElement>>(count, options.Security.GetEqualityComparer<TKey>());
+        return new Lookup<TKey, TElement>(count, options.Security.GetEqualityComparer<TKey>());
     }
 }
 
@@ -1286,42 +1385,59 @@ internal class Lookup<TKey, TElement> : ILookup<TKey, TElement>
     where TKey : notnull
 {
     private readonly Dictionary<TKey, IGrouping<TKey, TElement>> groupings;
+    private IGrouping<TKey, TElement>? nullGrouping; // The key of a lookup can be null, but not the key of a dictionary.
+    private int nullIndex;
 
-    public Lookup(Dictionary<TKey, IGrouping<TKey, TElement>> groupings)
+    public Lookup(int count, IEqualityComparer<TKey> comparer)
     {
-        this.groupings = groupings;
+        this.groupings = new(count, comparer);
     }
 
-    public IEnumerable<TElement> this[TKey key]
+    public IEnumerable<TElement> this[TKey key] => this.Find(key) ?? Enumerable.Empty<TElement>();
+
+    public int Count => this.groupings.Count + (this.nullGrouping is null ? 0 : 1);
+
+    public bool Contains(TKey key) => this.Find(key) is not null;
+
+    public bool TryAdd(IGrouping<TKey, TElement> grouping)
     {
-        get
+        if (grouping.Key is { } key)
         {
-            return key is not null && this.groupings.TryGetValue(key, out var grouping) ? grouping : Enumerable.Empty<TElement>();
+            return this.groupings.TryAdd(key, grouping);
         }
-    }
-
-    public int Count
-    {
-        get
+        else if (this.nullGrouping is not null)
         {
-            return this.groupings.Count;
+            return false;
         }
-    }
 
-    public bool Contains(TKey key)
-    {
-        return key is not null && this.groupings.ContainsKey(key);
+        this.nullGrouping = grouping;
+        this.nullIndex = this.groupings.Count;
+        return true;
     }
 
     public IEnumerator<IGrouping<TKey, TElement>> GetEnumerator()
-    {
-        return this.groupings.Values.GetEnumerator();
+    {// In the order in which the groups were added.
+        var index = 0;
+        foreach (var x in this.groupings.Values)
+        {
+            if (index++ == this.nullIndex && this.nullGrouping is not null)
+            {
+                yield return this.nullGrouping;
+            }
+
+            yield return x;
+        }
+
+        if (index == this.nullIndex && this.nullGrouping is not null)
+        {
+            yield return this.nullGrouping;
+        }
     }
 
-    IEnumerator IEnumerable.GetEnumerator()
-    {
-        return this.groupings.Values.GetEnumerator();
-    }
+    IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+
+    private IGrouping<TKey, TElement>? Find(TKey key)
+        => key is null ? this.nullGrouping : this.groupings.GetValueOrDefault(key);
 }
 
 internal sealed class ObservableCollectionFormatter<T> : ArrayCollectionFormatterBase<T, ObservableCollection<T>>
@@ -1378,7 +1494,20 @@ internal sealed class InterfaceSetFormatter<T> : CollectionFormatterBase<T, Hash
     protected override HashSet<T> CreateForClone(ISet<T> source, int count, TinyhandSerializerOptions options)
     {
         var comparer = options.Security.GetEqualityComparer<T>(); // Rejects unsupported keys of untrusted data, as Create() does.
-        return new HashSet<T>(count, source is HashSet<T> set && !options.Security.HashCollisionResistant ? set.Comparer : comparer);
+        return new HashSet<T>(count, options.Security.HashCollisionResistant ? comparer : CollectionHelper.GetComparer(source) ?? comparer);
+    }
+
+    protected override bool TryCopy(ISet<T> source, TinyhandSerializerOptions options, [MaybeNullWhen(false)] out HashSet<T> copy)
+    {
+        var comparer = options.Security.GetEqualityComparer<T>(); // Rejects unsupported keys of untrusted data, as Create() does.
+        if (source is HashSet<T> set && (!options.Security.HashCollisionResistant || ReferenceEquals(set.Comparer, comparer)))
+        {// The same result as CreateForClone() and Add(), but the elements are not hashed again.
+            copy = new HashSet<T>(set, set.Comparer);
+            return true;
+        }
+
+        copy = null;
+        return false;
     }
 
     protected override HashSet<T> CreateForDeserialize(ISet<T>? existing, int count, TinyhandSerializerOptions options)
@@ -1387,10 +1516,11 @@ internal sealed class InterfaceSetFormatter<T> : CollectionFormatterBase<T, Hash
         if (existing is HashSet<T> set && (!options.Security.HashCollisionResistant || ReferenceEquals(set.Comparer, comparer)))
         {
             set.Clear();
+            set.EnsureCapacity(count);
             return set;
         }
 
-        return new HashSet<T>(count, comparer);
+        return new HashSet<T>(count, existing is null || options.Security.HashCollisionResistant ? comparer : CollectionHelper.GetComparer(existing) ?? comparer);
     }
 }
 

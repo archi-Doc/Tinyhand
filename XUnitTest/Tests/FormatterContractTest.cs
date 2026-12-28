@@ -261,7 +261,7 @@ public class FormatterContractTest
             true, 'a', (sbyte)-100, (byte)200, (short)-1000, (ushort)1000, -100_000, 100_000u, -10_000_000_000L, 10_000_000_000UL,
             1.5f, 2.5, new DateTime(2026, 12, 24, 0, 0, 0, DateTimeKind.Utc), "text",
         ];
-        foreach (var options in new[] { PrimitiveObjectResolver.Options, TinyhandSerializerOptions.Standard })
+        foreach (var options in new[] { new TinyhandSerializerOptions(PrimitiveObjectResolver.Instance), TinyhandSerializerOptions.Standard })
         {
             foreach (var value in values)
             {

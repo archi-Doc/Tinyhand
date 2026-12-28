@@ -32,7 +32,7 @@ internal class VisceralTrieString<TObject>
 
         public string Key { get; } = "key";
 
-        public string FallbackStatement { get; } = "reader.Skip();";
+        public string FallbackStatement { get; set; } = "reader.Skip();";
 
         // public string NoMatchingKey { get; } = "NoMatchingKey";
 
@@ -109,8 +109,13 @@ internal class VisceralTrieString<TObject>
 
     public void Generate(VisceralTrieContext context)
     {
-        context.Ssb.AppendLine($"ulong {context.Key};");
         context.Ssb.AppendLine($"var {context.Utf8} = reader.ReadStringSpan();");
+        this.GenerateSearch(context);
+    }
+
+    public void GenerateSearch(VisceralTrieContext context)
+    {// ReadOnlySpan<byte> utf8 (assigned)
+        context.Ssb.AppendLine($"ulong {context.Key};");
         if (this.NodeList.Any(x => x.Utf8Name!.Length % 8 != 0))
         {
             // ReadKey zero-pads partial fragments, so matching those leaves also requires the original byte length.

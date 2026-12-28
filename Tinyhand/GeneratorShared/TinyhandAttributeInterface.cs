@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using Tinyhand.IO;
 
@@ -70,11 +69,12 @@ public sealed class TinyhandOnSerializingAttribute : Attribute;
 public sealed class TinyhandOnSerializedAttribute : Attribute;
 
 /// <summary>
-/// Marks a method that is called before the members of the object are deserialized. The instance already exists, and has its initial values.
+/// Marks a method that is called before the members of the object are deserialized. The instance already exists: a new instance has its initial values, and an existing instance has its current values.
 /// </summary>
 /// <remarks>
 /// The method must be an instance method without parameters, and can be private. A method can have only one callback attribute.
-/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call.
+/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call
+/// if an existing instance is deserialized, but not for a new instance.
 /// Callbacks are not called for nil.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
@@ -85,7 +85,8 @@ public sealed class TinyhandOnDeserializingAttribute : Attribute;
 /// </summary>
 /// <remarks>
 /// The method must be an instance method without parameters, and can be private. A method can have only one callback attribute.
-/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call.
+/// Derived classes do not inherit callbacks. The lock specified by <see cref="TinyhandObjectAttribute.LockMemberName"/> is held during the call
+/// if an existing instance is deserialized, but not for a new instance.
 /// Callbacks are not called for nil.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
@@ -103,7 +104,9 @@ public sealed class TinyhandOnReconstructingAttribute : Attribute;*/
 /// </summary>
 /// <remarks>
 /// The method must be an instance method without parameters, and can be private. A method can have only one callback attribute.
-/// Derived classes do not inherit callbacks. The method is not called when an object is deserialized.
+/// Derived classes do not inherit callbacks. The method is not called for an object that is read from data.<br/>
+/// Deserialization calls it for an object that it creates in place of nil, such as an element of an array, and for a member whose string key is missing in the data
+/// if the member is not nullable or has <c>[Reconstruct(true)]</c>, even if the member already has an instance.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
 public sealed class TinyhandOnReconstructedAttribute : Attribute;
@@ -139,7 +142,8 @@ public sealed class TinyhandObjectAttribute : Attribute
     /// Gets or sets a value indicating whether private, protected, and internal members are also serialized. The default is false.
     /// </summary>
     /// <remarks>
-    /// These members then need a key, like public members. A member with a <see cref="KeyAttribute"/> is serialized regardless of this setting.
+    /// These members then need a key, like public members. This includes the members that are inherited from base types.
+    /// A member with a <see cref="KeyAttribute"/> is serialized regardless of this setting.
     /// </remarks>
     public bool IncludePrivateMembers { get; set; } = false;
 
@@ -208,7 +212,9 @@ public sealed class TinyhandObjectAttribute : Attribute
     /// </summary>
     /// <remarks>
     /// The member is a field or property of a reference type: <see cref="System.Threading.Lock"/>, <see cref="object"/>, or Arc.Threading.SemaphoreLock.
-    /// Callbacks are called inside the lock, generated setters enter it too, and derived types use the lock of the base type. The Clone methods do not enter it.
+    /// Callbacks are called inside the lock, generated setters enter it too, and derived types use the lock of the base type,
+    /// so the member must not be private if a derived type has a <see cref="TinyhandObjectAttribute"/> (error TG051).
+    /// The lock is not entered for a new instance that is created by deserialization, and not by the Clone methods.
     /// </remarks>
     public string LockMemberName { get; set; } = string.Empty;
 
@@ -216,7 +222,7 @@ public sealed class TinyhandObjectAttribute : Attribute
     /// Gets or sets a value indicating whether enum members are written by name instead of by number, in binary data and in text. The default is false.
     /// </summary>
     /// <remarks>
-    /// The setting applies to members of an enum type, and to members that are an <c>enum[]</c> or a <c>List&lt;enum&gt;</c>.
+    /// The setting applies to members of an enum type, and to members that are an <c>enum[]</c> or a <c>List&lt;enum&gt;</c>, also nested ones such as <c>enum[][]</c>.
     /// Other collections, such as dictionaries, and the types of the members are not affected: they use numbers.<br/>
     /// Names and numbers are not converted when the data is read, so changing this setting, or renaming an enum member, breaks existing data.
     /// The case of a name is ignored. An unknown name is read as 0, or rejected if <see cref="TinyhandSecurity.ValidateStringValues"/> is set.
@@ -224,10 +230,12 @@ public sealed class TinyhandObjectAttribute : Attribute
     public bool EnumAsString { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets a value indicating whether members of this type are serialized by the formatter that the resolver returns, instead of by the generated methods. The default is false.
+    /// Gets or sets a value indicating whether a member whose type is this type is serialized by the formatter that the resolver returns, instead of by the generated methods of this type. The default is false.
     /// </summary>
     /// <remarks>
     /// Set this property if a custom formatter is registered with <see cref="Resolvers.GeneratedResolver.SetFormatter{T}(ITinyhandFormatter{T})"/>.
+    /// Otherwise, the custom formatter is used when a value of this type is serialized by itself, but not when it is a member of another type,
+    /// or an element of an array or a <see cref="List{T}"/> that is a member.
     /// </remarks>
     public bool UseResolver { get; set; } = false;
 
@@ -408,8 +416,12 @@ public class IgnoreMemberAttribute : Attribute
 /// </summary>
 /// <remarks>
 /// With true, a nullable member is created if its string key is missing in the data, or if a struct is reconstructed.
+/// This has no effect on a nullable string, and on a nullable array or <see cref="List{T}"/> of strings, primitive types (such as <c>int[]?</c>),
+/// <see cref="DateTime"/>, <see cref="Int128"/>, or <see cref="UInt128"/>: these members stay null. If the elements are nullable too, such as in <c>string?[]?</c>, the member is created.
 /// With false, the member is not created if a struct is reconstructed.<br/>
-/// A non-nullable reference member that is still null is always created if its string key is missing. With integer keys, missing members are not created.
+/// A non-nullable reference member that is still null is always created if its string key is missing, with two exceptions:
+/// a string with the initializer <c>= null!</c> or <c>= default!</c> stays null, and a union causes an exception (see <see cref="TinyhandUnionAttribute"/>).
+/// With integer keys, missing members are not created.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, AllowMultiple = false, Inherited = true)]
 public sealed class ReconstructAttribute : Attribute
@@ -435,6 +447,7 @@ public sealed class ReconstructAttribute : Attribute
 /// <remarks>
 /// The type of the member must have a <see cref="TinyhandObjectAttribute"/>.
 /// Use <c>[Reuse(false)]</c> for a member whose initializer sets values that differ from the default values of its type.
+/// If the member is not nullable and its string key is missing in the data, it is also replaced by a new instance, without the values of the initializer.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, AllowMultiple = false, Inherited = true)]
 public sealed class ReuseAttribute : Attribute
@@ -494,17 +507,19 @@ public sealed class MaxLengthAttribute : Attribute
 public sealed class TinyhandGeneratorOptionAttribute : Attribute
 {
     /// <summary>
-    /// Gets or sets a value indicating whether to attach a debugger during code generation.
+    /// Gets or sets a value indicating whether to attach a debugger during code generation. This property currently has no effect.
     /// </summary>
     public bool AttachDebugger { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets a value indicating whether to generate the code to a file.
+    /// Gets or sets a value indicating whether the generated code is written to files in the folder <c>Generated</c> next to the source file that has this attribute, instead of being added to the compilation.
+    /// The setting has no effect if the folder does not exist.
     /// </summary>
     public bool GenerateToFile { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the custom namespace for the generated code.
+    /// Gets or sets the namespace of the generated class that initializes the assembly. The class is then named <c>TinyhandModule</c>.
+    /// The default is null: the class is in the namespace <c>Tinyhand</c>, and its name is <c>TinyhandModule_</c> followed by the assembly name.
     /// </summary>
     public string? CustomNamespace { get; set; }
 
@@ -545,8 +560,9 @@ public interface ITinyhandSerializable
     /// <param name="reader">The reader that provides the data.</param>
     /// <param name="options">The options.</param>
     /// <remarks>
-    /// Nil in the data keeps the current value of a member. A member that is missing in the data also keeps its value, with one exception:
-    /// if it has a string key, and its initializer is a number, a character, a non-empty string, or an enum value, it is reset to the initializer.
+    /// Nil in the data keeps the current value of a member. A member that is missing in the data also keeps its value if it has an integer key.
+    /// If it has a string key, it can be reset to its initializer, or be replaced by a new instance.
+    /// See <see cref="TinyhandSerializer.DeserializeObject{T}(ReadOnlySpan{byte}, ref T)"/> for the exact rules.
     /// </remarks>
     void Deserialize(ref TinyhandReader reader, TinyhandSerializerOptions options);
 
@@ -564,7 +580,9 @@ public interface ITinyhandSerializable
 /// <typeparam name="T">The type to serialize.</typeparam>
 /// <remarks>
 /// A custom implementation must write exactly one value, and must read exactly the same value. To write several values, start with an array or map header.
-/// The generator adds the methods that you do not implement (<see cref="ITinyhandReconstructable{T}"/> and <see cref="ITinyhandCloneable{T}"/>).
+/// The generator adds the methods that you do not implement (<see cref="ITinyhandReconstructable{T}"/> and <see cref="ITinyhandCloneable{T}"/>).<br/>
+/// The generated <c>Clone</c> does not use your methods: it copies the public fields and the public properties with a setter, and also the other fields and properties if <see cref="TinyhandObjectAttribute.IncludePrivateMembers"/> is set.
+/// Read-only members and members of unsupported types are not copied. Implement <see cref="ITinyhandCloneable{T}"/> too if the type has other data.
 /// </remarks>
 /// <example>
 /// <code>
@@ -673,8 +691,10 @@ public interface ITinyhandDefault
 /// <remarks>
 /// Use the interface or the abstract class as the type argument for both serialization and deserialization.
 /// A value is written as a map with one entry: the key of the type, and the value.<br/>
-/// All keys of a union must be integers, or all must be strings. A value of a type that is not listed is written as nil, without an error.
-/// An unknown key is read as null, or rejected if <see cref="TinyhandSecurity.RejectUnknownUnionTypes"/> is set. Unions cannot be cloned.
+/// All keys of a union must be integers, or all must be strings. A value of a type that is not listed is written without an error, as a map with a nil key and a nil value.
+/// This data, and data with an unknown key, is read like null, or rejected if <see cref="TinyhandSecurity.RejectUnknownUnionTypes"/> is set.<br/>
+/// Unions cannot be cloned or reconstructed. Declare a union member with a string key as nullable: if the key of a non-nullable member is missing in the data, a <see cref="TinyhandException"/> is thrown,
+/// even if the member has an initializer. Null elements of <c>IShape[]</c>, and of a <c>List&lt;IShape&gt;</c> member, cause the same exception: use <c>List&lt;IShape?&gt;</c>.
 /// </remarks>
 /// <example>
 /// <code>
@@ -732,8 +752,8 @@ public class TinyhandUnionAttribute : Attribute
 /// Generates static properties with the values of a Tinyhand text file. Groups in the file become nested classes. The file is read at compile time.
 /// </summary>
 /// <remarks>
-/// Apply this attribute to a partial class that is not generic. Booleans, strings, integers, and floating-point numbers become
-/// <see cref="bool"/>, <see cref="string"/>, <see cref="long"/>, and <see cref="double"/> properties.
+/// Apply this attribute to a partial class that is not generic. The generated part makes it a static class. Booleans, strings, integers, and floating-point numbers become
+/// <see cref="bool"/>, <see cref="string"/>, <see cref="long"/>, and <see cref="double"/> properties. Other values, such as null and strings without quotation marks, are ignored.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true, Inherited = true)]
 public sealed class TinyhandGenerateMemberAttribute : Attribute
@@ -751,8 +771,8 @@ public sealed class TinyhandGenerateMemberAttribute : Attribute
 /// Generates a static <see cref="ulong"/> property with the hash of each identifier in a Tinyhand text file. Groups in the file become nested classes. The file is read at compile time.
 /// </summary>
 /// <remarks>
-/// Apply this attribute to a partial class that is not generic.
-/// The hash is the same as <see cref="HashedString.IdentifierToHash(string)"/>, so it can be used with <see cref="HashedString.Get(ulong)"/>.
+/// Apply this attribute to a partial class that is not generic. The generated part makes it a static class.
+/// The hash is the same as <see cref="HashedString.IdentifierToHash(string)"/> of the full name, such as <c>Dialog.Ok</c>, so it can be used with <see cref="HashedString.Get(ulong)"/>.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true, Inherited = true)]
 public sealed class TinyhandGenerateHashAttribute : Attribute

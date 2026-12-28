@@ -3,7 +3,6 @@
 using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
-using System.Threading;
 using Arc;
 using Arc.Collections;
 using Arc.IO;
@@ -23,7 +22,7 @@ public static partial class TinyhandSerializer
     /// Serializes an object to UTF-8 text by calling its generated code directly.
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
-    /// <param name="value">The object to serialize. The text for null cannot be deserialized.</param>
+    /// <param name="value">The object to serialize. Do not write null: reading its text causes an exception, or gives an object with default values.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <returns>The UTF-8 text without a byte order mark.</returns>
     /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
@@ -58,7 +57,7 @@ public static partial class TinyhandSerializer
     /// Serializes an object to UTF-8 text in pooled memory by calling its generated code directly.
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
-    /// <param name="value">The object to serialize. The text for null cannot be deserialized.</param>
+    /// <param name="value">The object to serialize. Do not write null: reading its text causes an exception, or gives an object with default values.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <returns>The UTF-8 text without a byte order mark. Call <c>Return()</c> after use, and do not use the memory after that.</returns>
     /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
@@ -92,9 +91,9 @@ public static partial class TinyhandSerializer
     /// Deserializes an object from UTF-8 text by calling its generated code directly.
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
-    /// <param name="utf8">The UTF-8 text.</param>
+    /// <param name="utf8">The UTF-8 text. A byte order mark is ignored.</param>
     /// <param name="options">The options that were used to write the text, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The object. Empty text gives an object with default values.</returns>
+    /// <returns>The object. Empty text gives an object with default values, but causes an exception with <see cref="TinyhandSerializerOptions.ConvertToStrictString"/>.</returns>
     /// <exception cref="TinyhandException">The text is not valid, or has a value of a wrong type. The message, or the message of <see cref="Exception.InnerException"/>, contains the line and the byte position in most cases.</exception>
     public static T? DeserializeObjectFromUtf8<T>(ReadOnlySpan<byte> utf8, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>
@@ -108,14 +107,15 @@ public static partial class TinyhandSerializer
     /// Deserializes UTF-8 text into an existing object by calling its generated code directly.
     /// </summary>
     /// <typeparam name="T">A type with a <see cref="TinyhandObjectAttribute"/>.</typeparam>
-    /// <param name="utf8">The UTF-8 text.</param>
+    /// <param name="utf8">The UTF-8 text. A byte order mark is ignored.</param>
     /// <param name="value">The object to update. If it is null, a new object is created.</param>
     /// <param name="options">The options that were used to write the text, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <exception cref="TinyhandException">The text is not valid, or has a value of a wrong type. The message, or the message of <see cref="Exception.InnerException"/>, contains the line and the byte position in most cases.</exception>
     /// <remarks>
-    /// <c>null</c> in the text keeps the current value of a member. A member that is missing in the text also keeps its value, with one exception:
-    /// if it has a string key, and its initializer is a number, a character, a non-empty string, or an enum value, it is reset to the initializer.
-    /// Dictionaries and sets are cleared and filled again. Arrays, lists, and other collections are replaced by new instances.
+    /// <c>null</c> in the text keeps the current value of a member. Dictionaries and sets are cleared and filled again. Arrays, lists, and other collections are replaced by new instances.<br/>
+    /// A member that is missing in the text also keeps its value if it has an integer key. If it has a string key, it can be reset to its initializer, or be replaced by a new instance.
+    /// For text, the members of a type with <see cref="TinyhandObjectAttribute.AddAlternateKey"/> have string keys.<br/>
+    /// See <see cref="DeserializeObject{T}(ReadOnlySpan{byte}, ref T)"/> for the exact rules, for members that are objects, and for members that are not serialized.
     /// </remarks>
     public static void DeserializeObjectFromUtf8<T>(ReadOnlySpan<byte> utf8, scoped ref T? value, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>
@@ -126,7 +126,7 @@ public static partial class TinyhandSerializer
         var buffer = TinyhandTreeConverter.BinaryBuffer.Acquire();
         try
         {
-            TinyhandTreeConverter.FromUtf8ToBinary(utf8, omitTopLevelBracket, ref buffer);
+            TinyhandTreeConverter.FromUtf8ToBinary(utf8, omitTopLevelBracket, ref buffer, options.Security.Limits.MaximumInputBytes);
             TinyhandReader.DeserializationBudget budget = default;
             scoped TinyhandReader reader = new(buffer.Span);
 
@@ -160,9 +160,12 @@ public static partial class TinyhandSerializer
     /// </summary>
     /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
     /// <param name="bufferWriter">The buffer writer that receives the text.</param>
-    /// <param name="value">The value to serialize. The text for a null object cannot be deserialized.</param>
+    /// <param name="value">The value to serialize. Do not write a null object: reading its text causes an exception, or gives an object with default values.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
+    /// <remarks>
+    /// If serialization fails, for example because the value is nested too deeply for text, the buffer writer can already contain a part of the text. An exception of the buffer writer itself is not wrapped.
+    /// </remarks>
     public static void SerializeToUtf8<T>(IBufferWriter<byte> bufferWriter, T value, TinyhandSerializerOptions? options = null)
     {
         options = options ?? TinyhandSerializerOptions.ConvertToString;
@@ -196,7 +199,7 @@ public static partial class TinyhandSerializer
     /// Serializes a value to UTF-8 text, for example to save it to a file.
     /// </summary>
     /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
-    /// <param name="value">The value to serialize. The text for a null object cannot be deserialized.</param>
+    /// <param name="value">The value to serialize. Do not write a null object: reading its text causes an exception, or gives an object with default values.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <returns>The UTF-8 text without a byte order mark.</returns>
     /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
@@ -237,15 +240,17 @@ public static partial class TinyhandSerializer
     /// Serializes a value to text.
     /// </summary>
     /// <typeparam name="T">The type of the value. Use the interface or abstract class for a union.</typeparam>
-    /// <param name="value">The value to serialize. The text for a null object cannot be deserialized.</param>
+    /// <param name="value">The value to serialize. Do not write a null object: reading its text causes an exception, or gives an object with default values.</param>
     /// <param name="options">The options, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <returns>The text.</returns>
     /// <exception cref="TinyhandException">Serialization failed. <see cref="Exception.InnerException"/> is the cause.</exception>
     /// <remarks>
     /// <see cref="TinyhandSerializerOptions.ConvertToString"/> writes line breaks and indentation, and <see cref="TinyhandSerializerOptions.ConvertToSimpleString"/> writes one line.
-    /// Both omit the braces around the whole text for types with a <see cref="TinyhandObjectAttribute"/>. <see cref="TinyhandSerializerOptions.ConvertToStrictString"/> writes one line with these braces.<br/>
-    /// Members with string keys are written as <c>Name="value"</c>. Members with integer keys are written as values without names,
-    /// unless <see cref="TinyhandObjectAttribute.AddAlternateKey"/> is set.
+    /// Both omit the braces around the whole text for types with a <see cref="TinyhandObjectAttribute"/>, unless the type implements <see cref="ITinyhandSerializable{T}"/> itself. <see cref="TinyhandSerializerOptions.ConvertToStrictString"/> writes one line with these braces.<br/>
+    /// Members with string keys are written as <c>Name="value"</c>, or as <c>"Name"="value"</c> with <see cref="TinyhandSerializerOptions.ConvertToSimpleString"/>. Members with integer keys are written as values without names,
+    /// unless <see cref="TinyhandObjectAttribute.AddAlternateKey"/> is set.<br/>
+    /// Text can have up to 48 nested groups. Deeper values cause an exception with <see cref="TinyhandSerializerOptions.ConvertToString"/>.
+    /// The other options write them, but the text cannot be read.
     /// </remarks>
     /// <example>
     /// <code>
@@ -288,7 +293,7 @@ public static partial class TinyhandSerializer
     /// <typeparam name="T">The type of the value.</typeparam>
     /// <param name="utf8">The UTF-8 text. A byte order mark is ignored.</param>
     /// <param name="options">The options that were used to write the text, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The value. Empty text gives an object with default values.</returns>
+    /// <returns>The value. Empty text gives an object with default values if the type is a class or struct with a <see cref="TinyhandObjectAttribute"/>. Other types, and <see cref="TinyhandSerializerOptions.ConvertToStrictString"/>, cause an exception.</returns>
     /// <exception cref="TinyhandException">The text is not valid, or has a value of a wrong type. The message, or the message of <see cref="Exception.InnerException"/>, contains the line and the byte position in most cases.</exception>
     /// <remarks>
     /// See <see cref="DeserializeFromString{T}(ReadOnlySpan{char}, TinyhandSerializerOptions)"/> for the rules and for mistakes that are not reported.
@@ -305,7 +310,7 @@ public static partial class TinyhandSerializer
         var buffer = TinyhandTreeConverter.BinaryBuffer.Acquire();
         try
         {
-            TinyhandTreeConverter.FromUtf8ToBinary(utf8, omitTopLevelBracket, ref buffer);
+            TinyhandTreeConverter.FromUtf8ToBinary(utf8, omitTopLevelBracket, ref buffer, options.Security.Limits.MaximumInputBytes);
             TinyhandReader.DeserializationBudget budget = default;
             scoped TinyhandReader reader = new(buffer.Span);
             T? value;
@@ -342,7 +347,7 @@ public static partial class TinyhandSerializer
     /// </summary>
     /// <typeparam name="T">The type of the value.</typeparam>
     /// <param name="element">The root of the tree, or a part of it.</param>
-    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>.</param>
+    /// <param name="options">The options, or null to use <see cref="DefaultOptions"/>. Types with <see cref="TinyhandObjectAttribute.AddAlternateKey"/> need <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
     /// <returns>The value, or null if the element is a null value.</returns>
     /// <exception cref="TinyhandException">The tree cannot be converted, or has a value of a wrong type.</exception>
     public static T? DeserializeFromElement<T>(Element element, TinyhandSerializerOptions? options = null)
@@ -384,7 +389,7 @@ public static partial class TinyhandSerializer
     /// <typeparam name="T">The type of the value.</typeparam>
     /// <param name="utf8">The UTF-8 text. A byte order mark is ignored.</param>
     /// <param name="options">The options that were used to write the text, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The value. Empty text gives an object with default values.</returns>
+    /// <returns>The value. Empty text gives an object with default values if the type is a class or struct with a <see cref="TinyhandObjectAttribute"/>. Other types, and <see cref="TinyhandSerializerOptions.ConvertToStrictString"/>, cause an exception.</returns>
     /// <exception cref="TinyhandException">The text is not valid, or has a value of a wrong type. The message, or the message of <see cref="Exception.InnerException"/>, contains the line and the byte position in most cases.</exception>
     /// <remarks>
     /// See <see cref="DeserializeFromString{T}(ReadOnlySpan{char}, TinyhandSerializerOptions)"/> for the rules and for mistakes that are not reported.
@@ -397,7 +402,7 @@ public static partial class TinyhandSerializer
     /// <typeparam name="T">The type of the value.</typeparam>
     /// <param name="utf8">The UTF-8 text. A byte order mark is ignored.</param>
     /// <param name="options">The options that were used to write the text, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The value. Empty text gives an object with default values.</returns>
+    /// <returns>The value. Empty text gives an object with default values if the type is a class or struct with a <see cref="TinyhandObjectAttribute"/>. Other types, and <see cref="TinyhandSerializerOptions.ConvertToStrictString"/>, cause an exception.</returns>
     /// <exception cref="TinyhandException">The text is not valid, or has a value of a wrong type. The message, or the message of <see cref="Exception.InnerException"/>, contains the line and the byte position in most cases.</exception>
     /// <remarks>
     /// See <see cref="DeserializeFromString{T}(ReadOnlySpan{char}, TinyhandSerializerOptions)"/> for the rules and for mistakes that are not reported.
@@ -429,7 +434,7 @@ public static partial class TinyhandSerializer
     /// <typeparam name="T">A type that implements <see cref="IStringConvertible{T}"/> and has a <see cref="TinyhandObjectAttribute"/>.</typeparam>
     /// <param name="utf16">The text.</param>
     /// <param name="options">The options for text in braces, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The value, or the default value of <typeparamref name="T"/> if the text is not valid.</returns>
+    /// <returns>The value, or the default value of <typeparamref name="T"/> if the text is not valid. Characters that <c>T.TryParse</c> does not read are ignored, so extra text at the end is not reported.</returns>
     public static T? ParseOrDeserializeFromStringOrDefault<T>(ReadOnlySpan<char> utf16, TinyhandSerializerOptions? options = null)
         where T : ITinyhandSerializable<T>, IStringConvertible<T>
     {
@@ -443,11 +448,14 @@ public static partial class TinyhandSerializer
     /// <typeparam name="T">The type of the value.</typeparam>
     /// <param name="utf16">The text.</param>
     /// <param name="options">The options that were used to write the text, or null to use <see cref="TinyhandSerializerOptions.ConvertToString"/>.</param>
-    /// <returns>The value. Empty text gives an object with default values.</returns>
+    /// <returns>The value. Empty text gives an object with default values if the type is a class or struct with a <see cref="TinyhandObjectAttribute"/>. Other types, and <see cref="TinyhandSerializerOptions.ConvertToStrictString"/>, cause an exception.</returns>
     /// <exception cref="TinyhandException">The text is not valid, or has a value of a wrong type. The message, or the message of <see cref="Exception.InnerException"/>, contains the line and the byte position in most cases.</exception>
     /// <remarks>
-    /// Missing members keep the values of their initializers. If a group contains a <c>=</c>, every item in it must be <c>name = value</c>, and text after the value is rejected.<br/>
-    /// These mistakes are not reported: unknown names are ignored, duplicate names are accepted (see <see cref="TinyhandSecurity.RejectDuplicateKeys"/>), and unknown enum names are read as 0 (see <see cref="TinyhandSecurity.ValidateStringValues"/>).<br/>
+    /// Missing members keep the values of their initializers, except objects that are not reused (see <see cref="ReuseAttribute"/>).
+    /// In a struct, they can have the default values of their types instead, because the constructor is not called.<br/>
+    /// If a group contains a <c>=</c>, every item in it must be <c>name = value</c>, and text after the value is rejected.<br/>
+    /// These mistakes are not reported: unknown names are ignored, duplicate names are accepted (see <see cref="TinyhandSecurity.RejectDuplicateKeys"/>), extra values of a type with integer keys are ignored,
+    /// and unknown enum names are read as 0 (see <see cref="TinyhandObjectAttribute.EnumAsString"/> and <see cref="TinyhandSecurity.ValidateStringValues"/>).<br/>
     /// The braces around the whole text are omitted for types with a <see cref="TinyhandObjectAttribute"/>: use <c>Port=80</c>, not <c>{ Port=80 }</c>. Other types need them, such as <c>{1, 2, 3}</c>.
     /// Text that was written with <see cref="TinyhandSerializerOptions.ConvertToStrictString"/> must be read with the same options.
     /// </remarks>
@@ -495,8 +503,15 @@ public static partial class TinyhandSerializer
                 options ??= TinyhandSerializerOptions.ConvertToString;
                 if (OmitTopLevelBracket<T>(options))
                 {
-                    // The ordinary reader adds the omitted outer array/map itself.
-                    utf16 = utf16.Slice(1, utf16.Length - 2);
+                    try
+                    {// The ordinary reader adds the omitted outer array/map itself.
+                        value = DeserializeFromString<T>(utf16.Slice(1, utf16.Length - 2), options);
+                        return true;
+                    }
+                    catch (TinyhandException)
+                    {// White space after the opening brace is not an indentation if the braces are a part of the text.
+                        options = options with { Compose = TinyhandComposeOption.Strict };
+                    }
                 }
 
                 value = DeserializeFromString<T>(utf16, options);

@@ -85,6 +85,7 @@ public struct ExtensionHeader : IEquatable<ExtensionHeader>
     /// </summary>
     /// <param name="typeCode">The extension type code.</param>
     /// <param name="length">The nonnegative payload length in bytes.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The length is negative.</exception>
     public ExtensionHeader(byte typeCode, int length)
     {
         this.TypeCode = typeCode;

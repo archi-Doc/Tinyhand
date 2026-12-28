@@ -287,7 +287,14 @@ internal static class BuiltinEncoder
         return ref WriteExtension(ref destination, MessagePackExtensionCodes.UInt128, value);
     }
 
-    private static ref byte WriteExtension(ref byte destination, byte typeCode, UInt128 value)
+    /// <summary>
+    /// Writes an extension value (18 bytes).
+    /// </summary>
+    /// <param name="destination">The position to write to.</param>
+    /// <param name="typeCode">The type code of the extension.</param>
+    /// <param name="value">The content.</param>
+    /// <returns>The position following the written bytes.</returns>
+    internal static ref byte WriteExtension(ref byte destination, byte typeCode, UInt128 value)
     {
         destination = MessagePackCode.FixExt16;
         Unsafe.Add(ref destination, 1) = typeCode;
@@ -296,15 +303,30 @@ internal static class BuiltinEncoder
         return ref Unsafe.Add(ref destination, 18);
     }
 
+    /// <summary>
+    /// Writes a value in big-endian byte order.
+    /// </summary>
+    /// <param name="destination">The position to write to.</param>
+    /// <param name="value">The value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteBigEndian(ref byte destination, ushort value)
+    internal static void WriteBigEndian(ref byte destination, ushort value)
         => Unsafe.WriteUnaligned(ref destination, BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
 
+    /// <summary>
+    /// Writes a value in big-endian byte order.
+    /// </summary>
+    /// <param name="destination">The position to write to.</param>
+    /// <param name="value">The value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteBigEndian(ref byte destination, uint value)
+    internal static void WriteBigEndian(ref byte destination, uint value)
         => Unsafe.WriteUnaligned(ref destination, BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
 
+    /// <summary>
+    /// Writes a value in big-endian byte order.
+    /// </summary>
+    /// <param name="destination">The position to write to.</param>
+    /// <param name="value">The value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteBigEndian(ref byte destination, ulong value)
+    internal static void WriteBigEndian(ref byte destination, ulong value)
         => Unsafe.WriteUnaligned(ref destination, BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
 }

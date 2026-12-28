@@ -24,15 +24,8 @@ public static class TinyhandSerializerOptionsExtensions
     public static T DeserializeAndReconstruct<T>(this TinyhandSerializerOptions options, ref TinyhandReader reader)
     {
         reader.ApplySecurity(options.Security);
-        ITinyhandFormatter<T>? formatter;
-
-        formatter = options.Resolver.TryGetFormatter<T>();
-        if (formatter == null)
-        {
-            Throw(typeof(T), options.Resolver);
-        }
-
-        return formatter!.Deserialize(ref reader, options) ?? formatter!.Reconstruct(options);
+        var formatter = options.Resolver.GetFormatter<T>(); // It calls the standard resolver directly, which is faster than the call through the interface.
+        return formatter.Deserialize(ref reader, options) ?? formatter.Reconstruct(options);
     }
 
     /// <summary>
@@ -47,21 +40,9 @@ public static class TinyhandSerializerOptionsExtensions
     public static void DeserializeAndReconstruct<T>(this TinyhandSerializerOptions options, ref TinyhandReader reader, ref T value)
     {
         reader.ApplySecurity(options.Security);
-        ITinyhandFormatter<T>? formatter;
-
-        formatter = options.Resolver.TryGetFormatter<T>();
-        if (formatter == null)
-        {
-            Throw(typeof(T), options.Resolver);
-        }
-
-        formatter!.Deserialize(ref reader, ref value!, options);
-        value ??= formatter!.Reconstruct(options);
-    }
-
-    private static void Throw(Type t, IFormatterResolver resolver)
-    {
-        throw new FormatterNotRegisteredException(t.FullName + " is not registered in resolver: " + resolver.GetType());
+        var formatter = options.Resolver.GetFormatter<T>();
+        formatter.Deserialize(ref reader, ref value!, options);
+        value ??= formatter.Reconstruct(options);
     }
 }
 
@@ -131,7 +112,7 @@ public record TinyhandSerializerOptions
     /// Gets the options for binary data with LZ4 compression. They can also read uncompressed data, but compressed data can be read only with these options.
     /// </summary>
     /// <remarks>
-    /// Numbers and booleans that are serialized alone are not compressed. Methods for text ignore the compression.
+    /// Integers up to 64 bits, <see cref="float"/>, <see cref="double"/>, <see cref="bool"/>, and <see cref="char"/> values that are serialized alone are not compressed. Methods for text ignore the compression.
     /// </remarks>
     public static TinyhandSerializerOptions Lz4 { get; } = Standard with { Flags = SerializationFlags.Lz4Compress, };
 

@@ -115,6 +115,8 @@ public class StreamDeserializationTest
     {
         Assert.Throws<ArgumentNullException>(() => TinyhandSerializer.Deserialize<int>((Stream)null!, null, TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<ArgumentNullException>(async () => await TinyhandSerializer.DeserializeAsync<int>(null!, null, TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentNullException>(() => TinyhandSerializer.Serialize((Stream)null!, 1));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => TinyhandSerializer.SerializeAsync(null!, 1));
         foreach (var options in new[] { TinyhandSerializerOptions.Standard, Unrestricted })
         {
             var stream = new ForwardingStream([1, 2, 3], true, int.MaxValue) { Position = 5 };

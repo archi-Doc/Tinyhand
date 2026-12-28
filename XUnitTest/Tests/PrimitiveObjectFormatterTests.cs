@@ -10,6 +10,8 @@ namespace Tinyhand.Tests;
 
 public class PrimitiveObjectFormatterTests
 {
+    private static readonly TinyhandSerializerOptions PrimitiveOptions = new(PrimitiveObjectResolver.Instance);
+
     [Theory]
     [InlineData((sbyte)5)]
     [InlineData((byte)5)]
@@ -21,8 +23,8 @@ public class PrimitiveObjectFormatterTests
     [InlineData(5UL)]
     public void CompressibleIntegersRetainTypeInfo<T>(T value)
     {
-        var bin = TinyhandSerializer.Serialize<object?>(value, PrimitiveObjectResolver.Options);
-        T result = Assert.IsType<T>(TinyhandSerializer.Deserialize<object?>(bin, PrimitiveObjectResolver.Options));
+        var bin = TinyhandSerializer.Serialize<object?>(value, PrimitiveOptions);
+        T result = Assert.IsType<T>(TinyhandSerializer.Deserialize<object?>(bin, PrimitiveOptions));
         Assert.Equal(value, result);
     }
 
@@ -42,8 +44,8 @@ public class PrimitiveObjectFormatterTests
     [Fact]
     public void EnumRetainsUnderlyingType()
     {
-        var bin = TinyhandSerializer.Serialize<object?>((object?)SomeEnum.SomeValue, PrimitiveObjectResolver.Options);
-        var result = (SomeEnum)TinyhandSerializer.Deserialize<object?>(bin, PrimitiveObjectResolver.Options)!;
+        var bin = TinyhandSerializer.Serialize<object?>((object?)SomeEnum.SomeValue, PrimitiveOptions);
+        var result = (SomeEnum)TinyhandSerializer.Deserialize<object?>(bin, PrimitiveOptions)!;
         Assert.Equal(SomeEnum.SomeValue, result);
     }
 
@@ -76,7 +78,7 @@ public class PrimitiveObjectFormatterTests
     [Fact]
     public void DeserializeNilClearsExistingValue()
     {
-        var options = PrimitiveObjectResolver.Options;
+        var options = PrimitiveOptions;
         var bytes = TinyhandSerializer.Serialize<object?>(null, options);
         var reader = new TinyhandReader(bytes);
         object? value = "previous value";

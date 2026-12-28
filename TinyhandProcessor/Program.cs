@@ -9,6 +9,9 @@ using Tinyhand.Tree;
 
 namespace TinyhandProcessor;
 
+/// <summary>
+/// The entry point of the Tinyhand processor, which executes the process file in the first argument.
+/// </summary>
 public class Program
 {
     public static async Task Main(string[] args)

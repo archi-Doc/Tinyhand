@@ -143,6 +143,15 @@ public class IoBoundaryTest
             Assert.Equal(0UL, value);
             Assert.Equal(0, reader.Consumed);
         }
+
+        // A positive fixint is the value itself.
+        foreach (byte code in new byte[] { 0x00, 0x01, 0x7f })
+        {
+            var reader = new TinyhandReader(new byte[] { code, MessagePackCode.Nil });
+            Assert.True(reader.TryReadUInt64(out var value));
+            Assert.Equal((ulong)code, value);
+            Assert.Equal(1, reader.Consumed);
+        }
     }
 
     [Fact]
@@ -159,8 +168,17 @@ public class IoBoundaryTest
         }
 
         bytes[5] = MessagePackExtensionCodes.Int128;
-        Assert.Throws<TinyhandUnexpectedCodeException>(() => new TinyhandReader(bytes).ReadIdentifierUtf8());
-        Assert.Throws<TinyhandUnexpectedCodeException>(() => new TinyhandReader(bytes).ReadIdentifierUtf16());
+        foreach (var action in new Action[]
+        {
+            () => new TinyhandReader(bytes).ReadIdentifierUtf8(),
+            () => new TinyhandReader(bytes).ReadIdentifierUtf16(),
+            () => new TinyhandReader(bytes).ReadString(),
+        })
+        {// The value is reported as an extension, and not as the code that equals the type of the extension.
+            var exception = Assert.Throws<TinyhandUnexpectedCodeException>(action);
+            Assert.Equal((MessagePackType.Extension, MessagePackType.String), (exception.ActualType, exception.ExpectedType));
+            Assert.Contains("201 (ext 32)", exception.Message);
+        }
     }
 
     [Theory]

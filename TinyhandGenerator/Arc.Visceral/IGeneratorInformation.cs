@@ -4,6 +4,9 @@ using Microsoft.CodeAnalysis;
 
 namespace Arc.Visceral;
 
+/// <summary>
+/// Provides the options of a source generator, and information about the compilation.
+/// </summary>
 public interface IGeneratorInformation
 {
     public bool AttachDebugger { get; }

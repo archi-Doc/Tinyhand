@@ -65,8 +65,8 @@ internal static class CompositeResolver
         /// </summary>
         internal CachingResolver(ITinyhandFormatter[] subFormatters, IFormatterResolver[] subResolvers)
         {
-            this.subFormatters = subFormatters ?? throw new ArgumentNullException(nameof(subFormatters));
-            this.subResolvers = subResolvers ?? throw new ArgumentNullException(nameof(subResolvers));
+            this.subFormatters = subFormatters;
+            this.subResolvers = subResolvers;
         }
 
         public ITinyhandFormatter<T>? TryGetFormatter<T>()

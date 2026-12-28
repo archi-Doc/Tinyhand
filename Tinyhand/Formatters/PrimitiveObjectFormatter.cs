@@ -83,11 +83,19 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
             // check IDictionary first
             var remaining = d.Count;
             writer.WriteMapHeader(remaining);
-            foreach (System.Collections.DictionaryEntry item in d)
+            var e = d.GetEnumerator(); // Key and Value do not box a DictionaryEntry for every entry.
+            try
             {
-                remaining--;
-                this.Serialize(ref writer, item.Key, options);
-                this.Serialize(ref writer, item.Value, options);
+                while (e.MoveNext())
+                {
+                    remaining--;
+                    this.Serialize(ref writer, e.Key, options);
+                    this.Serialize(ref writer, e.Value, options);
+                }
+            }
+            finally
+            {
+                (e as IDisposable)?.Dispose();
             }
 
             if (remaining != 0)
@@ -172,13 +180,11 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
                     value = reader.ReadUInt32();
                     return;
                 }
-                else if (code == MessagePackCode.UInt64)
-                {
+                else
+                {// UInt64: no other code has the type Integer.
                     value = reader.ReadUInt64();
                     return;
                 }
-
-                throw new TinyhandException("Invalid primitive bytes.");
 
             case MessagePackType.Boolean:
                 value = reader.ReadBoolean();
@@ -300,11 +306,19 @@ internal sealed class PrimitiveObjectFormatter : ITinyhandFormatter<object>
         {
             var objectFormatter = options.Resolver.GetFormatter<object>();
             var dictionary = new Dictionary<object, object>(d.Count, options.Security.GetEqualityComparer<object>());
-            foreach (System.Collections.DictionaryEntry item in d)
+            var e = d.GetEnumerator(); // Key and Value do not box a DictionaryEntry for every entry.
+            try
             {
-                var k = objectFormatter.Clone(item.Key, options);
-                var v = objectFormatter.Clone(item.Value, options);
-                dictionary.Add(k!, v!);
+                while (e.MoveNext())
+                {
+                    var k = objectFormatter.Clone(e.Key, options);
+                    var v = objectFormatter.Clone(e.Value, options);
+                    dictionary.Add(k!, v!);
+                }
+            }
+            finally
+            {
+                (e as IDisposable)?.Dispose();
             }
 
             return dictionary;

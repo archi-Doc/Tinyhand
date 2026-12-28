@@ -4,13 +4,14 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Text;
 using System.Text.RegularExpressions;
 using Arc.Visceral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Tinyhand.Coders;
 using Tinyhand.Generator.Internal;
 
 #pragma warning disable SA1202 // Elements should be ordered by access
@@ -21,6 +22,9 @@ using Tinyhand.Generator.Internal;
 
 namespace Tinyhand.Generator;
 
+/// <summary>
+/// Specifies whether a member is converted to a string.
+/// </summary>
 public enum ConvertToStringMode
 {
     NotSpecified,
@@ -28,6 +32,9 @@ public enum ConvertToStringMode
     NoConvertToString,
 }
 
+/// <summary>
+/// Specifies when a member that has no value in the data is reconstructed.
+/// </summary>
 public enum ReconstructMode
 {
     IfPreferable, // Reconstruct a member unless no default constructor is available or members depends on each other (cricular dependency).
@@ -35,6 +42,9 @@ public enum ReconstructMode
     Never, // Don't reconstruct.
 }
 
+/// <summary>
+/// Specifies how a serialization method of a type is implemented.
+/// </summary>
 public enum MethodImplementationKind
 {
     MemberMethod, // member method (generated)
@@ -43,6 +53,9 @@ public enum MethodImplementationKind
     ExplicitlyDeclared, // declared (explicit interface)
 }
 
+/// <summary>
+/// Specifies the state and the features of a type or a member.
+/// </summary>
 [Flags]
 public enum TinyhandObjectFlags
 {
@@ -67,9 +80,7 @@ public enum TinyhandObjectFlags
     HasIStringConvertible = 1 << 21, // Has IStringConvertible interface
     HasITinyhandSerializable = 1 << 22, // Has ITinyhandSerializable interface
     CanCreateInstance = 1 << 23, // Can create an instance
-    InterfaceImplemented = 1 << 24, // ITinyhandSerializable, ITinyhandReconstructable, ITinyhandCloneable
     IStructuralObjectImplemented = 1 << 25, // IStructuralObject interface is implemented
-    HasITinyhandCustomJournal = 1 << 26, // Has ITinyhandCustomJournal interface
     HasValueLinkObject = 1 << 27, // Has ValueLinkgObject attribute
     IsRepeatableRead = 1 << 28, // IsolationLevel.RepeatableRead
     HasIIntegralityObject = 1 << 29, // Has IIntegralityObject interface
@@ -77,6 +88,9 @@ public enum TinyhandObjectFlags
     RequiresUnsafeDeserialize = 1 << 31, // Requires unsafe deserialize
 }
 
+/// <summary>
+/// A type or a member of the source code. It checks the attributes, and generates the serialization code of the type.
+/// </summary>
 public class TinyhandObject : VisceralObjectBase<TinyhandObject>
 {
     public TinyhandObject()
@@ -118,7 +132,7 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
     public List<TinyhandCallbackMethod>? CallbackMethods { get; private set; }
 
     public bool IsDefaultable => this.DefaultValue is not null &&
-        (this.TypeObject?.Kind == VisceralObjectKind.Struct || this.TypeObject?.FullName == "string");
+        (this.TypeObject?.Kind == VisceralObjectKind.Struct || this.TypeObject?.Kind == VisceralObjectKind.Enum || this.TypeObject?.FullName == "string");
 
     public string? DefaultValue { get; private set; }
 
@@ -170,7 +184,7 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
 
     public MethodImplementationKind MethodCondition_Deserialize { get; private set; }
 
-    public MethodImplementationKind MethodCondition_GetTypeIdentifier { get; private set; } // GetTypeIdentifierCode
+    // public MethodImplementationKind MethodCondition_GetTypeIdentifier { get; private set; } // GetTypeIdentifierCode
 
     public MethodImplementationKind MethodCondition_Reconstruct { get; private set; }
 
@@ -180,8 +194,6 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
 
     public MethodImplementationKind MethodCondition_Clone { get; private set; }
 
-    public MethodImplementationKind MethodCondition_WriteCustomLocator { get; private set; }
-
     public MethodImplementationKind MethodCondition_ReadCustomRecord { get; private set; }
 
     public bool RequiresGetAccessor { get; private set; }
@@ -189,6 +201,8 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
     public bool RequiresSetAccessor { get; private set; }
 
     public string? RefFieldDelegate { get; private set; } // ref RefFieldDelegate(class), ref RefFieldDelegate(in struct)
+
+    public string? SetMethodDelegate { get; private set; } // SetMethodDelegate(class, value), if the property has no backing field. RefFieldDelegate returns the value in this case.
 
     public string? BackingFieldDelegate { get; private set; } // The backing field of a partial property, for replaying the journal.
 
@@ -240,12 +254,12 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
                 return ts.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated;
             }
             else if (this.symbol is IFieldSymbol fs)
-            {
-                return fs.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated;
+            {// T? of an unconstrained base class is T if the derived class has "where T : struct".
+                return fs.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated && fs.Type is not ITypeParameterSymbol { HasValueTypeConstraint: true };
             }
             else if (this.symbol is IPropertySymbol ps)
             {
-                return ps.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated;
+                return ps.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated && ps.Type is not ITypeParameterSymbol { HasValueTypeConstraint: true };
             }
 
             return false;
@@ -318,6 +332,25 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
             {
                 return false;
             }
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the type is an enum, or an array or a generic type which contains one.
+    /// </summary>
+    public bool ContainsEnum
+    {
+        get
+        {
+            return this.symbol is ITypeSymbol typeSymbol && Contains(typeSymbol);
+
+            static bool Contains(ITypeSymbol symbol)
+                => symbol switch
+                {
+                    IArrayTypeSymbol array => Contains(array.ElementType),
+                    INamedTypeSymbol named => named.TypeKind == TypeKind.Enum || named.TypeArguments.Any(Contains),
+                    _ => false,
+                };
         }
     }
 
@@ -621,7 +654,7 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
             if (typeObject.Kind == VisceralObjectKind.Enum)
             {// Enum: the initializer text may depend on the using directives of its source file, so the constant is cast instead.
                 var enumConstant = this.Body.Compilation.GetSemanticModel(syntaxTree).GetConstantValue(equalsSyntax.Value);
-                return enumConstant.Value is IFormattable enumValue ? $"(({typeObject.FullName})({enumValue.ToString(null, CultureInfo.InvariantCulture)}))" : default;
+                return enumConstant.Value is IFormattable enumValue ? $"(({typeObject.GlobalName})({enumValue.ToString(null, CultureInfo.InvariantCulture)}))" : default;
             }
             else if (!typeObject.IsPrimitive &&
                 typeObject.Kind == VisceralObjectKind.Struct)
@@ -685,8 +718,8 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
             // var cv = equalsSyntax.Value.ToString();
             var model = this.Body.Compilation.GetSemanticModel(syntaxTree);
             var constantValue = model.GetConstantValue(equalsSyntax.Value);
-            if (constantValue.Value is not { } valueObject)
-            {
+            if (constantValue.Value is not { } valueObject || !typeObject.IsPrimitive)
+            {// Not a constant, or it is converted by an operator of the type.
                 return default;
             }
 
@@ -775,8 +808,8 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
         ms.Parameters[1].RefKind == RefKind.Ref && ms.Parameters[1].Type.Name == this.SimpleName &&
         ms.Parameters[2].RefKind == RefKind.None && ms.Parameters[2].Type.Name == "TinyhandSerializerOptions";
 
-    private bool MethodCompare_GetTypeIdentifier(IMethodSymbol ms)
-        => ms.IsStatic && ms.ReturnType.Name == "UInt64" && ms.Parameters.Length == 0;
+    /*private bool MethodCompare_GetTypeIdentifier(IMethodSymbol ms)
+        => ms.IsStatic && ms.ReturnType.Name == "UInt64" && ms.Parameters.Length == 0;*/
 
     private bool MethodCompare_Reconstruct(IMethodSymbol ms)
         => ms.IsStatic && ms.ReturnsVoid && ms.Parameters.Length == 2 &&
@@ -799,7 +832,7 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
         // Method condition (Serialize/Deserialize)
         this.MethodCondition_Serialize = MethodImplementationKind.StaticMethod;
         this.MethodCondition_Deserialize = MethodImplementationKind.StaticMethod;
-        this.MethodCondition_GetTypeIdentifier = MethodImplementationKind.StaticMethod; // GetTypeIdentifierCode
+        // this.MethodCondition_GetTypeIdentifier = MethodImplementationKind.StaticMethod; // GetTypeIdentifierCode
         this.MethodCondition_Reconstruct = MethodImplementationKind.StaticMethod;
         this.MethodCondition_Clone = MethodImplementationKind.StaticMethod;
 
@@ -807,7 +840,7 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
         var serializeInterface = $"Tinyhand.ITinyhandSerializable<{className}>";
         var serializeName = $"{serializeInterface}.Serialize";
         var deserializeName = $"{serializeInterface}.Deserialize";
-        var getTypeIdentifierName = $"{serializeInterface}.GetTypeIdentifier"; // GetTypeIdentifierCode
+        // var getTypeIdentifierName = $"{serializeInterface}.GetTypeIdentifier"; // GetTypeIdentifierCode
         var reconstructName = $"Tinyhand.ITinyhandReconstructable<{className}>.Reconstruct";
         var cloneName = $"Tinyhand.ITinyhandCloneable<{className}>.Clone";
 
@@ -843,14 +876,15 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
                 this.MethodCondition_Deserialize = MethodImplementationKind.ExplicitlyDeclared;
                 this.ObjectFlags |= TinyhandObjectFlags.HasITinyhandSerializable;
             }
-            else if (ms.Name == "GetTypeIdentifier" && this.MethodCompare_GetTypeIdentifier(ms))
+
+            /*else if (ms.Name == "GetTypeIdentifier" && this.MethodCompare_GetTypeIdentifier(ms))
             {// GetTypeIdentifierCode
                 this.MethodCondition_GetTypeIdentifier = MethodImplementationKind.Declared;
             }
             else if (ms.Name == getTypeIdentifierName && this.MethodCompare_GetTypeIdentifier(ms))
             {
                 this.MethodCondition_GetTypeIdentifier = MethodImplementationKind.ExplicitlyDeclared;
-            }
+            }*/
             else if (ms.Name == "Reconstruct" && this.MethodCompare_Reconstruct(ms))
             {
                 this.MethodCondition_Reconstruct = MethodImplementationKind.Declared;
@@ -903,23 +937,10 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
         }
 
         structuralInterface = $"{TinyhandBody.Namespace}.{TinyhandBody.ITinyhandCustomJournalName}";
-        this.MethodCondition_WriteCustomLocator = MethodImplementationKind.MemberMethod;
         this.MethodCondition_ReadCustomRecord = MethodImplementationKind.MemberMethod;
         if (this.Interfaces.Any(x => x.FullName == structuralInterface))
         {// ITinyhandCustomJournal implemented
-            this.ObjectFlags |= TinyhandObjectFlags.HasITinyhandCustomJournal;
-
-            var methodName = structuralInterface + ".WriteCustomLocator";
-            if (this.GetMembers(VisceralTarget.Method).Any(x => x.SimpleName == methodName))
-            {
-                this.MethodCondition_WriteCustomLocator = MethodImplementationKind.ExplicitlyDeclared;
-            }
-            else
-            {
-                this.MethodCondition_WriteCustomLocator = MethodImplementationKind.Declared;
-            }
-
-            methodName = structuralInterface + ".ReadCustomRecord";
+            var methodName = structuralInterface + ".ReadCustomRecord";
             if (this.GetMembers(VisceralTarget.Method).Any(x => x.SimpleName == methodName))
             {
                 this.MethodCondition_ReadCustomRecord = MethodImplementationKind.ExplicitlyDeclared;
@@ -944,6 +965,10 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
                 x.Configure();
                 list.Add(x);
             }
+            else if (x.TypeObject is null && !x.IsStatic && x.AllAttributes.Any(y => y.FullName == KeyAttributeData.FullName))
+            {// dynamic, a pointer, or a fixed buffer
+                this.Body.ReportDiagnostic(TinyhandBody.Error_NotSerializableMember, x.Location, x.SimpleName);
+            }
         }
 
         // Members: Field
@@ -953,6 +978,10 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
             {// Valid TypeObject && not static
                 x.Configure();
                 list.Add(x);
+            }
+            else if (x.TypeObject is null && !x.IsStatic && x.AllAttributes.Any(y => y.FullName == KeyAttributeData.FullName))
+            {// dynamic, a pointer, or a fixed buffer
+                this.Body.ReportDiagnostic(TinyhandBody.Error_NotSerializableMember, x.Location, x.SimpleName);
             }
         }
 
@@ -1241,7 +1270,7 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
             else if (lockObject.TypeObject is { } typeObject)
             {
                 this.ObjectAttribute!.LockMemberName = lockObject.MemberIdentifier;
-                if (!lockObject.IsReadableFrom(this))
+                if (!lockObject.IsReadableFrom(this) || lockObject.IsStatic)
                 {// Not accessible
                     this.Body.ReportDiagnostic(TinyhandBody.Error_LockObjectNotAccessible, this.Location);
                 }
@@ -1298,6 +1327,11 @@ public class TinyhandObject : VisceralObjectBase<TinyhandObject>
         {
             if (x.MethodIncludesParameterWithRef())
             {
+                continue;
+            }
+
+            if (this.IsRecord && x.symbol is IMethodSymbol { Parameters.Length: 1 } copy && SymbolEqualityComparer.Default.Equals(copy.Parameters[0].Type, copy.ContainingType))
+            {// The copy constructor of a record does not accept null.
                 continue;
             }
 
@@ -1653,7 +1687,6 @@ Exit:
                     obj.Configure();
                     if (obj.ObjectAttribute == null)*/
                     {
-                        this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable);
                         this.Body.ReportDiagnostic(TinyhandBody.Error_ObjectAttributeRequired, this.Location, this.TypeObject.FullName);
                     }
                 }
@@ -2093,7 +2126,6 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             return;
         }
 
-        this.ObjectFlags |= TinyhandObjectFlags.InterfaceImplemented;
         var interfaceString = string.Empty;
         if (this.ObjectAttribute != null)
         {
@@ -2226,6 +2258,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         foreach (var member in this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget).Where(x => x.RequiresGetAccessor || x.RequiresSetAccessor))
         {
             member.RefFieldDelegate = this.Identifier.GetIdentifier();
+            member.SetMethodDelegate = member.HasBackingField ? null : this.Identifier.GetIdentifier();
         }
 
         // The members of a base class are shared, so the identifier of another class is always replaced.
@@ -2254,6 +2287,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         for (var n = 0; n < this.Members.Length; n++)
         {
             this.Members[n].RefFieldDelegate = od.Members[n].RefFieldDelegate;
+            this.Members[n].SetMethodDelegate = od.Members[n].SetMethodDelegate;
             this.Members[n].BackingFieldDelegate = od.Members[n].BackingFieldDelegate;
         }
     }
@@ -2266,7 +2300,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
     internal void GenerateImmutableClass(ScopingStringBuilder ssb, GenerationContext info)
     {
-        var underlyingClassName = this.SimpleName;
+        var underlyingClassName = this.RegionalName;
 
         using (var classScope = ssb.ScopeBrace($"public sealed class {TinyhandBody.ImmutableClassName} : ITinyhandSerializable<{TinyhandBody.ImmutableClassName}>, ITinyhandReconstructable<{TinyhandBody.ImmutableClassName}>, ITinyhandCloneable<{TinyhandBody.ImmutableClassName}>"))
         {
@@ -2298,7 +2332,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
             ssb.AppendLine();
 
-            foreach (var x in this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget))
+            foreach (var x in this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget).Where(x => !x.ObjectFlags.HasFlag(TinyhandObjectFlags.HiddenMember)))
             {
                 if (x.TypeObjectWithNullable is { } memberType)
                 {
@@ -2340,7 +2374,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                         }*/
                     }
 
-                    ssb.AppendLine($"public {memberType.FullNameWithNullable} {x.MemberIdentifier} => this.{TinyhandBody.UnderlyingObjectName}.{x.MemberIdentifier};");
+                    ssb.AppendLine($"public {memberType.GlobalNameWithNullable} {x.MemberIdentifier} => {(x.RequiresGetAccessor && x.RefFieldDelegate is { } accessor ? $"{accessor}({this.InModifierIfStruct}this.{TinyhandBody.UnderlyingObjectName})" : $"this.{TinyhandBody.UnderlyingObjectName}.{x.MemberIdentifier}")};");
                 }
             }
 
@@ -2360,14 +2394,24 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         // Ref field delegate
         foreach (var x in this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget).Where(x => x.RefFieldDelegate is not null || x.BackingFieldDelegate is not null))
         {
-            var fieldName = x.Kind == VisceralObjectKind.Property ? string.Format(TinyhandBody.BackingFieldFormat, x.SimpleName) : x.SimpleName;
-            var attribute = $"[UnsafeAccessor(UnsafeAccessorKind.Field, Name = \"{fieldName}\")]";
+            var setMethod = x.SetMethodDelegate;
+            var fieldName = setMethod is not null ? $"get_{x.SimpleName}" : x.Kind == VisceralObjectKind.Property ? string.Format(TinyhandBody.BackingFieldFormat, x.SimpleName) : x.SimpleName;
+            var attribute = $"[UnsafeAccessor(UnsafeAccessorKind.{(setMethod is null ? "Field" : "Method")}, Name = \"{fieldName}\")]";
+            var setAttribute = $"[UnsafeAccessor(UnsafeAccessorKind.Method, Name = \"set_{x.SimpleName}\")]";
+            var refModifier = setMethod is null ? "ref " : string.Empty;
             var accessorName = x.RefFieldDelegate ?? x.BackingFieldDelegate;
-            var accessor = $"ref {x.TypeObjectWithNullable?.FullNameWithNullable} {accessorName}({this.InModifierIfStruct}{x.ContainingObject!.FullName} obj)"; // x.TypeObject!.FullName
+            var accessor = $"{refModifier}{x.TypeObjectWithNullable?.GlobalNameWithNullable} {accessorName}({this.InModifierIfStruct}{x.ContainingObject!.GlobalName} obj)"; // x.TypeObject!.FullName
+            var setAccessor = $"void {setMethod}({this.InModifierIfStruct}{x.ContainingObject!.GlobalName} obj, {x.TypeObjectWithNullable?.GlobalNameWithNullable} value)";
             if (x.GetInheritedGenericField((INamedTypeSymbol)this.symbol!) is not { } field)
             {
                 ssb.AppendLine(attribute);
                 ssb.AppendLine($"private static extern {accessor};");
+                if (setMethod is not null)
+                {
+                    ssb.AppendLine(setAttribute);
+                    ssb.AppendLine($"private static extern {setAccessor};");
+                }
+
                 continue;
             }
 
@@ -2387,23 +2431,71 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 GenerateClass(ssb, "private", className);
             }
 
-            ssb.AppendLine($"private static {accessor} => ref {className}<{field.TypeArguments}>.Get(obj);");
+            ssb.AppendLine($"private static {accessor} => {refModifier}{className}<{field.TypeArguments}>.Get(obj);");
+            if (setMethod is not null)
+            {
+                ssb.AppendLine($"private static {setAccessor} => {className}<{field.TypeArguments}>.Set(obj, value);");
+            }
 
             void GenerateClass(ScopingStringBuilder builder, string modifier, string name)
             {
                 using (var scopeClass = builder.ScopeBrace($"{modifier} static class {name}<{field.TypeParameters}>{field.Constraints}"))
                 {
                     builder.AppendLine(attribute);
-                    builder.AppendLine($"internal static extern ref {field.Type} Get({field.ContainingType} obj);");
+                    builder.AppendLine($"internal static extern {refModifier}{field.Type} Get({field.ContainingType} obj);");
+                    if (setMethod is not null)
+                    {
+                        builder.AppendLine(setAttribute);
+                        builder.AppendLine($"internal static extern void Set({field.ContainingType} obj, {field.Type} value);");
+                    }
                 }
             }
         }
     }
 
     private static readonly SymbolDisplayFormat ConstraintFormat = new(
+        globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
         genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters | SymbolDisplayGenericsOptions.IncludeTypeConstraints,
         miscellaneousOptions: SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers | SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>
+    /// Gets a value indicating whether the member is a field, or a property whose backing field is created by the compiler.
+    /// </summary>
+    private bool HasBackingField
+    {
+        get
+        {
+            if (this.symbol?.OriginalDefinition is not IPropertySymbol property || property.IsPartialDefinition)
+            {
+                return true;
+            }
+
+            var type = property.ContainingType;
+            var fieldName = string.Format(TinyhandBody.BackingFieldFormat, property.Name);
+            if (!type.DeclaringSyntaxReferences.IsEmpty)
+            {
+                return !type.GetMembers(fieldName).IsEmpty;
+            }
+
+            // The symbols of a referenced assembly do not include private fields, so its metadata is read. A generated property also has the field, although its accessors are not marked as compiler-generated.
+            // A reference assembly has no private fields. The field is assumed, because a wrong call of a generated setter would enter the lock again and add journal records.
+            if (type.ContainingAssembly.GetAttributes().Any(x => x.AttributeClass is { Name: "ReferenceAssemblyAttribute" }) ||
+                type.ContainingModule.GetMetadata() is not { } metadata)
+            {
+                return true;
+            }
+
+            var reader = metadata.GetMetadataReader();
+            var handle = (TypeDefinitionHandle)MetadataTokens.EntityHandle(type.MetadataToken);
+            return reader.GetTypeDefinition(handle).GetFields().Any(x => reader.StringComparer.Equals(reader.GetFieldDefinition(x).Name, fieldName));
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the generated class of the assembly can access the type.
+    /// </summary>
+    internal bool IsAccessibleInAssembly => this.symbol is not ITypeSymbol type || IsAccessible(type);
 
     /// <summary>
     /// Gets the definition of a field if its type contains a type parameter of a base class which is constructed with other types.
@@ -2417,16 +2509,16 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         if (definition is null ||
             type is null ||
             SymbolEqualityComparer.Default.Equals(this.symbol, definition) ||
-            !ContainsTypeParameter(type))
+            (this.HasBackingField && !ContainsTypeParameter(type)))
         {
             return null;
         }
 
         var arguments = GetAll(this.symbol!.ContainingType, x => x.TypeArguments);
         var derivedParameters = GetAll(derivedType, x => x.TypeParameters);
-        if (derivedParameters.Count >= arguments.Count &&
+        if (this.HasBackingField && derivedParameters.Count >= arguments.Count &&
             arguments.Zip(derivedParameters, (x, y) => SymbolEqualityComparer.Default.Equals(x, y)).All(x => x))
-        {// Derived<T> : Base<T>, the positions of the type parameters are the same.
+        {// Derived<T> : Base<T>, the positions of the type parameters are the same. The type parameters of an accessor for a method must also have the same constraints.
             return null;
         }
 
@@ -2441,11 +2533,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
         }
 
-        return (this.Body.SymbolToFullName(type, true),
-            this.Body.SymbolToFullName(definition.ContainingType),
-            string.Join(", ", GetAll(definition.ContainingType, x => x.TypeParameters).Select(x => x.Name)),
+        return (this.Body.SymbolToGlobalName(type, true),
+            this.Body.SymbolToGlobalName(definition.ContainingType),
+            string.Join(", ", GetAll(definition.ContainingType, x => x.TypeParameters).Select(x => ToIdentifier(x.Name))),
             constraints,
-            string.Join(", ", arguments.Select(x => this.Body.SymbolToFullName(x, true))),
+            string.Join(", ", arguments.Select(x => this.Body.SymbolToGlobalName(x, true))),
             IsAccessible(type) && IsAccessible(definition.ContainingType));
 
         static List<ITypeSymbol> GetAll(INamedTypeSymbol type, Func<INamedTypeSymbol, IEnumerable<ITypeSymbol>> selector)
@@ -2462,17 +2554,17 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter) || (named.ContainingType is not null && ContainsTypeParameter(named.ContainingType)),
             _ => false,
         };
-
-        static bool IsAccessible(ITypeSymbol type) => type switch
-        {
-            ITypeParameterSymbol => true,
-            IArrayTypeSymbol array => IsAccessible(array.ElementType),
-            INamedTypeSymbol named => named.DeclaredAccessibility is not (Accessibility.Private or Accessibility.Protected or Accessibility.ProtectedAndInternal) &&
-                named.TypeArguments.All(IsAccessible) &&
-                (named.ContainingType is null || IsAccessible(named.ContainingType)),
-            _ => false,
-        };
     }
+
+    private static bool IsAccessible(ITypeSymbol type) => type switch
+    {
+        ITypeParameterSymbol => true,
+        IArrayTypeSymbol array => IsAccessible(array.ElementType),
+        INamedTypeSymbol named => named.DeclaredAccessibility is not (Accessibility.Private or Accessibility.Protected or Accessibility.ProtectedAndInternal) &&
+            named.TypeArguments.All(IsAccessible) &&
+            (named.ContainingType is null || IsAccessible(named.ContainingType)),
+        _ => false,
+    };
 
     internal void Generate_CallbackMethod(ScopingStringBuilder ssb, CallbackKind kind)
     {
@@ -2507,7 +2599,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
             if (this.Kind.IsReferenceType())
             {
-                using (var scopeNullCheck = ssb.ScopeBrace($"if ({ssb.FullObject} == null)"))
+                using (var scopeNullCheck = ssb.ScopeBrace($"if ({ssb.FullObject} is null)"))
                 {
                     ssb.AppendLine("writer.WriteNil();");
                     ssb.AppendLine("return;");
@@ -2531,7 +2623,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
                 else
                 {
-                    ssb.AppendLine($"System.Threading.Monitor.Enter({ssb.FullObject}.{this.ObjectAttribute!.LockMemberName}!, ref {TinyhandBody.LockTakenVariable});");
+                    ssb.AppendLine($"global::System.Threading.Monitor.Enter({ssb.FullObject}.{this.ObjectAttribute!.LockMemberName}!, ref {TinyhandBody.LockTakenVariable});");
                 }
             }
 
@@ -2575,7 +2667,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                     }
                     else
                     {
-                        ssb.AppendLine($"if ({TinyhandBody.LockTakenVariable}) System.Threading.Monitor.Exit({ssb.FullObject}.{this.ObjectAttribute!.LockMemberName}!);");
+                        ssb.AppendLine($"if ({TinyhandBody.LockTakenVariable}) global::System.Threading.Monitor.Exit({ssb.FullObject}.{this.ObjectAttribute!.LockMemberName}!);");
                     }
                 }
             }
@@ -2624,21 +2716,21 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
     {
         if (this.IsAbstractOrInterface)
         {
-            return $"default({this.FullName})";
+            return $"default({this.GlobalName})";
         }
         else if (this.ObjectAttribute?.UseServiceProvider == true)
         {// Service Provider
-            return $"({this.FullName})TinyhandSerializer.GetService(typeof({this.FullName}))";
+            return $"({this.GlobalName})TinyhandSerializer.GetService(typeof({this.GlobalName}))";
         }
         else if (this.OriginalDefinition?.ObjectFlags.HasFlag(TinyhandObjectFlags.UnsafeConstructor) == true)
         {
-            return $"{this.FullName}.{TinyhandBody.UnsafeConstructorName}()";
+            return $"{this.GlobalName}.{TinyhandBody.UnsafeConstructorName}()";
         }
         else if (this.PrimaryConstructor is not null)
         {// new(default!, ..., default!)
             var sb = new StringBuilder();
             sb.Append("new ");
-            sb.Append(this.FullName);
+            sb.Append(this.GlobalName);
             sb.Append("(");
             for (var i = 0; i < this.PrimaryConstructor.Method_Parameters.Length; i++)
             {
@@ -2654,7 +2746,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
         else
         {// Default constructor. new()
-            return "new " + this.FullName + "()";
+            return "new " + this.GlobalName + "()";
         }
     }
 
@@ -2740,7 +2832,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
     }*/
 
-    internal void GenerateDeserialize_Method(ScopingStringBuilder ssb, GenerationContext info)
+    /*internal void GenerateDeserialize_Method(ScopingStringBuilder ssb, GenerationContext info)
     {
         string methodCode;
         string objectCode;
@@ -2790,7 +2882,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
             }
         }
-    }
+    }*/
 
     internal void GenerateDeserialize_Method2(ScopingStringBuilder ssb, GenerationContext info)
     {
@@ -2871,7 +2963,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
             else
             {
-                ssb.AppendLine($"if ({TinyhandBody.LockObjectVariable} != null) System.Threading.Monitor.Enter({TinyhandBody.LockObjectVariable}, ref {TinyhandBody.LockTakenVariable});");
+                ssb.AppendLine($"if ({TinyhandBody.LockObjectVariable} != null) global::System.Threading.Monitor.Enter({TinyhandBody.LockObjectVariable}, ref {TinyhandBody.LockTakenVariable});");
             }
         }
     }
@@ -2887,21 +2979,21 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
             else
             {
-                ssb.AppendLine($"if ({TinyhandBody.LockTakenVariable}) System.Threading.Monitor.Exit({TinyhandBody.LockObjectVariable}!);");
+                ssb.AppendLine($"if ({TinyhandBody.LockTakenVariable}) global::System.Threading.Monitor.Exit({TinyhandBody.LockObjectVariable}!);");
             }
         }
     }
 
-    internal void GenerateReconstructRemaining(ScopingStringBuilder ssb, GenerationContext info)
-    {
-        /*if (this.TypeObject?.Kind == VisceralObjectKind.Struct)
-        {
-            foreach (var x in this.Members.Where(x => x.ReconstructMode == ReconstructMode.Always && x.KeyAttribute == null))
-            {
-                this.GenerateReconstructCore(ssb, info, x);
-            }
-        }*/
-    }
+    // internal void GenerateReconstructRemaining(ScopingStringBuilder ssb, GenerationContext info)
+    // {
+    //     /*if (this.TypeObject?.Kind == VisceralObjectKind.Struct)
+    //     {
+    //         foreach (var x in this.Members.Where(x => x.ReconstructMode == ReconstructMode.Always && x.KeyAttribute == null))
+    //         {
+    //             this.GenerateReconstructCore(ssb, info, x);
+    //         }
+    //     }*/
+    // }
 
     internal void GenerateJournal_SetParent(ScopingStringBuilder ssb, TinyhandObject? child, string parent, ref int count)
     {
@@ -2966,7 +3058,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
     }
 
-    internal void GenerateJournal_Save(ScopingStringBuilder ssb, TinyhandObject? child)
+    /*internal void GenerateJournal_Save(ScopingStringBuilder ssb, TinyhandObject? child)
     {
         if (child?.TypeObject is not { } typeObject || child.KeyAttribute?.IntKey is not int key)
         {
@@ -2978,7 +3070,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             var objName = $"obj{key.ToString()}";
             ssb.AppendLine($"if ({ssb.FullObject} is {TinyhandBody.IStructuralObjectName} {objName} && await {objName}.Save(unloadMode).ConfigureAwait(false) == false) return false;");
         }
-    }
+    }*/
 
     /* internal void GenerateReconstruct_Method(ScopingStringBuilder ssb, GenerationContext info)
     {
@@ -3067,7 +3159,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
             if (this.Kind.IsReferenceType())
             {
-                ssb.AppendLine($"if (v == null) return null;");
+                ssb.AppendLine($"if (v is null) return null;");
             }
 
             ssb.AppendLine($"var value = {this.NewInstanceCode()};");
@@ -3076,8 +3168,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 string sourceName;
                 if (x.RefFieldDelegate is not null)
                 {// Ref field or getter delegate
-                    var prefix = info.GeneratingStaticMethod ? (this.RegionalName + ".") : string.Empty;
-                    sourceName = $"{prefix}{x.RefFieldDelegate}({sourceObject})";
+                    sourceName = $"{x.RefFieldDelegate}({sourceObject})";
                 }
                 else
                 {// Hidden members
@@ -3101,12 +3192,19 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 continue;
             }
 
-            var requiredString = x.IsRequired ? "required " : string.Empty;
-
             if (x.KeyAttribute?.PropertyAccessibility == PropertyAccessibility.GetterOnly)
             {// getter-only
-                ssb.AppendLine($"public {withNullable.FullNameWithNullable} {requiredString}{x.AddedPropertyOrPartialProperty} => {x.SimpleNameOrField};");
+                ssb.AppendLine($"public {withNullable.GlobalNameWithNullable} {x.AddedPropertyOrPartialProperty} => {x.SimpleNameOrField};");
                 continue;
+            }
+
+            // The setter of a required property must be as accessible as the class. The field is required in any case.
+            var modifiers = x.IsRequired && (x.IsPartialProperty || x.KeyAttribute?.PropertyAccessibility != PropertyAccessibility.ProtectedSetter) ? "required " : string.Empty;
+            var propertyType = withNullable.GlobalNameWithNullable;
+            if (x.IsPartialProperty && x.symbol is IPropertySymbol propertySymbol)
+            {// Both declarations must have the same modifiers and the same names of tuple elements.
+                modifiers += GetPartialModifiers(propertySymbol);
+                propertyType = propertySymbol.Type.ToDisplayString(PartialPropertyTypeFormat);
             }
 
             var structuralEnabled = this.ObjectAttribute?.Structural == true ||
@@ -3133,7 +3231,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
 
             // ssb.AppendLine("[IgnoreMember]");
-            using (var m = ssb.ScopeBrace($"{property.DeclarationAccessibility.AccessibilityToStringPlusSpace()}{requiredString}{partialProperty}{withNullable.FullNameWithNullable} {x.AddedPropertyOrPartialProperty}"))
+            using (var m = ssb.ScopeBrace($"{property.DeclarationAccessibility.AccessibilityToStringPlusSpace()}{modifiers}{partialProperty}{propertyType} {x.AddedPropertyOrPartialProperty}"))
             using (var scopeObject = ssb.ScopeFullObject($"{x.SimpleNameOrField}"))
             {
                 ssb.AppendLine($"{property.GetterName} => {ssb.FullObject};");
@@ -3161,7 +3259,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                         }
                         else
                         {
-                            ssb.AppendLine($"if (EqualityComparer<{withNullable.Object.FullName}>.Default.Equals({ssb.FullObject}, value)) return;");
+                            ssb.AppendLine($"if (EqualityComparer<{withNullable.Object.GlobalName}>.Default.Equals({ssb.FullObject}, value)) return;");
                         }
 
                         // MaxLength
@@ -3231,7 +3329,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
     }
 
-    internal string? GetAsyncLockExpression(string objectName)
+    internal string? GetAsyncLockExpression(string objectName, bool reportWarning)
     {
         if (string.IsNullOrEmpty(this.ObjectAttribute?.LockMemberName))
         {
@@ -3245,7 +3343,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         else if (this.ObjectAttribute!.LockObjectType == LockObjectType.Object ||
             this.ObjectAttribute!.LockObjectType == LockObjectType.Lock)
         {
-            this.Body.ReportDiagnostic(TinyhandBody.Warning_LockObjectSemaphoreLockRecommended, this.Location);
+            if (reportWarning)
+            {
+                this.Body.ReportDiagnostic(TinyhandBody.Warning_LockObjectSemaphoreLockRecommended, this.Location);
+            }
+
             // return $"{objectName}.{this.ObjectAttribute!.LockMemberName}!.Enter(); try {{";
         }
 
@@ -3270,98 +3372,98 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }*/
     }
 
-    internal void GenerateAddProperty_MaxLength(ScopingStringBuilder ssb, GenerationContext info, TinyhandObject x, MaxLengthAttributeData attribute)
-    {
-        ssb.AppendLine($"{ssb.FullObject} = value;");
-        if (x.TypeObject is not { } typeObject)
-        {
-            return;
-        }
+    // internal void GenerateAddProperty_MaxLength(ScopingStringBuilder ssb, GenerationContext info, TinyhandObject x, MaxLengthAttributeData attribute)
+    // {
+    //     ssb.AppendLine($"{ssb.FullObject} = value;");
+    //     if (x.TypeObject is not { } typeObject)
+    //     {
+    //         return;
+    //     }
+    //
+    //     if (typeObject.FullName == "string")
+    //     {// string
+    //         if (attribute.MaxLength >= 0)
+    //         {
+    //             using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}.Length > {attribute.MaxLength})"))
+    //             {// text = text.Substring(0, MaxLength);
+    //                 ssb.AppendLine($"{ssb.FullObject} = {ssb.FullObject}.Substring(0, {attribute.MaxLength});");
+    //             }
+    //         }
+    //     }
+    //     else if (typeObject.Array_Rank == 1)
+    //     {// T[]
+    //         if (attribute.MaxLength >= 0)
+    //         {
+    //             using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}.Length > {attribute.MaxLength})"))
+    //             {// array = array[..MaxLength];
+    //                 ssb.AppendLine($"{ssb.FullObject} = {ssb.FullObject}[..{attribute.MaxLength}];");
+    //             }
+    //         }
+    //
+    //         if (attribute.MaxChildLength >= 0)
+    //         {
+    //             if (typeObject.Array_Element?.FullName == "string")
+    //             {// string[]
+    //                 using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Length; i++)"))
+    //                 {
+    //                     using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
+    //                     {// text = text.Substring(0, MaxLength);
+    //                         ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i].Substring(0, {attribute.MaxChildLength});");
+    //                     }
+    //                 }
+    //             }
+    //             else if (typeObject.Array_Element?.Array_Rank == 1)
+    //             {// T[][]
+    //                 using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Length; i++)"))
+    //                 {
+    //                     using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
+    //                     {
+    //                         ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i][..{attribute.MaxChildLength}];");
+    //                     }
+    //                 }
+    //             }
+    //         }
+    //     }
+    //     else if (typeObject.Generics_Kind == VisceralGenericsKind.ClosedGeneric &&
+    //         typeObject.OriginalDefinition is { } baseObject &&
+    //         baseObject.FullName == "System.Collections.Generic.List<T>" &&
+    //         typeObject.Generics_Arguments.Length == 1)
+    //     {// List<T>
+    //         if (attribute.MaxLength >= 0)
+    //         {
+    //             using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}.Count > {attribute.MaxLength})"))
+    //             {// list = list.GetRange(0, MaxLength);
+    //                 ssb.AppendLine($"{ssb.FullObject} = {ssb.FullObject}.GetRange(0, {attribute.MaxLength});");
+    //             }
+    //         }
+    //
+    //         if (attribute.MaxChildLength >= 0)
+    //         {
+    //             if (typeObject.Generics_Arguments[0].FullName == "string")
+    //             {// List<string>
+    //                 using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Count; i++)"))
+    //                 {
+    //                     using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
+    //                     {// text = text.Substring(0, MaxLength);
+    //                         ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i].Substring(0, {attribute.MaxChildLength});");
+    //                     }
+    //                 }
+    //             }
+    //             else if (typeObject.Generics_Arguments[0].Array_Rank == 1)
+    //             {// List<T[]>
+    //                 using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Count; i++)"))
+    //                 {
+    //                     using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
+    //                     {
+    //                         ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i][..{attribute.MaxChildLength}];");
+    //                     }
+    //                 }
+    //             }
+    //         }
+    //     }
+    // }
 
-        if (typeObject.FullName == "string")
-        {// string
-            if (attribute.MaxLength >= 0)
-            {
-                using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}.Length > {attribute.MaxLength})"))
-                {// text = text.Substring(0, MaxLength);
-                    ssb.AppendLine($"{ssb.FullObject} = {ssb.FullObject}.Substring(0, {attribute.MaxLength});");
-                }
-            }
-        }
-        else if (typeObject.Array_Rank == 1)
-        {// T[]
-            if (attribute.MaxLength >= 0)
-            {
-                using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}.Length > {attribute.MaxLength})"))
-                {// array = array[..MaxLength];
-                    ssb.AppendLine($"{ssb.FullObject} = {ssb.FullObject}[..{attribute.MaxLength}];");
-                }
-            }
-
-            if (attribute.MaxChildLength >= 0)
-            {
-                if (typeObject.Array_Element?.FullName == "string")
-                {// string[]
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Length; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
-                        {// text = text.Substring(0, MaxLength);
-                            ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i].Substring(0, {attribute.MaxChildLength});");
-                        }
-                    }
-                }
-                else if (typeObject.Array_Element?.Array_Rank == 1)
-                {// T[][]
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Length; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
-                        {
-                            ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i][..{attribute.MaxChildLength}];");
-                        }
-                    }
-                }
-            }
-        }
-        else if (typeObject.Generics_Kind == VisceralGenericsKind.ClosedGeneric &&
-            typeObject.OriginalDefinition is { } baseObject &&
-            baseObject.FullName == "System.Collections.Generic.List<T>" &&
-            typeObject.Generics_Arguments.Length == 1)
-        {// List<T>
-            if (attribute.MaxLength >= 0)
-            {
-                using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}.Count > {attribute.MaxLength})"))
-                {// list = list.GetRange(0, MaxLength);
-                    ssb.AppendLine($"{ssb.FullObject} = {ssb.FullObject}.GetRange(0, {attribute.MaxLength});");
-                }
-            }
-
-            if (attribute.MaxChildLength >= 0)
-            {
-                if (typeObject.Generics_Arguments[0].FullName == "string")
-                {// List<string>
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Count; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
-                        {// text = text.Substring(0, MaxLength);
-                            ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i].Substring(0, {attribute.MaxChildLength});");
-                        }
-                    }
-                }
-                else if (typeObject.Generics_Arguments[0].Array_Rank == 1)
-                {// List<T[]>
-                    using (var scopeFor = ssb.ScopeBrace($"for (var i = 0; i < {ssb.FullObject}.Count; i++)"))
-                    {
-                        using (var scopeIf = ssb.ScopeBrace($"if ({ssb.FullObject}[i].Length > {attribute.MaxChildLength})"))
-                        {
-                            ssb.AppendLine($"{ssb.FullObject}[i] = {ssb.FullObject}[i][..{attribute.MaxChildLength}];");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    internal void GenerateMemberNotNull_Attribute(ScopingStringBuilder ssb, GenerationContext info)
+    /*internal void GenerateMemberNotNull_Attribute(ScopingStringBuilder ssb, GenerationContext info)
     {
         var firstFlag = true;
         foreach (var x in this.Members.Where(x => x.ReconstructMode == ReconstructMode.Always && x.ContainingObject == this))
@@ -3383,9 +3485,9 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         {
             ssb.AppendLine("))]", false);
         }
-    }
+    }*/
 
-    internal void GenerateMemberNotNull_MemberMethod(ScopingStringBuilder ssb, GenerationContext info)
+    /*internal void GenerateMemberNotNull_MemberMethod(ScopingStringBuilder ssb, GenerationContext info)
     {
         if (this.GetMembers(VisceralTarget.Method).Any(x => x.Method_Parameters.Length == 0 && x.SimpleName == "MemberNotNull"))
         {// MemberNotNull() already exists.
@@ -3396,15 +3498,15 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         using (var m = ssb.ScopeBrace($"public void MemberNotNull()"))
         {
         }
-    }
+    }*/
 
-    internal void GenerateMemberNotNull_StaticMethod(ScopingStringBuilder ssb, GenerationContext info)
+    /*internal void GenerateMemberNotNull_StaticMethod(ScopingStringBuilder ssb, GenerationContext info)
     {
         this.GenerateMemberNotNull_Attribute(ssb, info);
         using (var m = ssb.ScopeBrace($"public static void MemberNotNull()"))
         {
         }
-    }
+    }*/
 
     internal void GenerateUnsafeConstructor(ScopingStringBuilder ssb)
     {
@@ -3472,7 +3574,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
         if (this.Kind.IsReferenceType() && this.symbol is INamedTypeSymbol typeSymbol && this.HasImplicitDefaultConstructor(typeSymbol))
         {// The implicit constructor would disappear because of the constructor below.
-            ssb.AppendLine($"{(typeSymbol.IsAbstract ? "protected" : "public")} {this.SimpleName}() {{ }}");
+            ssb.AppendLine($"{(typeSymbol.IsAbstract ? "protected" : "public")} {ToIdentifier(this.SimpleName)}() {{ }}");
         }
 
         string constructorAccessibility;
@@ -3485,7 +3587,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             constructorAccessibility = "protected";
         }
 
-        ssb.AppendLine($"[SetsRequiredMembers] {constructorAccessibility} {this.SimpleName}({TinyhandBody.UnsafeEnumName} p) {st}{{ {memberNotNull}}}");
+        ssb.AppendLine($"[SetsRequiredMembers] {constructorAccessibility} {ToIdentifier(this.SimpleName)}({TinyhandBody.UnsafeEnumName} p) {st}{{ {memberNotNull}}}");
         if (this.symbol?.IsAbstract != true)
         {
             ssb.AppendLine($" public static {this.LocalName} {TinyhandBody.UnsafeConstructorName}() => new({TinyhandBody.UnsafeEnumName}.Parameter);");
@@ -3525,7 +3627,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
     }
 
-    internal void GenerateIStructuralObject_Save(ScopingStringBuilder ssb, GenerationContext info)
+    /*internal void GenerateIStructuralObject_Save(ScopingStringBuilder ssb, GenerationContext info)
     {
         using (var scopeMethod = ssb.ScopeBrace($"async Task<bool> {TinyhandBody.IStructuralObjectName}.Save(UnloadMode unloadMode)"))
         {
@@ -3550,7 +3652,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
             ssb.AppendLine("return true;");
         }
-    }
+    }*/
 
     internal void GenerateIStructuralObject_StoreData(ScopingStringBuilder ssb, GenerationContext info)
     {// Task<bool> StoreData(StoreMode storeMode)
@@ -3559,7 +3661,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             if (this.IntKey_Array is not null)
             {
                 // Lock
-                var lockExpression = this.GetAsyncLockExpression("this");
+                var lockExpression = this.GetAsyncLockExpression("this", true);
                 ScopingStringBuilder.IScope? lockScope = default;
 
                 using (var t = ssb.ScopeObject("this"))
@@ -3567,7 +3669,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                     foreach (var x in this.IntKey_Array.Where(a => a?.ObjectFlags.HasFlag(TinyhandObjectFlags.DerivedFromStoragePoint) == false))
                     {// Other
                         lockScope ??= lockExpression is null ? null : ssb.ScopeBrace(lockExpression);
-                        using (var m = this.ScopeMember(ssb, x!))
+                        using (var m = this.ScopeAccessibleMember(ssb, info, x!))
                         {
                             this.GenerateJournal_StoreData(ssb, x);
                         }
@@ -3582,7 +3684,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
                     foreach (var x in this.IntKey_Array.Where(a => a?.ObjectFlags.HasFlag(TinyhandObjectFlags.DerivedFromStoragePoint) == true))
                     {// Thread-safe
-                        using (var m = this.ScopeMember(ssb, x!))
+                        using (var m = this.ScopeAccessibleMember(ssb, info, x!))
                         {
                             this.GenerateJournal_StoreData(ssb, x);
                         }
@@ -3603,23 +3705,27 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 using (var t = ssb.ScopeObject("this"))
                 {
                     // Lock
-                    var lockExpression = this.GetLockExpression("this");
+                    var lockExpression = this.GetAsyncLockExpression("this", false);
                     ScopingStringBuilder.IScope? lockScope = default;
 
                     foreach (var x in this.IntKey_Array.Where(a => a?.ObjectFlags.HasFlag(TinyhandObjectFlags.DerivedFromStoragePoint) == false))
                     {// Other
                         lockScope ??= lockExpression is null ? null : ssb.ScopeBrace(lockExpression);
-                        using (var m = this.ScopeMember(ssb, x!))
+                        using (var m = this.ScopeAccessibleMember(ssb, info, x!))
                         {
                             this.GenerateJournal_Delete(ssb, x);
                         }
                     }
 
-                    lockScope?.Dispose();
+                    if (lockScope is not null)
+                    {
+                        lockScope.Dispose();
+                        this.EndAsyncLockExpression(ssb, "this");
+                    }
 
                     foreach (var x in this.IntKey_Array.Where(a => a?.ObjectFlags.HasFlag(TinyhandObjectFlags.DerivedFromStoragePoint) == true))
                     {// Thread-safe
-                        using (var m = this.ScopeMember(ssb, x!))
+                        using (var m = this.ScopeAccessibleMember(ssb, info, x!))
                         {
                             this.GenerateJournal_Delete(ssb, x);
                         }
@@ -3652,7 +3758,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                             continue;
                         }
 
-                        using (var m = this.ScopeMember(ssb, x))
+                        using (var m = this.ScopeAccessibleMember(ssb, info, x))
                         {
                             this.GenerateJournal_SetParent(ssb, x, "this", ref count);
                         }
@@ -3836,11 +3942,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 assignment.NewValue();
                 if (x.HasNullableAnnotation || withNullable.Object.Kind.IsValueType() || x.TypeObject?.IsTypeParameterWithValueTypeConstraint() == true)
                 {// T?
-                    ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.FullName}>().Deserialize(ref reader, ref vd, options);");
+                    ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>().Deserialize(ref reader, ref vd, options);");
                 }
                 else
                 {// T
-                    ssb.AppendLine($"var f = options.Resolver.GetFormatter<{withNullable.Object.FullName}>();");
+                    ssb.AppendLine($"var f = options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>();");
                     ssb.AppendLine($"f.Deserialize(ref reader, ref vd!, options);");
                     ssb.AppendLine($"vd ??= f.Reconstruct(options);");
                 }
@@ -3921,7 +4027,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
             else
             {
-                ssb.AppendLine("  => TinyhandSerializer.DeserializeObject(ref reader, ref Unsafe.AsRef(in this)!, options);");
+                ssb.AppendLine("  => TinyhandSerializer.DeserializeObject(ref reader, ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in this)!, options);");
             }
 
             ssb.AppendLine("void ITinyhandSerializable.Serialize(ref TinyhandWriter writer, TinyhandSerializerOptions options)");
@@ -3951,7 +4057,6 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
 
             if (x.Member.NullableAnnotationIfReferenceType == Arc.Visceral.NullableAnnotation.NotAnnotated ||
-                x.Member.Kind.IsValueType() ||
                 x.Member.IsDefaultable ||
                 x.Member.ReconstructMode == ReconstructMode.Always)
             {
@@ -3962,7 +4067,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         this.StringTrieReconstructNumber = count;
     }
 
-    internal void GenerateConstructor_Method(ScopingStringBuilder ssb, GenerationContext info)
+    /*internal void GenerateConstructor_Method(ScopingStringBuilder ssb, GenerationContext info)
     {
         // Array
         var array = this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget).ToArray();
@@ -3991,9 +4096,9 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
 
         this.GenerateConstructorCore(ssb, info, true, array);
-    }
+    }*/
 
-    internal void GenerateConstructorCore(ScopingStringBuilder ssb, GenerationContext info, bool isConstructor, TinyhandObject[] array)
+    /*internal void GenerateConstructorCore(ScopingStringBuilder ssb, GenerationContext info, bool isConstructor, TinyhandObject[] array)
     {
         // Name
         var sb = new StringBuilder();
@@ -4034,9 +4139,9 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 ssb.AppendLine($"this.{array[n].MemberIdentifier} = v{n};");
             }
         }
-    }
+    }*/
 
-    internal void GenerateSetMembers_Method(ScopingStringBuilder ssb, GenerationContext info)
+    /*internal void GenerateSetMembers_Method(ScopingStringBuilder ssb, GenerationContext info)
     {
         // Array
         var array = this.GetMembersWithFlag(TinyhandObjectFlags.SerializeTarget).Where(x => !x.IsInitOnly).ToArray();
@@ -4055,14 +4160,14 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
 
         this.GenerateConstructorCore(ssb, info, false, array);
-    }
+    }*/
 
     internal ScopingStringBuilder.IScope ScopeMember(ScopingStringBuilder ssb, TinyhandObject x)
     {// ssb.ScopeObject(x.SimpleNameOrAddedProperty) -> this.ScopeMember(ssb, x)
         if (x.ObjectFlags.HasFlag(TinyhandObjectFlags.HiddenMember) &&
             x.ContainingObject is not null)
         {// ((BaseClass)v).Member
-            var name = $"(({x.ContainingObject.FullName}){ssb.FullObject}).{x.SimpleNameOrAddedProperty}";
+            var name = $"(({x.ContainingObject.GlobalName}){ssb.FullObject}).{x.SimpleNameOrAddedProperty}";
             return ssb.ScopeFullObject(name);
         }
         else
@@ -4071,12 +4176,16 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
     }
 
+    // Uses the accessor of a member which this class cannot access, such as a private member of a base class.
+    internal ScopingStringBuilder.IScope ScopeAccessibleMember(ScopingStringBuilder ssb, GenerationContext info, TinyhandObject x)
+        => x.RefFieldDelegate is null ? this.ScopeMember(ssb, x) : ssb.ScopeFullObject(this.GetStorageName(info, ssb.FullObject, x));
+
     internal ScopingStringBuilder.IScope ScopeSimpleMember(ScopingStringBuilder ssb, TinyhandObject x)
     {// ssb.ScopeObject(x.SimpleNameOrAddedProperty) -> this.ScopeMember(ssb, x)
         if (x.ObjectFlags.HasFlag(TinyhandObjectFlags.HiddenMember) &&
             x.ContainingObject is not null)
         {// ((BaseClass)v).Member
-            var name = $"(({x.ContainingObject.FullName}){ssb.FullObject}).{x.MemberIdentifier}";
+            var name = $"(({x.ContainingObject.GlobalName}){ssb.FullObject}).{x.MemberIdentifier}";
             return ssb.ScopeFullObject(name);
         }
         else
@@ -4090,13 +4199,12 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
     {
         if ((x.RefFieldDelegate ?? x.BackingFieldDelegate) is { } accessor)
         {
-            var prefix = info.GeneratingStaticMethod ? (this.RegionalName + ".") : string.Empty;
-            return $"{prefix}{accessor}({this.InModifierIfStruct}{sourceObject})";
+            return $"{accessor}({this.InModifierIfStruct}{sourceObject})";
         }
         else if (x.ObjectFlags.HasFlag(TinyhandObjectFlags.HiddenMember) &&
             x.ContainingObject is not null)
         {// ((BaseClass)v).Member
-            return $"(({x.ContainingObject.FullName}){sourceObject}).{x.MemberIdentifier}";
+            return $"(({x.ContainingObject.GlobalName}){sourceObject}).{x.MemberIdentifier}";
         }
         else
         {// v.Member
@@ -4121,7 +4229,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         if (x.ObjectFlags.HasFlag(TinyhandObjectFlags.HiddenMember) &&
             x.ContainingObject is not null)
         {// ((BaseClass)v).Member
-            return $"(({x.ContainingObject.FullName}){sourceObject}).{x.SimpleNameOrAddedProperty}";
+            return $"(({x.ContainingObject.GlobalName}){sourceObject}).{x.SimpleNameOrAddedProperty}";
         }
         else
         {// v.Member
@@ -4175,11 +4283,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                     assignment.RefValue(x.ObjectFlags.HasFlag(TinyhandObjectFlags.ReuseInstanceTarget));
                     if (x.HasNullableAnnotation || withNullable.Object.Kind.IsValueType() || x.TypeObject?.IsTypeParameterWithValueTypeConstraint() == true)
                     {// T?
-                        ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.FullName}>().Deserialize(ref reader, ref vd, options);");
+                        ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>().Deserialize(ref reader, ref vd, options);");
                     }
                     else
                     {// T
-                        ssb.AppendLine($"var f = options.Resolver.GetFormatter<{withNullable.Object.FullName}>();");
+                        ssb.AppendLine($"var f = options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>();");
                         ssb.AppendLine($"f.Deserialize(ref reader, ref vd!, options);");
                         ssb.AppendLine($"vd ??= f.Reconstruct(options);");
                     }
@@ -4220,7 +4328,10 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
             }*/
 
-            this.GenerateJournal_SetParent(ssb, x, destObject, ref count);
+            using (var storage = ssb.ScopeFullObject(x.RefFieldDelegate is null ? ssb.FullObject : this.GetStorageName(info, destObject, x)))
+            {// The member may be inaccessible.
+                this.GenerateJournal_SetParent(ssb, x, destObject, ref count);
+            }
         }
     }
 
@@ -4267,11 +4378,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                     assignment.RefValue(x.ObjectFlags.HasFlag(TinyhandObjectFlags.ReuseInstanceTarget));
                     if (x.HasNullableAnnotation || withNullable.Object.Kind.IsValueType() || x.TypeObject?.IsTypeParameterWithValueTypeConstraint() == true)
                     {// T?
-                        ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.FullName}>().Deserialize(ref reader, ref vd, options);");
+                        ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>().Deserialize(ref reader, ref vd, options);");
                     }
                     else
                     {// T
-                        ssb.AppendLine($"var f = options.Resolver.GetFormatter<{withNullable.Object.FullName}>();");
+                        ssb.AppendLine($"var f = options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>();");
                         ssb.AppendLine($"f.Deserialize(ref reader, ref vd!, options);");
                         ssb.AppendLine($"vd ??= f.Reconstruct(options);");
                     }
@@ -4384,10 +4495,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             return;
         }
 
+        var sourceObject = ssb.FullObject;
         ValueAssignment assignment = new(ssb, info, this, x) { ReleasedLock = this.RequiresLockRelease(x) ? TinyhandBody.LockObjectVariable : null };
-        using (var c = ssb.ScopeObject(x.SimpleNameOrAddedProperty))
+        using (var c = this.ScopeMember(ssb, x))
         {
-            var originalName = ssb.FullObject;
+            var originalName = x.RefFieldDelegate is null ? ssb.FullObject : this.GetStorageName(info, sourceObject, x); // The member may be inaccessible.
             if (x.IsDefaultable)
             {
                 using (var conditionDeserialized = ssb.ScopeBrace($"if ({this.GetMissingStringKeyCondition(reconstructIndex)})"))
@@ -4461,7 +4573,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
 
                 assignment.Start(false, true);
-                ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{withNullable.FullNameWithNullable}>().Clone({sourceObject}, options)!;");
+                ssb.AppendLine($"{ssb.FullObject} = options.Resolver.GetFormatter<{withNullable.GlobalNameWithNullable}>().Clone({sourceObject}, options)!;");
                 assignment.End(true);
             }
         }
@@ -4501,7 +4613,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
 
             ssb.AppendLine("while (numberOfData-- > 0) reader.Skip();");
 
-            this.GenerateReconstructRemaining(ssb, info);
+            // this.GenerateReconstructRemaining(ssb, info);
 
             this.Generate_CallbackMethod(ssb, CallbackKind.OnDeserialized); // CallbackMethodCode
         }
@@ -4574,30 +4686,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
 
             this.Generate_CallbackMethod(ssb, CallbackKind.OnDeserializing); // CallbackMethodCode
-            using (var loop = ssb.ScopeBrace("while (numberOfData-- > 0)"))
-            {
-                var context = new VisceralTrieString<TinyhandObject>.VisceralTrieContext(
-                    ssb,
-                    (ctx, obj, node) =>
-                    {
-                        using (ssb.ScopeBrace("if (options.Security.RejectDuplicateKeys)"))
-                        {
-                            var flag = this.StringTrie.NodeList.Count <= 64 ? "seenKeys" : $"seenKeys[{node.Index / 64}]";
-                            var mask = 1UL << (node.Index % 64);
-                            ssb.AppendLine($"if (({flag} & {mask}UL) != 0) throw new TinyhandException(\"Duplicate object member key.\");");
-                            ssb.AppendLine($"{flag} |= {mask}UL;");
-                        }
-
-                        if (node.SubIndex >= 0)
-                        {
-                            ssb.AppendLine($"{this.GetStringKeyFlag(node.SubIndex)} |= {1UL << (node.SubIndex % 64)}UL;");
-                        }
-
-                        obj?.GenerateDeserializeCore2(ssb, info, node.Member);
-                    });
-
-                this.StringTrie.Generate(context);
-            }
+            this.GenerateDeserializerStringKey_Loop(ssb, info, this.StringTrie);
 
             // Reconstruct
             if (this.StringTrieReconstructNumber > 0)
@@ -4614,7 +4703,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
             }
 
-            this.GenerateReconstructRemaining(ssb, info);
+            // this.GenerateReconstructRemaining(ssb, info);
 
             this.Generate_CallbackMethod(ssb, CallbackKind.OnDeserialized); // CallbackMethodCode
         }
@@ -4627,6 +4716,57 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             }
 
             ssb.AppendLine("reader.Depth--;");
+        }
+    }
+
+    private void GenerateDeserializerStringKey_Loop(ScopingStringBuilder ssb, GenerationContext info, VisceralTrieString<TinyhandObject> trie)
+    {
+        if (trie.NodeList.Count == 0)
+        {
+            ssb.AppendLine("while (numberOfData-- > 0) { reader.ReadStringSpan(); reader.Skip(); }");
+            return;
+        }
+
+        ssb.AppendLine("var rejectDuplicateKeys = options.Security.RejectDuplicateKeys;");
+        ssb.AppendLine("if (numberOfData-- <= 0) goto KeyEnd;");
+        foreach (var x in trie.NodeList)
+        {// The serializer writes the keys in this order, so the next key is expected here. Another key is searched.
+            ssb.AppendLine($"if (!reader.TryReadKey({EncodeStringKey(x.Name!)})) goto KeySearch;");
+            ssb.AppendLine($"Key{x.Index}:", false);
+            using (ssb.ScopeBrace("if (rejectDuplicateKeys)"))
+            {
+                var flag = trie.NodeList.Count <= 64 ? "seenKeys" : $"seenKeys[{x.Index / 64}]";
+                var mask = 1UL << (x.Index % 64);
+                ssb.AppendLine($"if (({flag} & {mask}UL) != 0) throw new TinyhandException(\"Duplicate object member key.\");");
+                ssb.AppendLine($"{flag} |= {mask}UL;");
+            }
+
+            if (x.SubIndex >= 0)
+            {
+                ssb.AppendLine($"{this.GetStringKeyFlag(x.SubIndex)} |= {1UL << (x.SubIndex % 64)}UL;");
+            }
+
+            trie.BaseObject?.GenerateDeserializeCore2(ssb, info, x.Member);
+            ssb.AppendLine("if (numberOfData-- <= 0) goto KeyEnd;");
+        }
+
+        ssb.AppendLine("KeySearch:", false);
+        using (ssb.ScopeBrace("switch (FindKey(reader.ReadStringSpan()))"))
+        {
+            foreach (var x in trie.NodeList)
+            {
+                ssb.AppendLine($"case {x.Index}: goto Key{x.Index};");
+            }
+
+            ssb.AppendLine("default: reader.Skip(); break;");
+        }
+
+        ssb.AppendLine("if (numberOfData-- > 0) goto KeySearch;");
+        ssb.AppendLine("KeyEnd:;", false);
+        ssb.AppendLine();
+        using (ssb.ScopeBrace("static int FindKey(ReadOnlySpan<byte> utf8)"))
+        {
+            trie.GenerateSearch(new(ssb, (ctx, obj, node) => ssb.AppendLine($"return {node.Index};")) { FallbackStatement = "return -1;" });
         }
     }
 
@@ -4650,8 +4790,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         if (x.RefFieldDelegate is not null)
         {// Ref field or getter delegate
             v1 = ssb.ScopeBrace(string.Empty);
-            var prefix = info.GeneratingStaticMethod ? (this.RegionalName + ".") : string.Empty;
-            ssb.AppendLine($"var vd = {prefix}{x.RefFieldDelegate}({ssb.FullObject});");
+            ssb.AppendLine($"var vd = {x.RefFieldDelegate}({ssb.FullObject});");
             v2 = ssb.ScopeFullObject("vd");
         }
         else
@@ -4668,18 +4807,11 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 string equalExpression;
                 if (x.DefaultValue == "[]")
                 {
-                    if (withNullable.Nullable == Arc.Visceral.NullableAnnotation.Annotated)
-                    {
-                        equalExpression = "?.Length == 0";
-                    }
-                    else
-                    {
-                        equalExpression = ".Length == 0";
-                    }
+                    equalExpression = " is { Length: 0 }"; // A null array is written as nil.
                 }
                 else
                 {
-                    equalExpression = $" == {x.DefaultValue}";
+                    equalExpression = x.DefaultValue.TrimEnd('!') is "null" or "default" ? " is null" : $" == {x.DefaultValue}"; // The type can have its own operators.
                 }
 
                 using (var scopeDefault = ssb.ScopeBrace($"if ({ssb.FullObject}{equalExpression})"))
@@ -4702,7 +4834,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
                 }
                 else if (withNullable.Object.MethodCondition_CanSkipSerialization == MethodImplementationKind.ExplicitlyDeclared)
                 {
-                    using (var scopeDefault = ssb.ScopeBrace($"if ((({defaultInterface.FullName}){ssb.FullObject}{withNullable.Object.QuestionMarkIfReferenceType}).{TinyhandBody.CanSkipSerializationMethod}() == true)"))
+                    using (var scopeDefault = ssb.ScopeBrace($"if ((({defaultInterface.GlobalName}{withNullable.Object.QuestionMarkIfReferenceType}){ssb.FullObject}){withNullable.Object.QuestionMarkIfReferenceType}.{TinyhandBody.CanSkipSerializationMethod}() == true)"))
                     {
                         ssb.AppendLine($"if (!options.IsSignatureMode) writer.WriteNil();");
                     }
@@ -4748,12 +4880,12 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
             {// Formatter
                 if (x.HasNullableAnnotation)
                 {
-                    ssb.AppendLine($"if ({ssb.FullObject} == null) writer.WriteNil();");
-                    ssb.AppendLine($"else options.Resolver.GetFormatter<{withNullable.Object.FullName}>().Serialize(ref writer, {ssb.FullObject}, options);");
+                    ssb.AppendLine($"if ({ssb.FullObject} is null) writer.WriteNil();");
+                    ssb.AppendLine($"else options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>().Serialize(ref writer, {ssb.FullObject}, options);");
                 }
                 else
                 {
-                    ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.FullName}>().Serialize(ref writer, {ssb.FullObject}, options);");
+                    ssb.AppendLine($"options.Resolver.GetFormatter<{withNullable.Object.GlobalName}>().Serialize(ref writer, {ssb.FullObject}, options);");
                 }
             }
         }
@@ -4928,16 +5060,7 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         var skipDefaultValue = this.SkipDefaultValues;
         foreach (var x in this.StringTrie.NodeList)
         {
-            // Include the MessagePack header in the constant span to write each key in one operation.
-            var utf8 = Encoding.UTF8.GetBytes(x.Name!);
-            var header = utf8.Length < 32
-                ? new byte[] { (byte)(0xa0 | utf8.Length) }
-                : utf8.Length <= byte.MaxValue
-                    ? new byte[] { 0xd9, (byte)utf8.Length }
-                    : utf8.Length <= ushort.MaxValue
-                        ? new byte[] { 0xda, (byte)(utf8.Length >> 8), (byte)utf8.Length }
-                        : new byte[] { 0xdb, (byte)(utf8.Length >> 24), (byte)(utf8.Length >> 16), (byte)(utf8.Length >> 8), (byte)utf8.Length };
-            ssb.AppendLine($"writer.WriteRaw([{string.Join(", ", header.Concat(utf8))}]);");
+            ssb.AppendLine($"writer.WriteRaw({EncodeStringKey(x.Name!)});");
             if (x.Member is not null)
             {
                 this.GenerateSerializerKey(ssb, info, x.Member, skipDefaultValue, convertToStringMode, false);
@@ -4945,30 +5068,46 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         }
     }
 
-    internal void GenerateStringKeyFields(ScopingStringBuilder ssb, GenerationContext info)
+    /// <summary>
+    /// Creates a constant span with a key and its MessagePack header, so that the key is written or compared in one operation.
+    /// </summary>
+    private static string EncodeStringKey(string name)
     {
-        /*if (this.StringTrie == null || this.StringTrie.NodeList.Count == 0)
-        {
-            return;
-        }
-
-        ssb.AppendLine();
-        foreach (var x in this.StringTrie.NodeList)
-        {
-            if (x.Utf8Name == null)
-            {
-                continue;
-            }
-
-            ssb.Append($"private static ReadOnlySpan<byte> {x.Identifier} => new byte[] {{ ");
-            foreach (var y in x.Utf8Name)
-            {
-                ssb.Append($"{y}, ", false);
-            }
-
-            ssb.Append("};\r\n", false);
-        }*/
+        var utf8 = Encoding.UTF8.GetBytes(name);
+        var header = utf8.Length < 32
+            ? new byte[] { (byte)(0xa0 | utf8.Length) }
+            : utf8.Length <= byte.MaxValue
+                ? new byte[] { 0xd9, (byte)utf8.Length }
+                : utf8.Length <= ushort.MaxValue
+                    ? new byte[] { 0xda, (byte)(utf8.Length >> 8), (byte)utf8.Length }
+                    : new byte[] { 0xdb, (byte)(utf8.Length >> 24), (byte)(utf8.Length >> 16), (byte)(utf8.Length >> 8), (byte)utf8.Length };
+        return $"[{string.Join(", ", header.Concat(utf8))}]";
     }
+
+    // internal void GenerateStringKeyFields(ScopingStringBuilder ssb, GenerationContext info)
+    // {
+    //     /*if (this.StringTrie == null || this.StringTrie.NodeList.Count == 0)
+    //     {
+    //         return;
+    //     }
+    //
+    //     ssb.AppendLine();
+    //     foreach (var x in this.StringTrie.NodeList)
+    //     {
+    //         if (x.Utf8Name == null)
+    //         {
+    //             continue;
+    //         }
+    //
+    //         ssb.Append($"private static ReadOnlySpan<byte> {x.Identifier} => new byte[] {{ ");
+    //         foreach (var y in x.Utf8Name)
+    //         {
+    //             ssb.Append($"{y}, ", false);
+    //         }
+    //
+    //         ssb.Append("};\r\n", false);
+    //     }*/
+    // }
 
     internal bool HasITinyhandSerializeConstraint()
     {
@@ -5003,6 +5142,20 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
         return true;
     }
 
+    private static readonly SymbolDisplayFormat PartialPropertyTypeFormat = SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
+        SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers | SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    private static string GetPartialModifiers(IPropertySymbol property)
+    {
+        var modifiers = property.DeclaringSyntaxReferences.Any(x => x.GetSyntax() is PropertyDeclarationSyntax p && p.Modifiers.Any(SyntaxKind.NewKeyword)) ? "new " : string.Empty;
+        if (property.IsSealed)
+        {
+            modifiers += "sealed ";
+        }
+
+        return modifiers + (property.IsOverride ? "override " : property.IsVirtual ? "virtual " : string.Empty);
+    }
+
     private bool IsPartialProperty
         => this.symbol is IPropertySymbol ps && ps.IsPartialDefinition;
 
@@ -5016,8 +5169,13 @@ this.Body.CoderResolver.IsCoderOrFormatterAvailable(this.TypeObjectWithNullable)
     private string AddedPropertyOrPartialProperty
         => this.IsPartialProperty ? this.MemberIdentifier : ToIdentifier(this.KeyAttribute?.PropertyName ?? string.Empty);
 
-    private static string ToIdentifier(string name)
-        => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
+    private static string ToIdentifier(string name) => VisceralHelper.ToIdentifier(name);
+
+    /// <summary>
+    /// Gets a value indicating whether the method can be called without arguments from the generated code.
+    /// </summary>
+    internal bool IsCallbackMethod
+        => this.symbol is IMethodSymbol { IsStatic: false, IsGenericMethod: false, Parameters.IsEmpty: true, ExplicitInterfaceImplementations.IsEmpty: true };
 
     private bool IsStructuralTarget
     {
