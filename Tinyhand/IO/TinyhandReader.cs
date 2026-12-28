@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Unicode;
 using Arc;
@@ -47,6 +48,27 @@ public ref partial struct TinyhandReader
     private int length;
     private ref DeserializationBudget budget; // A null reference if the reader is unrestricted.
     private bool validateStringValues;
+
+    // Index: the code. The size of a value whose size depends only on its code, or zero for the other values.
+    private static ReadOnlySpan<byte> FixedSizes =>
+    [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x00
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x10
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x20
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x30
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x40
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x50
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x60
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x70
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x80
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x90
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xA0
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xB0
+        1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 5, 9, 2, 3, 5, 9, // 0xC0
+        2, 3, 5, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xD0
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0xE0
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0xF0
+    ];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TinyhandReader"/> struct without limits.
@@ -232,9 +254,14 @@ public ref partial struct TinyhandReader
 
             pending--;
             var code = this.b;
-            if (unchecked((sbyte)code) >= MessagePackRange.MinFixNegativeInt)
-            {
-                this.Advance(1);
+            var size = FixedSizes[code];
+            if (size != 0)
+            {// Nil, a boolean, or a number
+                if (!this.TryAdvance(size))
+                {
+                    return false;
+                }
+
                 continue;
             }
 
@@ -269,29 +296,6 @@ public ref partial struct TinyhandReader
             bool success;
             switch (code)
             {
-                case MessagePackCode.Nil:
-                case MessagePackCode.True:
-                case MessagePackCode.False:
-                    success = this.TryAdvance(1);
-                    break;
-                case MessagePackCode.Int8:
-                case MessagePackCode.UInt8:
-                    success = this.TryAdvance(2);
-                    break;
-                case MessagePackCode.Int16:
-                case MessagePackCode.UInt16:
-                    success = this.TryAdvance(3);
-                    break;
-                case MessagePackCode.Int32:
-                case MessagePackCode.UInt32:
-                case MessagePackCode.Float32:
-                    success = this.TryAdvance(5);
-                    break;
-                case MessagePackCode.Int64:
-                case MessagePackCode.UInt64:
-                case MessagePackCode.Float64:
-                    success = this.TryAdvance(9);
-                    break;
                 case MessagePackCode.Map16:
                 case MessagePackCode.Map32:
                     success = this.TryReadMapHeader(out int pairs);
@@ -401,16 +405,15 @@ public ref partial struct TinyhandReader
     /// <returns>The number of elements.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is not an array.</exception>
     /// <exception cref="EndOfStreamException">The remaining data is too small for the elements.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadArrayHeader()
     {
-        ThrowInsufficientBufferUnless(this.TryReadArrayHeader(out int count));
+        if (this.TryReadFixArrayHeader(out var count))
+        {
+            return count;
+        }
 
-        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
-        // We allow for each primitive to be the minimal 1 byte in size.
-        // Formatters that know each element is larger can optionally add a stronger check.
-        ThrowInsufficientBufferUnless((uint)count <= (uint)this.Remaining);
-
-        return count;
+        return this.ReadArrayHeaderSlow();
     }
 
     /// <summary>
@@ -437,16 +440,15 @@ public ref partial struct TinyhandReader
     /// <returns>The number of pairs.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is not a map.</exception>
     /// <exception cref="EndOfStreamException">The remaining data is too small for the pairs.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadMapHeader()
     {
-        ThrowInsufficientBufferUnless(this.TryReadMapHeader(out int count));
+        if (this.TryReadFixMapHeader(out var count))
+        {
+            return count;
+        }
 
-        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
-        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
-        // Formatters that know each element is larger can optionally add a stronger check.
-        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
-
-        return count;
+        return this.ReadMapHeaderSlow();
     }
 
     /// <summary>
@@ -455,16 +457,15 @@ public ref partial struct TinyhandReader
     /// <returns>The number of pairs.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is neither a map nor an empty array.</exception>
     /// <exception cref="EndOfStreamException">The remaining data is too small for the pairs.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadMapHeaderOrEmptyArray()
     {
-        ThrowInsufficientBufferUnless(this.TryReadMapHeaderOrEmptyArray(out int count));
+        if (this.TryReadFixMapHeader(out var count))
+        {
+            return count;
+        }
 
-        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
-        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
-        // Formatters that know each element is larger can optionally add a stronger check.
-        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
-
-        return count;
+        return this.ReadMapHeaderOrEmptyArraySlow();
     }
 
     /// <summary>
@@ -869,7 +870,7 @@ public ref partial struct TinyhandReader
     {
         if (this.TryReadFixStringSpan(out var span))
         {
-            return Encoding.UTF8.GetString(span);
+            return CreateShortString(span);
         }
 
         return this.ReadStringSlow();
@@ -1193,6 +1194,103 @@ public ref partial struct TinyhandReader
             expected);
     }
 
+    /// <summary>
+    /// Creates a string from less than 32 bytes. ASCII text is converted here, because the general decoder costs more than the conversion of a short string.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static string CreateShortString(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && IsShortAscii(utf8))
+        {
+            return string.Create(utf8.Length, utf8, static (destination, source) => WidenShortAscii(source, destination));
+        }
+
+        return Encoding.UTF8.GetString(utf8);
+    }
+
+    /// <summary>
+    /// Determines whether 1 to 32 bytes are ASCII text. The first and the last part overlap unless they cover the text exactly.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsShortAscii(ReadOnlySpan<byte> utf8)
+    {
+        ref var source = ref MemoryMarshal.GetReference(utf8);
+        var length = utf8.Length;
+        if (length >= 16)
+        {
+            var bytes = Vector128.LoadUnsafe(ref source) | Vector128.LoadUnsafe(ref source, (nuint)(length - 16));
+            return (bytes & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero;
+        }
+        else if (length >= 8)
+        {
+            var bytes = Unsafe.ReadUnaligned<ulong>(ref source) | Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, length - 8));
+            return (bytes & 0x8080_8080_8080_8080) == 0;
+        }
+        else if (length >= 4)
+        {
+            var bytes = Unsafe.ReadUnaligned<uint>(ref source) | Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, length - 4));
+            return (bytes & 0x8080_8080) == 0;
+        }
+        else
+        {// 1 to 3 bytes: the first, the middle and the last one.
+            return ((source | Unsafe.Add(ref source, length >> 1) | Unsafe.Add(ref source, length - 1)) & 0x80) == 0;
+        }
+    }
+
+    /// <summary>
+    /// Converts 1 to 32 bytes of ASCII text to characters. The first and the last part overlap unless they cover the text exactly.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WidenShortAscii(ReadOnlySpan<byte> ascii, Span<char> characters)
+    {
+        ref var source = ref MemoryMarshal.GetReference(ascii);
+        ref var destination = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(characters));
+        var length = ascii.Length;
+        if (length >= 16)
+        {
+            var (first8, second8) = Vector128.Widen(Vector128.LoadUnsafe(ref source));
+            var (third8, last8) = Vector128.Widen(Vector128.LoadUnsafe(ref source, (nuint)(length - 16)));
+            first8.StoreUnsafe(ref destination);
+            second8.StoreUnsafe(ref destination, 8);
+            third8.StoreUnsafe(ref destination, (nuint)(length - 16));
+            last8.StoreUnsafe(ref destination, (nuint)(length - 8));
+        }
+        else if (length >= 8)
+        {
+            var first = Unsafe.ReadUnaligned<ulong>(ref source);
+            var last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, length - 8));
+            var (first8, last8) = Vector128.Widen(Vector128.Create(first, last).AsByte());
+            first8.StoreUnsafe(ref destination);
+            last8.StoreUnsafe(ref destination, (nuint)(length - 8));
+        }
+        else if (length >= 4)
+        {
+            var first = Unsafe.ReadUnaligned<uint>(ref source);
+            var last = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, length - 4));
+            var wide = Vector128.WidenLower(Vector128.CreateScalarUnsafe(first | ((ulong)last << 32)).AsByte()).AsUInt64();
+            Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref destination), wide.ToScalar());
+            Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref destination, length - 4)), wide.GetElement(1));
+        }
+        else
+        {// 1 to 3 bytes: the first, the middle and the last one.
+            destination = source;
+            Unsafe.Add(ref destination, length >> 1) = Unsafe.Add(ref source, length >> 1);
+            Unsafe.Add(ref destination, length - 1) = Unsafe.Add(ref source, length - 1);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AdvanceUnchecked(int count)
+    {// The caller checks that the bytes are available.
+        this.remaining -= count;
+        this.b = ref Unsafe.Add(ref this.b, count);
+    }
+
     private readonly void ValidateStringPayload(scoped ReadOnlySpan<byte> span)
     {
         if (this.validateStringValues && !Utf8.IsValid(span))
@@ -1264,6 +1362,87 @@ public ref partial struct TinyhandReader
 
         span = default;
         return false;
+    }
+
+    /// <summary>
+    /// Reads the header of an array with less than 16 elements, which is the most frequent case, if the remaining data can contain the elements.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadFixArrayHeader(out int count)
+    {
+        if (this.remaining > 0)
+        {
+            count = this.b - MessagePackCode.MinFixArray;
+            if ((uint)count <= 0xF && count < this.remaining)
+            {
+                this.AdvanceUnchecked(1);
+                this.ReserveCollection(count, false);
+                return true;
+            }
+        }
+
+        count = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the header of a map with less than 16 pairs, which is the most frequent case, if the remaining data can contain the pairs.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadFixMapHeader(out int count)
+    {
+        if (this.remaining > 0)
+        {
+            count = this.b - MessagePackCode.MinFixMap;
+            if ((uint)count <= 0xF && (count * 2) < this.remaining)
+            {
+                this.AdvanceUnchecked(1);
+                this.ReserveCollection(count, true);
+                return true;
+            }
+        }
+
+        count = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadArrayHeaderSlow()
+    {
+        ThrowInsufficientBufferUnless(this.TryReadArrayHeader(out int count));
+
+        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
+        // We allow for each primitive to be the minimal 1 byte in size.
+        // Formatters that know each element is larger can optionally add a stronger check.
+        ThrowInsufficientBufferUnless((uint)count <= (uint)this.Remaining);
+
+        return count;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadMapHeaderSlow()
+    {
+        ThrowInsufficientBufferUnless(this.TryReadMapHeader(out int count));
+
+        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
+        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
+        // Formatters that know each element is larger can optionally add a stronger check.
+        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
+
+        return count;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadMapHeaderOrEmptyArraySlow()
+    {
+        ThrowInsufficientBufferUnless(this.TryReadMapHeaderOrEmptyArray(out int count));
+
+        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
+        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
+        // Formatters that know each element is larger can optionally add a stronger check.
+        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
+
+        return count;
     }
 
     private bool TrySkipPayload(int length, bool text)
