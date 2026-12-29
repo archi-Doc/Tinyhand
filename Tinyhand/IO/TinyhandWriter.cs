@@ -158,9 +158,15 @@ public ref struct TinyhandWriter
     /// </summary>
     public long Written => this.writer.Written;
 
+    // Debug: a span of constants (except bytes) allocates 72 bytes with every access if the code is not optimized, so the tables are arrays. The tests check that nothing is allocated.
+    // Release: the span is a constant address, which is faster than an array.
     // Index: the number of leading zeros as a 64-bit value; for a negative value 64 + the number of leading zeros of ~value.
     // Values that fit in one byte are written before the table is used, so their entries are only placeholders.
+#if DEBUG
+    private static readonly uint[] IntegerFormats =
+#else
     private static ReadOnlySpan<uint> IntegerFormats =>
+#endif
     [
         U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, // 0 to 31: 33 to 64 bits
         U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64,
@@ -175,28 +181,44 @@ public ref struct TinyhandWriter
     ];
 
     // Index: the number of leading zeros as a 32-bit value. 0 to 15: 17 to 32 bits, 16 to 23: 9 to 16 bits, 24 to 32: 0 to 8 bits.
+#if DEBUG
+    private static readonly uint[] ArrayHeaderFormats =
+#else
     private static ReadOnlySpan<uint> ArrayHeaderFormats =>
+#endif
     [
         A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32,
         A16, A16, A16, A16, A16, A16, A16, A16,
         A16, A16, A16, A16, A16, A16, A16, A16, A16,
     ];
 
+#if DEBUG
+    private static readonly uint[] MapHeaderFormats =
+#else
     private static ReadOnlySpan<uint> MapHeaderFormats =>
+#endif
     [
         M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32,
         M16, M16, M16, M16, M16, M16, M16, M16,
         M16, M16, M16, M16, M16, M16, M16, M16, M16,
     ];
 
+#if DEBUG
+    private static readonly uint[] StringHeaderFormats =
+#else
     private static ReadOnlySpan<uint> StringHeaderFormats =>
+#endif
     [
         S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32,
         S16, S16, S16, S16, S16, S16, S16, S16,
         S8, S8, S8, S8, S8, S8, S8, S8, S8,
     ];
 
+#if DEBUG
+    private static readonly uint[] ExtensionHeaderFormats =
+#else
     private static ReadOnlySpan<uint> ExtensionHeaderFormats =>
+#endif
     [
         E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32,
         E16, E16, E16, E16, E16, E16, E16, E16,
