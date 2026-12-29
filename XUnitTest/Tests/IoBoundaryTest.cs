@@ -600,6 +600,102 @@ public class IoBoundaryTest
         return result;
     }
 
+    [Fact]
+    public void StringsMatchTheRuntimeEncoding()
+    {// The writer and the reader convert most strings themselves: ASCII text, text with 2 or 3 bytes per character, and mixtures.
+        var random = new Random(20261229);
+        var buffer = new byte[16384];
+        var chars = new char[3100];
+
+        // Uniform text of every length around the limits of the vector loops, with and without one different character.
+        int[] kinds = [0x61, 0xE9, 0x436, 0x3042, 0x65E5, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF];
+        foreach (var kind in kinds)
+        {
+            for (var length = 0; length <= 1030; length = length == 70 ? 185 : (length == 200 ? 1018 : length + 1))
+            {
+                chars.AsSpan(0, length).Fill((char)kind);
+                Check(new string(chars, 0, length), buffer);
+                foreach (var other in kinds)
+                {
+                    if (length > 0)
+                    {
+                        var index = random.Next(length);
+                        chars[index] = (char)other;
+                        Check(new string(chars, 0, length), buffer);
+                        chars[index] = (char)kind;
+                    }
+                }
+            }
+        }
+
+        for (var i = 0; i < 30_000; i++)
+        {
+            var length = random.Next(4) == 0 ? random.Next(0, 400) : (random.Next(50) == 0 ? random.Next(400, 3000) : random.Next(0, 40)); // Long text uses other paths.
+            var set = random.Next(4);
+            for (var k = 0; k < length; k++)
+            {
+                var t = random.Next(set == 0 ? 40 : 8);
+                if (set == 2)
+                {
+                    t = random.Next(12) == 0 ? t : (random.Next(6) == 0 ? 3 : 1);
+                }
+                else if (set == 3)
+                {
+                    t = random.Next(12) == 0 ? t : 0;
+                }
+
+                chars[k] = t switch
+                {
+                    0 => (char)random.Next(0x80, 0x800),
+                    1 => (char)random.Next(0x800, 0xD800),
+                    2 => (char)random.Next(0xD800, 0xE000), // Surrogates, mostly invalid.
+                    3 => (char)random.Next(0xE000, 0x10000),
+                    _ => (char)random.Next(0, 0x80),
+                };
+            }
+
+            var text = new string(chars, 0, length);
+            Check(text, buffer);
+
+            // Invalid UTF-8 is replaced as Encoding.UTF8 does it.
+            var bytes = Encoding.UTF8.GetBytes(text);
+            if (bytes.Length > 0)
+            {
+                switch (random.Next(4))
+                {
+                    case 0: bytes[random.Next(bytes.Length)] = (byte)random.Next(256); break;
+                    case 1: bytes = bytes.AsSpan(0, random.Next(bytes.Length)).ToArray(); break;
+                    case 2: bytes[random.Next(bytes.Length)] = (byte)(random.Next(2) == 0 ? 0xE0 : 0xED); break;
+                    default: random.NextBytes(bytes); break;
+                }
+            }
+
+            var writer = new TinyhandWriter(buffer);
+            writer.WriteString(bytes);
+            writer.FlushAndGetReadOnlySpan(out var written, out _);
+            var reader = new TinyhandReader(written);
+            Assert.Equal(Encoding.UTF8.GetString(bytes), reader.ReadString());
+            Assert.True(reader.End);
+            writer.Dispose();
+        }
+
+        static void Check(string text, byte[] buffer)
+        {
+            var expected = Encoding.UTF8.GetBytes(text);
+            var writer = new TinyhandWriter(buffer);
+            writer.Write(text);
+            writer.FlushAndGetReadOnlySpan(out var written, out _);
+            var reader = new TinyhandReader(written);
+            Assert.True(reader.ReadStringSpan().SequenceEqual(expected));
+            Assert.True(reader.End);
+
+            reader = new TinyhandReader(written);
+            Assert.Equal(Encoding.UTF8.GetString(expected), reader.ReadString());
+            Assert.True(reader.End);
+            writer.Dispose();
+        }
+    }
+
     private static BigInteger Decode(byte[] bytes, int target)
     {
         var reader = new TinyhandReader(bytes);

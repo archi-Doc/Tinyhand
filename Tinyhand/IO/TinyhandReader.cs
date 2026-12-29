@@ -8,6 +8,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Text;
 using System.Text.Unicode;
 using Arc;
@@ -43,6 +44,8 @@ namespace Tinyhand.IO;
 /// </example>
 public ref partial struct TinyhandReader
 {
+    private const int MaxAsciiLoopLength = 192; // The number of bytes up to which ASCII text is converted with the loop of this type. The runtime is faster for longer text.
+
     private ref byte b;
     private int remaining;
     private int length;
@@ -1109,7 +1112,7 @@ public ref partial struct TinyhandReader
             this.ReservePayload(length, true);
             var span = this.ReadRaw(length);
             this.ValidateStringPayload(span);
-            return Encoding.UTF8.GetString(span);
+            return CreateString(span);
         }
 
         return this.ReadString();
@@ -1224,7 +1227,214 @@ public ref partial struct TinyhandReader
             return string.Create(utf8.Length, utf8, static (destination, source) => WidenShortAscii(source, destination));
         }
 
-        return Encoding.UTF8.GetString(utf8);
+        return DecodeString(utf8);
+    }
+
+    /// <summary>
+    /// Creates a string from UTF-8 text of any length.
+    /// </summary>
+    private static string CreateString(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.Length <= MessagePackRange.MaxFixStringLength)
+        {
+            return CreateShortString(utf8);
+        }
+
+        // Text is mostly ASCII. Testing it and widening the bytes takes less time than the general decoder, which counts the characters first.
+        if (utf8.Length <= MaxAsciiLoopLength && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            // 16 bytes at a time. The last part overlaps the previous one unless the length is a multiple of 16.
+            ref var source = ref MemoryMarshal.GetReference(utf8);
+            var last = (nuint)(utf8.Length - 16);
+            var bits = Vector128.LoadUnsafe(ref source, last);
+            for (nuint i = 0; i < last; i += 16)
+            {
+                bits |= Vector128.LoadUnsafe(ref source, i);
+            }
+
+            if ((bits & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero)
+            {
+                return string.Create(utf8.Length, utf8, static (characters, ascii) =>
+                {
+                    ref var source = ref MemoryMarshal.GetReference(ascii);
+                    ref var destination = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(characters));
+                    var last = (nuint)(ascii.Length - 16);
+                    for (nuint i = 0; i < last; i += 16)
+                    {
+                        var (lower, upper) = Vector128.Widen(Vector128.LoadUnsafe(ref source, i));
+                        lower.StoreUnsafe(ref destination, i);
+                        upper.StoreUnsafe(ref destination, i + 8);
+                    }
+
+                    var (lowerLast, upperLast) = Vector128.Widen(Vector128.LoadUnsafe(ref source, last));
+                    lowerLast.StoreUnsafe(ref destination, last);
+                    upperLast.StoreUnsafe(ref destination, last + 8);
+                });
+            }
+        }
+        else if (Ascii.IsValid(utf8))
+        {
+            return Encoding.Latin1.GetString(utf8);
+        }
+
+        return DecodeString(utf8);
+    }
+
+    /// <summary>
+    /// Decodes UTF-8 text that contains other characters than ASCII. Invalid bytes are replaced as <see cref="Encoding.UTF8"/> does it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [SkipLocalsInit]
+    private static string DecodeString(ReadOnlySpan<byte> utf8)
+    {
+        const int MaxStackLength = TinyhandConstants.StackallocThreshold;
+        const int MaxPooledLength = 64 * 1024;
+
+        if (utf8.Length > MaxPooledLength)
+        {
+            return Encoding.UTF8.GetString(utf8);
+        }
+
+        // The text is decoded in one pass on the stack, or in a pooled array, and then copied; the decoder of the runtime reads the text twice to count the characters first.
+        // Each UTF-8 byte produces at most one UTF-16 code unit, including the replacement of invalid bytes. The vector loop below stores 8 characters for 5.
+        char[]? pooled = null;
+        Span<char> characters = utf8.Length <= MaxStackLength ? stackalloc char[MaxStackLength + 8] : (pooled = ArrayPool<char>.Shared.Rent(utf8.Length + 8));
+        ref var source = ref MemoryMarshal.GetReference(utf8);
+        ref var destination = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(characters));
+        var position = 0;
+        var count = 0;
+        if (utf8.Length != 0 && (uint)(source - 0xC2) <= 0xEF - 0xC2)
+        {
+            // Text that starts with a character of 2 or 3 bytes, such as Russian or Japanese text, usually consists of such characters and a few ASCII characters.
+            // A character of 4 bytes, or one that is not valid, is left to the decoder of the runtime together with the rest of the text.
+            while (true)
+            {
+                if (Ssse3.IsSupported)
+                {
+                    // 5 characters of 3 bytes, or 8 characters of 2 bytes, at a time.
+                    // The first bytes 0xE0 and 0xED are not decoded here, because not every second byte is valid after them.
+                    const byte X = 0xFF;
+                    while (position + Vector128<byte>.Count <= utf8.Length)
+                    {
+                        var bytes = Vector128.LoadUnsafe(ref source, (nuint)position);
+                        var kinds = bytes & Vector128.Create(0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0x00);
+                        var first = bytes | Vector128.Create(0x00, X, X, 0x00, X, X, 0x00, X, X, 0x00, X, X, 0x00, X, X, X);
+                        if (kinds == Vector128.Create(0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0x00) &&
+                            (Vector128.Equals(first, Vector128.Create((byte)0xE0)) | Vector128.Equals(first, Vector128.Create((byte)0xED))) == Vector128<byte>.Zero)
+                        {
+                            // 1110aaaa 10bbbbbb 10cccccc -> aaaabbbb bbcccccc
+                            var upper = Ssse3.Shuffle(bytes, Vector128.Create(X, 0, X, 3, X, 6, X, 9, X, 12, X, X, X, X, X, X)).AsUInt16(); // aaaa in bits 8 to 11
+                            var lower = Ssse3.Shuffle(bytes, Vector128.Create(2, 1, 5, 4, 8, 7, 11, 10, 14, 13, X, X, X, X, X, X)).AsUInt16(); // bbbbbb in bits 8 to 13, cccccc in bits 0 to 5
+                            var decoded = (upper << 4) | ((lower >> 2) & Vector128.Create((ushort)0x0FC0)) | (lower & Vector128.Create((ushort)0x003F));
+                            decoded.StoreUnsafe(ref destination, (nuint)count);
+                            position += 15;
+                            count += 5;
+                            continue;
+                        }
+
+                        // 110aaaaa 10bbbbbb -> 00000aaa aabbbbbb. The first byte is the lower byte of a 16-bit value, and it is 0xC2 or more (bits 1 to 4 are not zero).
+                        var pairs = bytes.AsUInt16();
+                        if ((pairs & Vector128.Create((ushort)0xC0E0)) != Vector128.Create((ushort)0x80C0) ||
+                            Vector128.EqualsAny(pairs & Vector128.Create((ushort)0x001E), Vector128<ushort>.Zero))
+                        {
+                            break;
+                        }
+
+                        (((pairs & Vector128.Create((ushort)0x001F)) << 6) | ((pairs >> 8) & Vector128.Create((ushort)0x003F))).StoreUnsafe(ref destination, (nuint)count);
+                        position += 16;
+                        count += 8;
+                    }
+                }
+
+                if (source < 0xE0 && position + Vector128<byte>.Count <= utf8.Length)
+                {// Text of 2 bytes per character has a space after every few characters. The decoder of the runtime is faster for such a mixture.
+                    goto Runtime;
+                }
+
+                // Up to 8 characters one by one: the end of the text, or characters of different kinds. Then the loop above is tried again.
+                var limit = count + 8;
+                while (true)
+                {
+                    if (position >= utf8.Length)
+                    {
+                        goto Done;
+                    }
+
+                    if (count >= limit)
+                    {
+                        break;
+                    }
+
+                    uint b0 = Unsafe.Add(ref source, position);
+                    if (b0 < 0x80)
+                    {
+                        if (BitConverter.IsLittleEndian && position + sizeof(ulong) <= utf8.Length)
+                        {// 8 ASCII characters at once, such as a word or a number between Japanese characters.
+                            var block = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, position));
+                            if ((block & 0x8080_8080_8080_8080) == 0)
+                            {
+                                Vector128.WidenLower(Vector128.CreateScalarUnsafe(block).AsByte()).StoreUnsafe(ref destination, (nuint)count);
+                                count += sizeof(ulong);
+                                position += sizeof(ulong);
+                                continue;
+                            }
+                        }
+
+                        Unsafe.Add(ref destination, count++) = (ushort)b0;
+                        position++;
+                        continue;
+                    }
+
+                    uint b1;
+                    if (b0 < 0xE0)
+                    {// 2 bytes. 0x80 to 0xC1 are not valid as the first byte.
+                        if (b0 < 0xC2 || position + 2 > utf8.Length)
+                        {
+                            goto Runtime;
+                        }
+
+                        b1 = Unsafe.Add(ref source, position + 1);
+                        if ((b1 & 0xC0) != 0x80)
+                        {
+                            goto Runtime;
+                        }
+
+                        Unsafe.Add(ref destination, count++) = (ushort)(((b0 & 0x1F) << 6) | (b1 & 0x3F));
+                        position += 2;
+                        continue;
+                    }
+
+                    if (position + 3 > utf8.Length)
+                    {
+                        goto Runtime;
+                    }
+
+                    b1 = Unsafe.Add(ref source, position + 1);
+                    uint b2 = Unsafe.Add(ref source, position + 2);
+                    var c = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+                    if ((b0 & 0xF0) != 0xE0 || (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || c < 0x800 || c - 0xD800 < 0x800)
+                    {// Another kind of character, an overlong form, or a surrogate.
+                        goto Runtime;
+                    }
+
+                    Unsafe.Add(ref destination, count++) = (ushort)c;
+                    position += 3;
+                }
+            }
+        }
+
+    Runtime:
+        Utf8.ToUtf16(utf8.Slice(position), characters.Slice(count), out _, out var written);
+        count += written;
+
+    Done:
+        var text = new string(characters.Slice(0, count));
+        if (pooled is not null)
+        {
+            ArrayPool<char>.Shared.Return(pooled);
+        }
+
+        return text;
     }
 
     /// <summary>
@@ -1327,7 +1537,7 @@ public ref partial struct TinyhandReader
         var byteLength = this.GetStringLengthInBytes();
         var span = this.ReadRaw(byteLength);
         this.ValidateStringPayload(span);
-        var value = Encoding.UTF8.GetString(span);
+        var value = CreateString(span);
         return value;
     }
 

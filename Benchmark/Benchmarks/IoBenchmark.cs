@@ -19,9 +19,28 @@ public class IoBenchmark
     private readonly string ascii = new('a', 256);
     private readonly string japanese = new('日', 128);
 
+    // Strings of 4 kinds: ASCII text of 40 and 100 characters, a Japanese sentence, and a French sentence (ASCII with a few other characters).
+    private readonly string[] texts =
+    [
+        new('a', 40),
+        new('b', 100),
+        "これは日本語のテキストです。Tinyhand を使用しています。",
+        "Voilà une phrase en français, avec des caractères accentués.",
+    ];
+
+    private readonly byte[][] encodedTexts = new byte[4][];
+
     [GlobalSetup]
     public void Setup()
     {
+        for (var i = 0; i < this.texts.Length; i++)
+        {
+            var textWriter = new TinyhandWriter(new byte[1024]);
+            textWriter.Write(this.texts[i]);
+            this.encodedTexts[i] = textWriter.FlushAndGetArray();
+            textWriter.Dispose();
+        }
+
         var random = new Random(523);
         random.NextBytes(this.bytes);
         var smallWriter = new TinyhandWriter(this.fixints);
@@ -101,6 +120,21 @@ public class IoBenchmark
     [Benchmark]
     public long WriteJapanese() => this.WriteString(this.japanese);
 
+    [Benchmark]
+    public long WriteFrench() => this.WriteString(this.texts[3]);
+
+    [Benchmark]
+    public string? ReadAscii40() => this.ReadString(0);
+
+    [Benchmark]
+    public string? ReadAscii100() => this.ReadString(1);
+
+    [Benchmark]
+    public string? ReadJapanese() => this.ReadString(2);
+
+    [Benchmark]
+    public string? ReadFrench() => this.ReadString(3);
+
     private static long ReadIntegers(byte[] data)
     {
         var reader = new TinyhandReader(data);
@@ -111,6 +145,12 @@ public class IoBenchmark
         }
 
         return sum;
+    }
+
+    private string? ReadString(int index)
+    {
+        var reader = new TinyhandReader(this.encodedTexts[index]);
+        return reader.ReadString();
     }
 
     private long WriteString(string value)

@@ -60,7 +60,8 @@ public ref struct TinyhandWriter
     // The shift is for 64-bit values. The same entries are used for 32-bit values, because the shift operator of C# then uses only the lower 5 bits (56, 48, 32 -> 24, 16, 0).
     private const int FormatStoreLength = 5; // The number of bytes that are stored for a 32-bit value, also if the value is shorter.
     private const int FormatStoreLength64 = 9; // The number of bytes that are stored for a 64-bit value, also if the value is shorter.
-    private const int MaxShortStringLength = 1024; // The number of characters up to which a string is encoded here. The encoder of the runtime is at least as fast for longer strings.
+    private const int LongMixedTextLength = 64; // The number of remaining characters from which text of several kinds of characters is left to the encoder of the runtime.
+    private const int MaxShortStringLength = 65536; // The number of characters up to which a string is encoded here. Longer strings are left to the encoder of the runtime: the loops of this type were measured up to a few thousand characters.
     private const uint Format8 = (2u << 16) | 56;
     private const uint Format16 = (3u << 16) | 48;
     private const uint Format32 = (5u << 16) | 32;
@@ -1327,34 +1328,70 @@ public ref struct TinyhandWriter
         last.StoreUnsafe(ref destination, 8);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EncodeTwoByteCharacters(Vector128<ushort> chars, ref byte destination)
+        => (Vector128.Create((ushort)0x80C0) | (chars >> 6) | ((chars & Vector128.Create((ushort)0x3F)) << 8)).AsByte().StoreUnsafe(ref destination);
+
     /// <summary>
     /// Encodes characters if there is no invalid surrogate. It can store one more byte than the maximum size (3 bytes per character).
     /// </summary>
     /// <param name="source">The first character.</param>
     /// <param name="length">The number of characters.</param>
     /// <param name="destination">The position to write to.</param>
-    /// <returns>The number of UTF-8 bytes, or -1 if there is an invalid surrogate, which the encoder of the runtime replaces. The content of the destination is then undefined.</returns>
+    /// <returns>The number of UTF-8 bytes, or -1 if there is an invalid surrogate, which the encoder of the runtime replaces, or if the encoder of the runtime is faster for the text. The content of the destination is then undefined.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int TryEncodeCharacters(ref char source, int length, ref byte destination)
     {
         nuint count = 0;
         nuint i = 0;
-        if (Ssse3.IsSupported && length >= 8 && source >= 0x800)
+        if (Ssse3.IsSupported && length >= 8)
         {
             for (; i + 8 <= (uint)length; i += 8)
             {
                 var chars = Vector128.LoadUnsafe(ref Unsafe.As<char, ushort>(ref source), i);
                 // U+0800 through U+D7FF always encode as three bytes and exclude surrogates.
-                if (!Vector128.LessThanAll(chars - Vector128.Create((ushort)0x800), Vector128.Create((ushort)0xD000)))
+                if (Vector128.LessThanAll(chars - Vector128.Create((ushort)0x800), Vector128.Create((ushort)0xD000)))
                 {
-                    break;
+                    EncodeThreeByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                    count += 24;
+                    continue;
                 }
 
-                EncodeThreeByteCharacters(chars, ref Unsafe.Add(ref destination, count));
-                count += 24;
+                // U+0080 through U+07FF encode as two bytes: 110xxxxx 10xxxxxx, which is one little-endian 16-bit value per character.
+                if (!Vector128.LessThanAll(chars - Vector128.Create((ushort)0x80), Vector128.Create((ushort)0x780)))
+                {// Characters of different kinds. Testing the following characters again costs more than it saves for text that alternates.
+                    if ((uint)length - i >= LongMixedTextLength)
+                    {// The encoder of the runtime is faster than the loop below for long text.
+                        return -1;
+                    }
+
+                    goto Scalar;
+                }
+
+                EncodeTwoByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                count += 16;
+            }
+
+            if (i < (uint)length)
+            {// 1 to 7 characters are left. If the last 8 characters are of one kind, they are encoded at once: the characters that are already encoded are stored again at the same position.
+                var start = (nuint)(uint)length - 8;
+                var chars = Vector128.LoadUnsafe(ref Unsafe.As<char, ushort>(ref source), start);
+                if (Vector128.LessThanAll(chars - Vector128.Create((ushort)0x800), Vector128.Create((ushort)0xD000)))
+                {
+                    count -= (i - start) * 3;
+                    EncodeThreeByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                    return (int)count + 24;
+                }
+                else if (Vector128.LessThanAll(chars - Vector128.Create((ushort)0x80), Vector128.Create((ushort)0x780)))
+                {
+                    count -= (i - start) * 2;
+                    EncodeTwoByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                    return (int)count + 16;
+                }
             }
         }
 
+    Scalar:
         for (; i < (uint)length; i++)
         {
             uint c = Unsafe.Add(ref source, i);
@@ -1394,6 +1431,107 @@ public ref struct TinyhandWriter
         }
 
         return (int)count;
+    }
+
+    /// <summary>
+    /// Encodes characters of text that starts with an ASCII character, if there is no invalid surrogate. It can store one more byte than the maximum size (3 bytes per character).
+    /// </summary>
+    /// <param name="source">The first character.</param>
+    /// <param name="length">The number of characters.</param>
+    /// <param name="destination">The position to write to.</param>
+    /// <returns>The number of UTF-8 bytes, or -1 if there is an invalid surrogate, which the encoder of the runtime replaces, or if the encoder of the runtime is faster for the text. The content of the destination is then undefined.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int TryEncodeMostlyAscii(ref char source, int length, ref byte destination)
+    {
+        nuint count = 0;
+        nuint i = 0;
+        while (i + 8 <= (uint)length)
+        {
+            // 8 characters are stored as ASCII characters. If another character is among them, the bytes from that position are overwritten.
+            var chars = Vector128.LoadUnsafe(ref Unsafe.As<char, ushort>(ref source), i);
+            var others = Vector128.GreaterThan(chars, Vector128.Create((ushort)0x7F)).AsByte().ExtractMostSignificantBits();
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, count), NarrowAscii(chars, chars).AsUInt64().ToScalar());
+            if (others == 0)
+            {
+                i += 8;
+                count += 8;
+                continue;
+            }
+
+            var ascii = (nuint)(uint)(BitOperations.TrailingZeroCount(others) >> 1);
+            i += ascii;
+            count += ascii;
+
+            // The other characters are encoded one by one up to the next ASCII character, so that text of another script is not tested 8 characters at a time.
+            var longRun = i + 4; // Accented letters and symbols stand alone or in pairs. Several characters in a row are another script.
+            do
+            {
+                if (i >= longRun && (uint)length - i >= LongMixedTextLength)
+                {// Long text of another script that only starts with an ASCII character: the encoder of the runtime is faster than this loop.
+                    return -1;
+                }
+
+                var written = EncodeCharacter(ref source, i, length, ref Unsafe.Add(ref destination, count));
+                if (written < 0)
+                {
+                    return -1;
+                }
+
+                count += (nuint)(uint)written;
+                i += (nuint)(uint)(written >> 2) + 1; // A surrogate pair is 4 bytes.
+            }
+            while (i < (uint)length && Unsafe.Add(ref source, i) > 0x7F);
+        }
+
+        while (i < (uint)length)
+        {
+            var written = EncodeCharacter(ref source, i, length, ref Unsafe.Add(ref destination, count));
+            if (written < 0)
+            {
+                return -1;
+            }
+
+            count += (nuint)(uint)written;
+            i += (nuint)(uint)(written >> 2) + 1;
+        }
+
+        return (int)count;
+    }
+
+    /// <summary>
+    /// Encodes one character, or two characters that are a surrogate pair. It can store one more byte than the number that it returns.
+    /// </summary>
+    /// <returns>The number of UTF-8 bytes, which is 4 for a surrogate pair, or -1 if the surrogate is invalid.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int EncodeCharacter(ref char source, nuint i, int length, ref byte next)
+    {
+        uint c = Unsafe.Add(ref source, i);
+        if (c < 0x80)
+        {
+            next = (byte)c;
+            return 1;
+        }
+        else if (c < 0x800)
+        {// 110xxxxx 10xxxxxx
+            Unsafe.WriteUnaligned(ref next, (ushort)(0x80C0 | (c >> 6) | ((c << 8) & 0x3F00)));
+            return 2;
+        }
+        else if (c - 0xD800 >= 0x800)
+        {// 1110xxxx 10xxxxxx 10xxxxxx, from the lowest byte of a little-endian value.
+            Unsafe.WriteUnaligned(ref next, 0x80_80E0 | (c >> 12) | ((c << 2) & 0x3F00) | ((c << 16) & 0x3F_0000));
+            return 3;
+        }
+
+        var low = i + 1 < (uint)length ? (uint)Unsafe.Add(ref source, i + 1) - 0xDC00 : uint.MaxValue;
+        if (c >= 0xDC00 || low >= 0x400)
+        {
+            return -1;
+        }
+
+        // 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+        c = 0x1_0000 + ((c - 0xD800) << 10) + low;
+        Unsafe.WriteUnaligned(ref next, 0x8080_80F0 | (c >> 18) | ((c >> 4) & 0x3F00) | ((c << 10) & 0x3F_0000) | ((c << 24) & 0x3F00_0000));
+        return 4;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1610,10 +1748,11 @@ public ref struct TinyhandWriter
             }
         }
 
-        // If the first character is not an ASCII character, the others usually are not either. Starting the encoder of the runtime takes longer than encoding a few of them.
+        // If the first character is not an ASCII character, the others usually are not either. Otherwise the text is mostly ASCII, with a few other characters.
+        // Starting the encoder of the runtime takes longer than encoding a short string here.
         var estimatedLength = EstimateStringHeaderLength(ref source, length);
         ref byte payload = ref Unsafe.Add(ref destination, estimatedLength);
-        var byteCount = source > 0x7F ? TryEncodeCharacters(ref source, length, ref payload) : -1;
+        var byteCount = source > 0x7F ? TryEncodeCharacters(ref source, length, ref payload) : TryEncodeMostlyAscii(ref source, length, ref payload);
         if (byteCount < 0)
         {
             byteCount = Encoding.UTF8.GetBytes(MemoryMarshal.CreateReadOnlySpan(ref source, length), MemoryMarshal.CreateSpan(ref payload, length * 3));
