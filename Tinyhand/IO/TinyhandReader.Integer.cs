@@ -19,13 +19,24 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte ReadUInt8()
     {
-        var code = this.ReadUnsafe<byte>();
-        if (code <= MessagePackCode.MaxFixInt)
+        if (this.remaining > 0)
         {
-            return code;
+            var code = this.b;
+            if (code <= MessagePackCode.MaxFixInt)
+            {
+                this.AdvanceUnchecked(1);
+                return code;
+            }
+
+            if (code == MessagePackCode.UInt8 && this.remaining >= 2)
+            {
+                var value = Unsafe.Add(ref this.b, 1);
+                this.AdvanceUnchecked(2);
+                return value;
+            }
         }
 
-        return this.ReadUInt8Slow(code);
+        return checked((byte)this.ReadUInt64Slow());
     }
 
     /// <summary>
@@ -36,15 +47,26 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public sbyte ReadInt8()
     {
-        var code = this.ReadUnsafe<byte>();
-        // A signed comparison recognizes both positive and negative fixints.
-        var fixint = unchecked((sbyte)code);
-        if (fixint >= MessagePackRange.MinFixNegativeInt)
+        if (this.remaining > 0)
         {
-            return fixint;
+            var code = this.b;
+            // A signed comparison recognizes both positive and negative fixints.
+            var fixint = unchecked((sbyte)code);
+            if (fixint >= MessagePackRange.MinFixNegativeInt)
+            {
+                this.AdvanceUnchecked(1);
+                return fixint;
+            }
+
+            if (code == MessagePackCode.Int8 && this.remaining >= 2)
+            {
+                var value = unchecked((sbyte)Unsafe.Add(ref this.b, 1));
+                this.AdvanceUnchecked(2);
+                return value;
+            }
         }
 
-        return this.ReadInt8Slow(code);
+        return checked((sbyte)this.ReadInt64Slow());
     }
 
     /// <summary>
@@ -55,13 +77,31 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ushort ReadUInt16()
     {
-        var code = this.ReadUnsafe<byte>();
-        if (code <= MessagePackCode.MaxFixInt)
+        if (this.remaining > 0)
         {
-            return code;
+            var code = this.b;
+            if (code <= MessagePackCode.MaxFixInt)
+            {
+                this.AdvanceUnchecked(1);
+                return code;
+            }
+
+            if (code == MessagePackCode.UInt16 && this.remaining >= 3)
+            {
+                var value = this.PeekIntegerUInt16();
+                this.AdvanceUnchecked(3);
+                return value;
+            }
+
+            if (code == MessagePackCode.UInt8 && this.remaining >= 2)
+            {
+                var value = Unsafe.Add(ref this.b, 1);
+                this.AdvanceUnchecked(2);
+                return value;
+            }
         }
 
-        return this.ReadUInt16Slow(code);
+        return checked((ushort)this.ReadUInt64Slow());
     }
 
     /// <summary>
@@ -72,15 +112,34 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public short ReadInt16()
     {
-        var code = this.ReadUnsafe<byte>();
-        // A signed comparison recognizes both positive and negative fixints.
-        var fixint = unchecked((sbyte)code);
-        if (fixint >= MessagePackRange.MinFixNegativeInt)
+        if (this.remaining > 0)
         {
-            return fixint;
+            var code = this.b;
+            // A signed comparison recognizes both positive and negative fixints.
+            var fixint = unchecked((sbyte)code);
+            if (fixint >= MessagePackRange.MinFixNegativeInt)
+            {
+                this.AdvanceUnchecked(1);
+                return fixint;
+            }
+
+            if (IsIntegerCode(code, MessagePackCode.UInt16) && this.remaining >= 3)
+            {
+                var value = this.PeekIntegerUInt16();
+                if ((value >> 15) <= code - MessagePackCode.UInt16)
+                {
+                    this.AdvanceUnchecked(3);
+                    return unchecked((short)value);
+                }
+            }
+
+            if (IsIntegerCode(code, MessagePackCode.UInt8) && this.remaining >= 2)
+            {
+                return this.ReadInt8Payload(code);
+            }
         }
 
-        return this.ReadInt16Slow(code);
+        return checked((short)this.ReadInt64Slow());
     }
 
     /// <summary>
@@ -91,13 +150,38 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint ReadUInt32()
     {
-        var code = this.ReadUnsafe<byte>();
-        if (code <= MessagePackCode.MaxFixInt)
+        if (this.remaining > 0)
         {
-            return code;
+            var code = this.b;
+            if (code <= MessagePackCode.MaxFixInt)
+            {
+                this.AdvanceUnchecked(1);
+                return code;
+            }
+
+            if (code == MessagePackCode.UInt32 && this.remaining >= 5)
+            {
+                var value = this.PeekIntegerUInt32();
+                this.AdvanceUnchecked(5);
+                return value;
+            }
+
+            if (code == MessagePackCode.UInt16 && this.remaining >= 3)
+            {
+                var value = this.PeekIntegerUInt16();
+                this.AdvanceUnchecked(3);
+                return value;
+            }
+
+            if (code == MessagePackCode.UInt8 && this.remaining >= 2)
+            {
+                var value = Unsafe.Add(ref this.b, 1);
+                this.AdvanceUnchecked(2);
+                return value;
+            }
         }
 
-        return this.ReadUInt32Slow(code);
+        return checked((uint)this.ReadUInt64Slow());
     }
 
     /// <summary>
@@ -108,15 +192,39 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadInt32()
     {
-        var code = this.ReadUnsafe<byte>();
-        // A signed comparison recognizes both positive and negative fixints.
-        var fixint = unchecked((sbyte)code);
-        if (fixint >= MessagePackRange.MinFixNegativeInt)
+        if (this.remaining > 0)
         {
-            return fixint;
+            var code = this.b;
+            // A signed comparison recognizes both positive and negative fixints.
+            var fixint = unchecked((sbyte)code);
+            if (fixint >= MessagePackRange.MinFixNegativeInt)
+            {
+                this.AdvanceUnchecked(1);
+                return fixint;
+            }
+
+            if (IsIntegerCode(code, MessagePackCode.UInt16) && this.remaining >= 3)
+            {
+                return this.ReadInt16Payload(code);
+            }
+
+            if (IsIntegerCode(code, MessagePackCode.UInt32) && this.remaining >= 5)
+            {
+                var value = this.PeekIntegerUInt32();
+                if ((value >> 31) <= (uint)(code - MessagePackCode.UInt32))
+                {
+                    this.AdvanceUnchecked(5);
+                    return unchecked((int)value);
+                }
+            }
+
+            if (IsIntegerCode(code, MessagePackCode.UInt8) && this.remaining >= 2)
+            {
+                return this.ReadInt8Payload(code);
+            }
         }
 
-        return this.ReadInt32Slow(code);
+        return checked((int)this.ReadInt64Slow());
     }
 
     /// <summary>
@@ -127,13 +235,22 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ulong ReadUInt64()
     {
-        var code = this.ReadUnsafe<byte>();
-        if (code <= MessagePackCode.MaxFixInt)
+        if (this.remaining > 0)
         {
-            return code;
+            var code = this.b;
+            if (code <= MessagePackCode.MaxFixInt)
+            {
+                this.AdvanceUnchecked(1);
+                return code;
+            }
+
+            if (this.TryReadUInt64Payload(code, out var payload))
+            {
+                return payload;
+            }
         }
 
-        return this.ReadUInt64Slow(code);
+        return this.ReadUInt64Slow();
     }
 
     /// <summary>
@@ -144,15 +261,45 @@ public ref partial struct TinyhandReader
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long ReadInt64()
     {
-        var code = this.ReadUnsafe<byte>();
-        // A signed comparison recognizes both positive and negative fixints.
-        var fixint = unchecked((sbyte)code);
-        if (fixint >= MessagePackRange.MinFixNegativeInt)
+        if (this.remaining > 0)
         {
-            return fixint;
+            var code = this.b;
+            // A signed comparison recognizes both positive and negative fixints.
+            var fixint = unchecked((sbyte)code);
+            if (fixint >= MessagePackRange.MinFixNegativeInt)
+            {
+                this.AdvanceUnchecked(1);
+                return fixint;
+            }
+
+            if (IsIntegerCode(code, MessagePackCode.UInt64) && this.remaining >= 9)
+            {
+                var value = this.PeekIntegerUInt64();
+                if ((value >> 63) <= (uint)(code - MessagePackCode.UInt64))
+                {
+                    this.AdvanceUnchecked(9);
+                    return unchecked((long)value);
+                }
+            }
+
+            if (IsIntegerCode(code, MessagePackCode.UInt16) && this.remaining >= 3)
+            {
+                return this.ReadInt16Payload(code);
+            }
+
+            // A single load handles both remaining widths. Shift out any following bytes
+            // before widening, using an arithmetic shift for signed values.
+            if (this.remaining >= 5 && code is MessagePackCode.UInt8 or MessagePackCode.Int8 or MessagePackCode.UInt32 or MessagePackCode.Int32)
+            {
+                var size = FixedSizes[code];
+                var bits = this.PeekIntegerUInt32();
+                var shift = (5 - size) * 8;
+                this.AdvanceUnchecked(size);
+                return code < MessagePackCode.Int8 ? bits >> shift : unchecked((int)bits) >> shift;
+            }
         }
 
-        return this.ReadInt64Slow(code);
+        return this.ReadInt64Slow();
     }
 
     /// <summary>
@@ -160,268 +307,99 @@ public ref partial struct TinyhandReader
     /// </summary>
     /// <param name="value">The value, or zero if the method returns false.</param>
     /// <returns><see langword="true"/> if the value was read; <see langword="false"/> if the next value is not such an integer, or the data ends too early. The reader does not move in this case.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryReadUInt64(out ulong value)
     {
-        var reader = this;
+        if (this.remaining == 0)
+        {
+            value = default;
+            return false;
+        }
+
+        var code = this.b;
+        if (code <= MessagePackCode.MaxFixInt)
+        {
+            value = code;
+            this.AdvanceUnchecked(1);
+            return true;
+        }
+
+        return this.TryReadUInt64Payload(code, out value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsIntegerCode(byte code, byte unsignedCode)
+    {
+        // Signed and unsigned codes of the same width have offsets 4 and 0.
+        // When reading that width as signed, comparing the high bit (0 or 1)
+        // with this offset rejects only an unsigned value with its high bit set.
+        return ((code - unsignedCode) & ~4) == 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadUInt64Payload(byte code, out ulong value)
+    {
+        if (code == MessagePackCode.UInt64 && this.remaining >= 9)
+        {
+            value = this.PeekIntegerUInt64();
+            this.AdvanceUnchecked(9);
+            return true;
+        }
+
         value = default;
-        if (!reader.TryRead(out byte code))
+        if ((uint)(code - MessagePackCode.UInt8) > MessagePackCode.Int64 - MessagePackCode.UInt8)
         {
             return false;
         }
 
-        if (code <= MessagePackCode.MaxFixInt)
+        var size = FixedSizes[code];
+        if (this.remaining < size || (code >= MessagePackCode.Int8 && Unsafe.Add(ref this.b, 1) >= 0x80))
         {
-            value = code;
-        }
-        else
-        {
-            switch (code)
-            {
-                case MessagePackCode.UInt8:
-                    if (!reader.TryRead(out byte u8))
-                    {
-                        return false;
-                    }
-
-                    value = u8;
-                    break;
-                case MessagePackCode.UInt16:
-                    if (!reader.TryReadBigEndian(out ushort u16))
-                    {
-                        return false;
-                    }
-
-                    value = u16;
-                    break;
-                case MessagePackCode.UInt32:
-                    if (!reader.TryReadBigEndian(out uint u32))
-                    {
-                        return false;
-                    }
-
-                    value = u32;
-                    break;
-                case MessagePackCode.UInt64:
-                    if (!reader.TryReadBigEndian(out value))
-                    {
-                        return false;
-                    }
-
-                    break;
-                case MessagePackCode.Int8:
-                    if (!reader.TryRead(out sbyte i8) || i8 < 0)
-                    {
-                        return false;
-                    }
-
-                    value = (ulong)i8;
-                    break;
-                case MessagePackCode.Int16:
-                    if (!reader.TryReadBigEndian(out short i16) || i16 < 0)
-                    {
-                        return false;
-                    }
-
-                    value = (ulong)i16;
-                    break;
-                case MessagePackCode.Int32:
-                    if (!reader.TryReadBigEndian(out int i32) || i32 < 0)
-                    {
-                        return false;
-                    }
-
-                    value = (ulong)i32;
-                    break;
-                case MessagePackCode.Int64:
-                    if (!reader.TryReadBigEndian(out long i64) || i64 < 0)
-                    {
-                        return false;
-                    }
-
-                    value = (ulong)i64;
-                    break;
-                default:
-                    return false;
-            }
+            return false;
         }
 
-        this = reader;
+        if (this.remaining >= 9)
+        {
+            // Discard the following bytes after a single big-endian load.
+            value = this.PeekIntegerUInt64() >> ((9 - size) * 8);
+            this.AdvanceUnchecked(size);
+            return true;
+        }
+
+        // Close to the end, only payloads of 1, 2 or 4 bytes can fit.
+        value = size switch
+        {
+            2 => Unsafe.Add(ref this.b, 1),
+            3 => this.PeekIntegerUInt16(),
+            _ => this.PeekIntegerUInt32(),
+        };
+        this.AdvanceUnchecked(size);
         return true;
     }
 
-    private byte ReadUInt8Slow(byte code)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private short ReadInt8Payload(byte code)
     {
-        // The eight consecutive integer codes form a dense jump table.
-        switch (code)
-        {
-            case MessagePackCode.UInt8:
-                return checked((byte)this.ReadUnsafe<byte>());
-            case MessagePackCode.UInt16:
-                return checked((byte)this.ReadIntegerUInt16());
-            case MessagePackCode.UInt32:
-                return checked((byte)this.ReadIntegerUInt32());
-            case MessagePackCode.UInt64:
-                return checked((byte)this.ReadIntegerUInt64());
-            case MessagePackCode.Int8:
-                return checked((byte)this.ReadUnsafe<sbyte>());
-            case MessagePackCode.Int16:
-                return checked((byte)this.ReadIntegerInt16());
-            case MessagePackCode.Int32:
-                return checked((byte)this.ReadIntegerInt32());
-            case MessagePackCode.Int64:
-                return checked((byte)this.ReadIntegerInt64());
-            default:
-                if (code >= MessagePackCode.MinNegativeFixInt)
-                {
-                    throw new OverflowException();
-                }
-
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
-        }
+        var value = Unsafe.Add(ref this.b, 1);
+        this.AdvanceUnchecked(2);
+        return code == MessagePackCode.UInt8 ? value : unchecked((sbyte)value);
     }
 
-    private sbyte ReadInt8Slow(byte code)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ReadInt16Payload(byte code)
     {
-        // The eight consecutive integer codes form a dense jump table.
-        switch (code)
-        {
-            case MessagePackCode.UInt8:
-                return checked((sbyte)this.ReadUnsafe<byte>());
-            case MessagePackCode.UInt16:
-                return checked((sbyte)this.ReadIntegerUInt16());
-            case MessagePackCode.UInt32:
-                return checked((sbyte)this.ReadIntegerUInt32());
-            case MessagePackCode.UInt64:
-                return checked((sbyte)this.ReadIntegerUInt64());
-            case MessagePackCode.Int8:
-                return checked((sbyte)this.ReadUnsafe<sbyte>());
-            case MessagePackCode.Int16:
-                return checked((sbyte)this.ReadIntegerInt16());
-            case MessagePackCode.Int32:
-                return checked((sbyte)this.ReadIntegerInt32());
-            case MessagePackCode.Int64:
-                return checked((sbyte)this.ReadIntegerInt64());
-            default:
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
-        }
+        var value = this.PeekIntegerUInt16();
+        this.AdvanceUnchecked(3);
+        return code == MessagePackCode.UInt16 ? value : unchecked((short)value);
     }
 
-    private ushort ReadUInt16Slow(byte code)
+    // Narrow readers also use these two paths for noncanonical widths and errors.
+    // Read the whole payload before the checked cast so overflow consumes the encoded value.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ulong ReadUInt64Slow()
     {
-        // The eight consecutive integer codes form a dense jump table.
-        switch (code)
-        {
-            case MessagePackCode.UInt8:
-                return checked((ushort)this.ReadUnsafe<byte>());
-            case MessagePackCode.UInt16:
-                return checked((ushort)this.ReadIntegerUInt16());
-            case MessagePackCode.UInt32:
-                return checked((ushort)this.ReadIntegerUInt32());
-            case MessagePackCode.UInt64:
-                return checked((ushort)this.ReadIntegerUInt64());
-            case MessagePackCode.Int8:
-                return checked((ushort)this.ReadUnsafe<sbyte>());
-            case MessagePackCode.Int16:
-                return checked((ushort)this.ReadIntegerInt16());
-            case MessagePackCode.Int32:
-                return checked((ushort)this.ReadIntegerInt32());
-            case MessagePackCode.Int64:
-                return checked((ushort)this.ReadIntegerInt64());
-            default:
-                if (code >= MessagePackCode.MinNegativeFixInt)
-                {
-                    throw new OverflowException();
-                }
+        var code = this.ReadUnsafe<byte>();
 
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
-        }
-    }
-
-    private short ReadInt16Slow(byte code)
-    {
-        // The eight consecutive integer codes form a dense jump table.
-        switch (code)
-        {
-            case MessagePackCode.UInt8:
-                return checked((short)this.ReadUnsafe<byte>());
-            case MessagePackCode.UInt16:
-                return checked((short)this.ReadIntegerUInt16());
-            case MessagePackCode.UInt32:
-                return checked((short)this.ReadIntegerUInt32());
-            case MessagePackCode.UInt64:
-                return checked((short)this.ReadIntegerUInt64());
-            case MessagePackCode.Int8:
-                return checked((short)this.ReadUnsafe<sbyte>());
-            case MessagePackCode.Int16:
-                return checked((short)this.ReadIntegerInt16());
-            case MessagePackCode.Int32:
-                return checked((short)this.ReadIntegerInt32());
-            case MessagePackCode.Int64:
-                return checked((short)this.ReadIntegerInt64());
-            default:
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
-        }
-    }
-
-    private uint ReadUInt32Slow(byte code)
-    {
-        // The eight consecutive integer codes form a dense jump table.
-        switch (code)
-        {
-            case MessagePackCode.UInt8:
-                return checked((uint)this.ReadUnsafe<byte>());
-            case MessagePackCode.UInt16:
-                return checked((uint)this.ReadIntegerUInt16());
-            case MessagePackCode.UInt32:
-                return checked((uint)this.ReadIntegerUInt32());
-            case MessagePackCode.UInt64:
-                return checked((uint)this.ReadIntegerUInt64());
-            case MessagePackCode.Int8:
-                return checked((uint)this.ReadUnsafe<sbyte>());
-            case MessagePackCode.Int16:
-                return checked((uint)this.ReadIntegerInt16());
-            case MessagePackCode.Int32:
-                return checked((uint)this.ReadIntegerInt32());
-            case MessagePackCode.Int64:
-                return checked((uint)this.ReadIntegerInt64());
-            default:
-                if (code >= MessagePackCode.MinNegativeFixInt)
-                {
-                    throw new OverflowException();
-                }
-
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
-        }
-    }
-
-    private int ReadInt32Slow(byte code)
-    {
-        // The eight consecutive integer codes form a dense jump table.
-        switch (code)
-        {
-            case MessagePackCode.UInt8:
-                return checked((int)this.ReadUnsafe<byte>());
-            case MessagePackCode.UInt16:
-                return checked((int)this.ReadIntegerUInt16());
-            case MessagePackCode.UInt32:
-                return checked((int)this.ReadIntegerUInt32());
-            case MessagePackCode.UInt64:
-                return checked((int)this.ReadIntegerUInt64());
-            case MessagePackCode.Int8:
-                return checked((int)this.ReadUnsafe<sbyte>());
-            case MessagePackCode.Int16:
-                return checked((int)this.ReadIntegerInt16());
-            case MessagePackCode.Int32:
-                return checked((int)this.ReadIntegerInt32());
-            case MessagePackCode.Int64:
-                return checked((int)this.ReadIntegerInt64());
-            default:
-                throw ThrowInvalidCode(code, MessagePackType.Integer);
-        }
-    }
-
-    private ulong ReadUInt64Slow(byte code)
-    {
         // The eight consecutive integer codes form a dense jump table.
         switch (code)
         {
@@ -451,8 +429,11 @@ public ref partial struct TinyhandReader
         }
     }
 
-    private long ReadInt64Slow(byte code)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private long ReadInt64Slow()
     {
+        var code = this.ReadUnsafe<byte>();
+
         // The eight consecutive integer codes form a dense jump table.
         switch (code)
         {
@@ -475,6 +456,27 @@ public ref partial struct TinyhandReader
             default:
                 throw ThrowInvalidCode(code, MessagePackType.Integer);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly ushort PeekIntegerUInt16()
+    {// The caller checks that the code and the content are available.
+        var value = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref this.b, 1));
+        return BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly uint PeekIntegerUInt32()
+    {// The caller checks that the code and the content are available.
+        var value = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref this.b, 1));
+        return BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly ulong PeekIntegerUInt64()
+    {// The caller checks that the code and the content are available.
+        var value = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref this.b, 1));
+        return BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

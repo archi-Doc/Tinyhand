@@ -7,6 +7,8 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Text;
 using System.Text.Unicode;
 using Arc;
@@ -42,11 +44,34 @@ namespace Tinyhand.IO;
 /// </example>
 public ref partial struct TinyhandReader
 {
+    private const int MaxAsciiLoopLength = 192; // The number of bytes up to which ASCII text is converted with the loop of this type. The runtime is faster for longer text.
+
     private ref byte b;
     private int remaining;
     private int length;
     private ref DeserializationBudget budget; // A null reference if the reader is unrestricted.
     private bool validateStringValues;
+
+    // Index: the code. The size of a value whose size depends only on its code, or zero for the other values.
+    private static ReadOnlySpan<byte> FixedSizes =>
+    [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x00
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x10
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x20
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x30
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x40
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x50
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x60
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x70
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x80
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x90
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xA0
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xB0
+        1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 5, 9, 2, 3, 5, 9, // 0xC0
+        2, 3, 5, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xD0
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0xE0
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0xF0
+    ];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TinyhandReader"/> struct without limits.
@@ -219,7 +244,19 @@ public ref partial struct TinyhandReader
     /// </summary>
     /// <returns><see langword="true"/> if the value was skipped; <see langword="false"/> if the data ends too early. The position is then undefined.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The data contains an unknown code.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TrySkip()
+    {
+        if (this.remaining == 0)
+        {
+            return false;
+        }
+
+        var size = FixedSizes[this.b];
+        return size != 0 ? this.TryAdvance(size) : this.TrySkipVariable();
+    }
+
+    private bool TrySkipVariable()
     {
         // Flatten nested containers into a count of pending values. No recursion or stack buffer is needed.
         long pending = 1;
@@ -232,15 +269,20 @@ public ref partial struct TinyhandReader
 
             pending--;
             var code = this.b;
-            if (unchecked((sbyte)code) >= MessagePackRange.MinFixNegativeInt)
-            {
-                this.Advance(1);
+            var size = FixedSizes[code];
+            if (size != 0)
+            {// Nil, a boolean, or a number
+                if (!this.TryAdvance(size))
+                {
+                    return false;
+                }
+
                 continue;
             }
 
             if ((code & 0xf0) == MessagePackCode.MinFixArray)
             {
-                this.Advance(1);
+                this.AdvanceUnchecked(1);
                 this.ReserveCollection(code & 0x0f, false);
                 pending += code & 0x0f;
                 continue;
@@ -248,7 +290,7 @@ public ref partial struct TinyhandReader
 
             if ((code & 0xf0) == MessagePackCode.MinFixMap)
             {
-                this.Advance(1);
+                this.AdvanceUnchecked(1);
                 this.ReserveCollection(code & 0x0f, true);
                 pending += (code & 0x0f) * 2;
                 continue;
@@ -256,7 +298,7 @@ public ref partial struct TinyhandReader
 
             if ((code & 0xe0) == MessagePackCode.MinFixStr)
             {
-                this.Advance(1);
+                this.AdvanceUnchecked(1);
                 this.ReservePayload(code & 0x1f, true);
                 if (!this.TrySkipPayload(code & 0x1f, true))
                 {
@@ -269,29 +311,6 @@ public ref partial struct TinyhandReader
             bool success;
             switch (code)
             {
-                case MessagePackCode.Nil:
-                case MessagePackCode.True:
-                case MessagePackCode.False:
-                    success = this.TryAdvance(1);
-                    break;
-                case MessagePackCode.Int8:
-                case MessagePackCode.UInt8:
-                    success = this.TryAdvance(2);
-                    break;
-                case MessagePackCode.Int16:
-                case MessagePackCode.UInt16:
-                    success = this.TryAdvance(3);
-                    break;
-                case MessagePackCode.Int32:
-                case MessagePackCode.UInt32:
-                case MessagePackCode.Float32:
-                    success = this.TryAdvance(5);
-                    break;
-                case MessagePackCode.Int64:
-                case MessagePackCode.UInt64:
-                case MessagePackCode.Float64:
-                    success = this.TryAdvance(9);
-                    break;
                 case MessagePackCode.Map16:
                 case MessagePackCode.Map32:
                     success = this.TryReadMapHeader(out int pairs);
@@ -379,7 +398,7 @@ public ref partial struct TinyhandReader
         }
 
         var span = MemoryMarshal.CreateReadOnlySpan(ref this.b, length);
-        this.Advance(length);
+        this.AdvanceUnchecked(length);
         return span;
     }
 
@@ -401,16 +420,15 @@ public ref partial struct TinyhandReader
     /// <returns>The number of elements.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is not an array.</exception>
     /// <exception cref="EndOfStreamException">The remaining data is too small for the elements.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadArrayHeader()
     {
-        ThrowInsufficientBufferUnless(this.TryReadArrayHeader(out int count));
+        if (this.TryReadFixArrayHeader(out var count))
+        {
+            return count;
+        }
 
-        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
-        // We allow for each primitive to be the minimal 1 byte in size.
-        // Formatters that know each element is larger can optionally add a stronger check.
-        ThrowInsufficientBufferUnless((uint)count <= (uint)this.Remaining);
-
-        return count;
+        return this.ReadArrayHeaderSlow();
     }
 
     /// <summary>
@@ -437,16 +455,15 @@ public ref partial struct TinyhandReader
     /// <returns>The number of pairs.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is not a map.</exception>
     /// <exception cref="EndOfStreamException">The remaining data is too small for the pairs.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadMapHeader()
     {
-        ThrowInsufficientBufferUnless(this.TryReadMapHeader(out int count));
+        if (this.TryReadFixMapHeader(out var count))
+        {
+            return count;
+        }
 
-        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
-        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
-        // Formatters that know each element is larger can optionally add a stronger check.
-        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
-
-        return count;
+        return this.ReadMapHeaderSlow();
     }
 
     /// <summary>
@@ -455,16 +472,15 @@ public ref partial struct TinyhandReader
     /// <returns>The number of pairs.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is neither a map nor an empty array.</exception>
     /// <exception cref="EndOfStreamException">The remaining data is too small for the pairs.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadMapHeaderOrEmptyArray()
     {
-        ThrowInsufficientBufferUnless(this.TryReadMapHeaderOrEmptyArray(out int count));
+        if (this.TryReadFixMapHeader(out var count))
+        {
+            return count;
+        }
 
-        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
-        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
-        // Formatters that know each element is larger can optionally add a stronger check.
-        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
-
-        return count;
+        return this.ReadMapHeaderOrEmptyArraySlow();
     }
 
     /// <summary>
@@ -773,6 +789,7 @@ public ref partial struct TinyhandReader
     /// </summary>
     /// <param name="span">The bytes. They refer to the data of the reader. The span is empty for nil.</param>
     /// <returns><see langword="true"/> if binary data was read; <see langword="false"/> if nil was read.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryReadBytes(out ReadOnlySpan<byte> span)
     {
         if (this.TryReadNil())
@@ -869,7 +886,7 @@ public ref partial struct TinyhandReader
     {
         if (this.TryReadFixStringSpan(out var span))
         {
-            return Encoding.UTF8.GetString(span);
+            return CreateShortString(span);
         }
 
         return this.ReadStringSlow();
@@ -1095,7 +1112,7 @@ public ref partial struct TinyhandReader
             this.ReservePayload(length, true);
             var span = this.ReadRaw(length);
             this.ValidateStringPayload(span);
-            return Encoding.UTF8.GetString(span);
+            return CreateString(span);
         }
 
         return this.ReadString();
@@ -1147,6 +1164,7 @@ public ref partial struct TinyhandReader
     /// </summary>
     /// <returns>The number of bytes. It is not compared with the remaining data.</returns>
     /// <exception cref="TinyhandUnexpectedCodeException">The next value is neither binary data nor one of the strings that <see cref="TryReadBytes"/> accepts.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadBinHeader()
     {
         ThrowInsufficientBufferUnless(this.TryReadBinHeader(out int length));
@@ -1193,6 +1211,310 @@ public ref partial struct TinyhandReader
             expected);
     }
 
+    /// <summary>
+    /// Creates a string from less than 32 bytes. ASCII text is converted here, because the general decoder costs more than the conversion of a short string.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static string CreateShortString(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && IsShortAscii(utf8))
+        {
+            return string.Create(utf8.Length, utf8, static (destination, source) => WidenShortAscii(source, destination));
+        }
+
+        return DecodeString(utf8);
+    }
+
+    /// <summary>
+    /// Creates a string from UTF-8 text of any length.
+    /// </summary>
+    private static string CreateString(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.Length <= MessagePackRange.MaxFixStringLength)
+        {
+            return CreateShortString(utf8);
+        }
+
+        // Text is mostly ASCII. Testing it and widening the bytes takes less time than the general decoder, which counts the characters first.
+        if (utf8.Length <= MaxAsciiLoopLength && Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            // 16 bytes at a time. The last part overlaps the previous one unless the length is a multiple of 16.
+            ref var source = ref MemoryMarshal.GetReference(utf8);
+            var last = (nuint)(utf8.Length - 16);
+            var bits = Vector128.LoadUnsafe(ref source, last);
+            for (nuint i = 0; i < last; i += 16)
+            {
+                bits |= Vector128.LoadUnsafe(ref source, i);
+            }
+
+            if ((bits & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero)
+            {
+                return string.Create(utf8.Length, utf8, static (characters, ascii) =>
+                {
+                    ref var source = ref MemoryMarshal.GetReference(ascii);
+                    ref var destination = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(characters));
+                    var last = (nuint)(ascii.Length - 16);
+                    for (nuint i = 0; i < last; i += 16)
+                    {
+                        var (lower, upper) = Vector128.Widen(Vector128.LoadUnsafe(ref source, i));
+                        lower.StoreUnsafe(ref destination, i);
+                        upper.StoreUnsafe(ref destination, i + 8);
+                    }
+
+                    var (lowerLast, upperLast) = Vector128.Widen(Vector128.LoadUnsafe(ref source, last));
+                    lowerLast.StoreUnsafe(ref destination, last);
+                    upperLast.StoreUnsafe(ref destination, last + 8);
+                });
+            }
+        }
+        else if (Ascii.IsValid(utf8))
+        {
+            return Encoding.Latin1.GetString(utf8);
+        }
+
+        return DecodeString(utf8);
+    }
+
+    /// <summary>
+    /// Decodes UTF-8 text that contains other characters than ASCII. Invalid bytes are replaced as <see cref="Encoding.UTF8"/> does it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [SkipLocalsInit]
+    private static string DecodeString(ReadOnlySpan<byte> utf8)
+    {
+        const int MaxStackLength = TinyhandConstants.StackallocThreshold;
+        const int MaxPooledLength = 64 * 1024;
+
+        if (utf8.Length > MaxPooledLength)
+        {
+            return Encoding.UTF8.GetString(utf8);
+        }
+
+        // The text is decoded in one pass on the stack, or in a pooled array, and then copied; the decoder of the runtime reads the text twice to count the characters first.
+        // Each UTF-8 byte produces at most one UTF-16 code unit, including the replacement of invalid bytes. The vector loop below stores 8 characters for 5.
+        char[]? pooled = null;
+        Span<char> characters = utf8.Length <= MaxStackLength ? stackalloc char[MaxStackLength + 8] : (pooled = ArrayPool<char>.Shared.Rent(utf8.Length + 8));
+        ref var source = ref MemoryMarshal.GetReference(utf8);
+        ref var destination = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(characters));
+        var position = 0;
+        var count = 0;
+        if (utf8.Length != 0 && (uint)(source - 0xC2) <= 0xEF - 0xC2)
+        {
+            // Text that starts with a character of 2 or 3 bytes, such as Russian or Japanese text, usually consists of such characters and a few ASCII characters.
+            // A character of 4 bytes, or one that is not valid, is left to the decoder of the runtime together with the rest of the text.
+            while (true)
+            {
+                if (Ssse3.IsSupported)
+                {
+                    // 5 characters of 3 bytes, or 8 characters of 2 bytes, at a time.
+                    // The first bytes 0xE0 and 0xED are not decoded here, because not every second byte is valid after them.
+                    const byte X = 0xFF;
+                    while (position + Vector128<byte>.Count <= utf8.Length)
+                    {
+                        var bytes = Vector128.LoadUnsafe(ref source, (nuint)position);
+                        var kinds = bytes & Vector128.Create(0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0xF0, 0xC0, 0xC0, 0x00);
+                        var first = bytes | Vector128.Create(0x00, X, X, 0x00, X, X, 0x00, X, X, 0x00, X, X, 0x00, X, X, X);
+                        if (kinds == Vector128.Create(0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0xE0, 0x80, 0x80, 0x00) &&
+                            (Vector128.Equals(first, Vector128.Create((byte)0xE0)) | Vector128.Equals(first, Vector128.Create((byte)0xED))) == Vector128<byte>.Zero)
+                        {
+                            // 1110aaaa 10bbbbbb 10cccccc -> aaaabbbb bbcccccc
+                            var upper = Ssse3.Shuffle(bytes, Vector128.Create(X, 0, X, 3, X, 6, X, 9, X, 12, X, X, X, X, X, X)).AsUInt16(); // aaaa in bits 8 to 11
+                            var lower = Ssse3.Shuffle(bytes, Vector128.Create(2, 1, 5, 4, 8, 7, 11, 10, 14, 13, X, X, X, X, X, X)).AsUInt16(); // bbbbbb in bits 8 to 13, cccccc in bits 0 to 5
+                            var decoded = (upper << 4) | ((lower >> 2) & Vector128.Create((ushort)0x0FC0)) | (lower & Vector128.Create((ushort)0x003F));
+                            decoded.StoreUnsafe(ref destination, (nuint)count);
+                            position += 15;
+                            count += 5;
+                            continue;
+                        }
+
+                        // 110aaaaa 10bbbbbb -> 00000aaa aabbbbbb. The first byte is the lower byte of a 16-bit value, and it is 0xC2 or more (bits 1 to 4 are not zero).
+                        var pairs = bytes.AsUInt16();
+                        if ((pairs & Vector128.Create((ushort)0xC0E0)) != Vector128.Create((ushort)0x80C0) ||
+                            Vector128.EqualsAny(pairs & Vector128.Create((ushort)0x001E), Vector128<ushort>.Zero))
+                        {
+                            break;
+                        }
+
+                        (((pairs & Vector128.Create((ushort)0x001F)) << 6) | ((pairs >> 8) & Vector128.Create((ushort)0x003F))).StoreUnsafe(ref destination, (nuint)count);
+                        position += 16;
+                        count += 8;
+                    }
+                }
+
+                if (source < 0xE0 && position + Vector128<byte>.Count <= utf8.Length)
+                {// Text of 2 bytes per character has a space after every few characters. The decoder of the runtime is faster for such a mixture.
+                    goto Runtime;
+                }
+
+                // Up to 8 characters one by one: the end of the text, or characters of different kinds. Then the loop above is tried again.
+                var limit = count + 8;
+                while (true)
+                {
+                    if (position >= utf8.Length)
+                    {
+                        goto Done;
+                    }
+
+                    if (count >= limit)
+                    {
+                        break;
+                    }
+
+                    uint b0 = Unsafe.Add(ref source, position);
+                    if (b0 < 0x80)
+                    {
+                        if (BitConverter.IsLittleEndian && position + sizeof(ulong) <= utf8.Length)
+                        {// 8 ASCII characters at once, such as a word or a number between Japanese characters.
+                            var block = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, position));
+                            if ((block & 0x8080_8080_8080_8080) == 0)
+                            {
+                                Vector128.WidenLower(Vector128.CreateScalarUnsafe(block).AsByte()).StoreUnsafe(ref destination, (nuint)count);
+                                count += sizeof(ulong);
+                                position += sizeof(ulong);
+                                continue;
+                            }
+                        }
+
+                        Unsafe.Add(ref destination, count++) = (ushort)b0;
+                        position++;
+                        continue;
+                    }
+
+                    uint b1;
+                    if (b0 < 0xE0)
+                    {// 2 bytes. 0x80 to 0xC1 are not valid as the first byte.
+                        if (b0 < 0xC2 || position + 2 > utf8.Length)
+                        {
+                            goto Runtime;
+                        }
+
+                        b1 = Unsafe.Add(ref source, position + 1);
+                        if ((b1 & 0xC0) != 0x80)
+                        {
+                            goto Runtime;
+                        }
+
+                        Unsafe.Add(ref destination, count++) = (ushort)(((b0 & 0x1F) << 6) | (b1 & 0x3F));
+                        position += 2;
+                        continue;
+                    }
+
+                    if (position + 3 > utf8.Length)
+                    {
+                        goto Runtime;
+                    }
+
+                    b1 = Unsafe.Add(ref source, position + 1);
+                    uint b2 = Unsafe.Add(ref source, position + 2);
+                    var c = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+                    if ((b0 & 0xF0) != 0xE0 || (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || c < 0x800 || c - 0xD800 < 0x800)
+                    {// Another kind of character, an overlong form, or a surrogate.
+                        goto Runtime;
+                    }
+
+                    Unsafe.Add(ref destination, count++) = (ushort)c;
+                    position += 3;
+                }
+            }
+        }
+
+    Runtime:
+        Utf8.ToUtf16(utf8.Slice(position), characters.Slice(count), out _, out var written);
+        count += written;
+
+    Done:
+        var text = new string(characters.Slice(0, count));
+        if (pooled is not null)
+        {
+            ArrayPool<char>.Shared.Return(pooled);
+        }
+
+        return text;
+    }
+
+    /// <summary>
+    /// Determines whether 1 to 32 bytes are ASCII text. The first and the last part overlap unless they cover the text exactly.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsShortAscii(ReadOnlySpan<byte> utf8)
+    {
+        ref var source = ref MemoryMarshal.GetReference(utf8);
+        var length = utf8.Length;
+        if (length >= 16)
+        {
+            var bytes = Vector128.LoadUnsafe(ref source) | Vector128.LoadUnsafe(ref source, (nuint)(length - 16));
+            return (bytes & Vector128.Create((byte)0x80)) == Vector128<byte>.Zero;
+        }
+        else if (length >= 8)
+        {
+            var bytes = Unsafe.ReadUnaligned<ulong>(ref source) | Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, length - 8));
+            return (bytes & 0x8080_8080_8080_8080) == 0;
+        }
+        else if (length >= 4)
+        {
+            var bytes = Unsafe.ReadUnaligned<uint>(ref source) | Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, length - 4));
+            return (bytes & 0x8080_8080) == 0;
+        }
+        else
+        {// 1 to 3 bytes: the first, the middle and the last one.
+            return ((source | Unsafe.Add(ref source, length >> 1) | Unsafe.Add(ref source, length - 1)) & 0x80) == 0;
+        }
+    }
+
+    /// <summary>
+    /// Converts 1 to 32 bytes of ASCII text to characters. The first and the last part overlap unless they cover the text exactly.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WidenShortAscii(ReadOnlySpan<byte> ascii, Span<char> characters)
+    {
+        ref var source = ref MemoryMarshal.GetReference(ascii);
+        ref var destination = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(characters));
+        var length = ascii.Length;
+        if (length >= 16)
+        {
+            var (first8, second8) = Vector128.Widen(Vector128.LoadUnsafe(ref source));
+            var (third8, last8) = Vector128.Widen(Vector128.LoadUnsafe(ref source, (nuint)(length - 16)));
+            first8.StoreUnsafe(ref destination);
+            second8.StoreUnsafe(ref destination, 8);
+            third8.StoreUnsafe(ref destination, (nuint)(length - 16));
+            last8.StoreUnsafe(ref destination, (nuint)(length - 8));
+        }
+        else if (length >= 8)
+        {
+            var first = Unsafe.ReadUnaligned<ulong>(ref source);
+            var last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, length - 8));
+            var (first8, last8) = Vector128.Widen(Vector128.Create(first, last).AsByte());
+            first8.StoreUnsafe(ref destination);
+            last8.StoreUnsafe(ref destination, (nuint)(length - 8));
+        }
+        else if (length >= 4)
+        {
+            var first = Unsafe.ReadUnaligned<uint>(ref source);
+            var last = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, length - 4));
+            var wide = Vector128.WidenLower(Vector128.CreateScalarUnsafe(first | ((ulong)last << 32)).AsByte()).AsUInt64();
+            Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref destination), wide.ToScalar());
+            Unsafe.WriteUnaligned(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref destination, length - 4)), wide.GetElement(1));
+        }
+        else
+        {// 1 to 3 bytes: the first, the middle and the last one.
+            destination = source;
+            Unsafe.Add(ref destination, length >> 1) = Unsafe.Add(ref source, length >> 1);
+            Unsafe.Add(ref destination, length - 1) = Unsafe.Add(ref source, length - 1);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AdvanceUnchecked(int count)
+    {// The caller checks that the bytes are available.
+        this.remaining -= count;
+        this.b = ref Unsafe.Add(ref this.b, count);
+    }
+
     private readonly void ValidateStringPayload(scoped ReadOnlySpan<byte> span)
     {
         if (this.validateStringValues && !Utf8.IsValid(span))
@@ -1215,7 +1537,7 @@ public ref partial struct TinyhandReader
         var byteLength = this.GetStringLengthInBytes();
         var span = this.ReadRaw(byteLength);
         this.ValidateStringPayload(span);
-        var value = Encoding.UTF8.GetString(span);
+        var value = CreateString(span);
         return value;
     }
 
@@ -1266,6 +1588,87 @@ public ref partial struct TinyhandReader
         return false;
     }
 
+    /// <summary>
+    /// Reads the header of an array with less than 16 elements, which is the most frequent case, if the remaining data can contain the elements.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadFixArrayHeader(out int count)
+    {
+        if (this.remaining > 0)
+        {
+            count = this.b - MessagePackCode.MinFixArray;
+            if ((uint)count <= 0xF && count < this.remaining)
+            {
+                this.AdvanceUnchecked(1);
+                this.ReserveCollection(count, false);
+                return true;
+            }
+        }
+
+        count = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the header of a map with less than 16 pairs, which is the most frequent case, if the remaining data can contain the pairs.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadFixMapHeader(out int count)
+    {
+        if (this.remaining > 0)
+        {
+            count = this.b - MessagePackCode.MinFixMap;
+            if ((uint)count <= 0xF && (count * 2) < this.remaining)
+            {
+                this.AdvanceUnchecked(1);
+                this.ReserveCollection(count, true);
+                return true;
+            }
+        }
+
+        count = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadArrayHeaderSlow()
+    {
+        ThrowInsufficientBufferUnless(this.TryReadArrayHeader(out int count));
+
+        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
+        // We allow for each primitive to be the minimal 1 byte in size.
+        // Formatters that know each element is larger can optionally add a stronger check.
+        ThrowInsufficientBufferUnless((uint)count <= (uint)this.Remaining);
+
+        return count;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadMapHeaderSlow()
+    {
+        ThrowInsufficientBufferUnless(this.TryReadMapHeader(out int count));
+
+        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
+        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
+        // Formatters that know each element is larger can optionally add a stronger check.
+        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
+
+        return count;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReadMapHeaderOrEmptyArraySlow()
+    {
+        ThrowInsufficientBufferUnless(this.TryReadMapHeaderOrEmptyArray(out int count));
+
+        // Protect against corrupted or mischievious data that may lead to allocating way too much memory.
+        // We allow for each primitive to be the minimal 1 byte in size, and we have a key=value map, so that's 2 bytes.
+        // Formatters that know each element is larger can optionally add a stronger check.
+        ThrowInsufficientBufferUnless((uint)count <= (uint)this.remaining / 2);
+
+        return count;
+    }
+
     private bool TrySkipPayload(int length, bool text)
     {
         if ((uint)length > (uint)this.remaining)
@@ -1278,7 +1681,7 @@ public ref partial struct TinyhandReader
             this.ValidateStringPayload(MemoryMarshal.CreateReadOnlySpan(ref this.b, length));
         }
 
-        this.Advance(length);
+        this.AdvanceUnchecked(length);
         return true;
     }
 
@@ -1437,6 +1840,7 @@ public ref partial struct TinyhandReader
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryReadBinHeader(out int length)
     {
         if (!this.TryReadBinHeaderCore(out length))
@@ -1448,6 +1852,7 @@ public ref partial struct TinyhandReader
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryReadBinHeaderCore(out int length)
     {
         if (!this.TryRead(out byte code))

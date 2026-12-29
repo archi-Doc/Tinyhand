@@ -2,6 +2,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Arc.IO;
 
 #pragma warning disable SA1011 // Closing square brackets should be spaced correctly
@@ -218,7 +219,15 @@ public ref struct TinyhandGroupWriter
         }
 
         var length = indents * 2;
-        span.Slice(position, length).Fill(TinyhandConstants.Space);
+        if (length <= Vector128<byte>.Count && Vector128.IsHardwareAccelerated)
+        {// The bytes behind the indent are overwritten later.
+            Vector128.Create(TinyhandConstants.Space).CopyTo(span.Slice(position));
+        }
+        else
+        {
+            span.Slice(position, length).Fill(TinyhandConstants.Space);
+        }
+
         return position + length;
     }
 }

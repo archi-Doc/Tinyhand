@@ -2,10 +2,11 @@
 
 using System;
 using System.Buffers;
-using System.Buffers.Binary;
-using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Text;
 using System.Text.Unicode;
 using Arc;
@@ -53,6 +54,40 @@ public ref struct TinyhandWriter
     /// A common level for <see cref="TinyhandSerializer.SerializeSignature{T}(T, int)"/>. The library itself does not use it.
     /// </summary>
     public const int DefaultSignatureLevel = 0x0000_1000;
+
+    // The formats of integers and headers are selected with a table instead of branches, based on MessagePackPrimitives of MessagePack for C# (https://github.com/Cysharp/MessagePack-CSharp).
+    // The index is the number of leading zeros. An entry consists of the shift that moves the value next to the code (bits 0 to 7), the code (bits 8 to 15), and the length including the code (bits 16 to 23).
+    // The shift is for 64-bit values. The same entries are used for 32-bit values, because the shift operator of C# then uses only the lower 5 bits (56, 48, 32 -> 24, 16, 0).
+    private const int FormatStoreLength = 5; // The number of bytes that are stored for a 32-bit value, also if the value is shorter.
+    private const int FormatStoreLength64 = 9; // The number of bytes that are stored for a 64-bit value, also if the value is shorter.
+    private const int LongMixedTextLength = 64; // The number of remaining characters from which text of several kinds of characters is left to the encoder of the runtime.
+    private const int MaxShortStringLength = 65536; // The number of characters up to which a string is encoded here. Longer strings are left to the encoder of the runtime: the loops of this type were measured up to a few thousand characters.
+    private const uint Format8 = (2u << 16) | 56;
+    private const uint Format16 = (3u << 16) | 48;
+    private const uint Format32 = (5u << 16) | 32;
+    private const uint Format64 = 9u << 16;
+    private const uint U8 = Format8 | ((uint)MessagePackCode.UInt8 << 8);
+    private const uint U16 = Format16 | ((uint)MessagePackCode.UInt16 << 8);
+    private const uint U32 = Format32 | ((uint)MessagePackCode.UInt32 << 8);
+    private const uint U64 = Format64 | ((uint)MessagePackCode.UInt64 << 8);
+    private const uint I8 = Format8 | ((uint)MessagePackCode.Int8 << 8);
+    private const uint I16 = Format16 | ((uint)MessagePackCode.Int16 << 8);
+    private const uint I32 = Format32 | ((uint)MessagePackCode.Int32 << 8);
+    private const uint I64 = Format64 | ((uint)MessagePackCode.Int64 << 8);
+    private const uint A16 = Format16 | ((uint)MessagePackCode.Array16 << 8);
+    private const uint A32 = Format32 | ((uint)MessagePackCode.Array32 << 8);
+    private const uint M16 = Format16 | ((uint)MessagePackCode.Map16 << 8);
+    private const uint M32 = Format32 | ((uint)MessagePackCode.Map32 << 8);
+    private const uint B16 = Format16 | ((uint)MessagePackCode.Bin16 << 8);
+    private const uint B32 = Format32 | ((uint)MessagePackCode.Bin32 << 8);
+    private const uint S8 = Format8 | ((uint)MessagePackCode.Str8 << 8);
+    private const uint S16 = Format16 | ((uint)MessagePackCode.Str16 << 8);
+    private const uint S32 = Format32 | ((uint)MessagePackCode.Str32 << 8);
+
+    // The type code of an extension follows the length, so the header is one byte longer.
+    private const uint E8 = Format8 + (1u << 16) + ((uint)MessagePackCode.Ext8 << 8);
+    private const uint E16 = Format16 + (1u << 16) + ((uint)MessagePackCode.Ext16 << 8);
+    private const uint E32 = Format32 + (1u << 16) + ((uint)MessagePackCode.Ext32 << 8);
 
     /// <summary>
     /// Creates a writer that uses pooled memory. Dispose it after use.
@@ -122,6 +157,51 @@ public ref struct TinyhandWriter
     /// Gets the number of bytes that have been written.
     /// </summary>
     public long Written => this.writer.Written;
+
+    // Index: the number of leading zeros as a 64-bit value; for a negative value 64 + the number of leading zeros of ~value.
+    // Values that fit in one byte are written before the table is used, so their entries are only placeholders.
+    private static ReadOnlySpan<uint> IntegerFormats =>
+    [
+        U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, // 0 to 31: 33 to 64 bits
+        U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64, U64,
+        U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, // 32 to 47: 17 to 32 bits
+        U16, U16, U16, U16, U16, U16, U16, U16, // 48 to 55: 9 to 16 bits
+        U8, U8, U8, U8, U8, U8, U8, U8, U8, // 56 to 64: 0 to 8 bits
+        I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, // 65 to 96: 32 to 63 bits
+        I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64,
+        I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, // 97 to 112: 16 to 31 bits
+        I16, I16, I16, I16, I16, I16, I16, I16, // 113 to 120: 8 to 15 bits
+        I8, I8, I8, I8, I8, I8, I8, I8, // 121 to 128: 0 to 7 bits
+    ];
+
+    // Index: the number of leading zeros as a 32-bit value. 0 to 15: 17 to 32 bits, 16 to 23: 9 to 16 bits, 24 to 32: 0 to 8 bits.
+    private static ReadOnlySpan<uint> ArrayHeaderFormats =>
+    [
+        A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32, A32,
+        A16, A16, A16, A16, A16, A16, A16, A16,
+        A16, A16, A16, A16, A16, A16, A16, A16, A16,
+    ];
+
+    private static ReadOnlySpan<uint> MapHeaderFormats =>
+    [
+        M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32, M32,
+        M16, M16, M16, M16, M16, M16, M16, M16,
+        M16, M16, M16, M16, M16, M16, M16, M16, M16,
+    ];
+
+    private static ReadOnlySpan<uint> StringHeaderFormats =>
+    [
+        S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32, S32,
+        S16, S16, S16, S16, S16, S16, S16, S16,
+        S8, S8, S8, S8, S8, S8, S8, S8, S8,
+    ];
+
+    private static ReadOnlySpan<uint> ExtensionHeaderFormats =>
+    [
+        E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32, E32,
+        E16, E16, E16, E16, E16, E16, E16, E16,
+        E8, E8, E8, E8, E8, E8, E8, E8, E8,
+    ];
 
     #endregion
 
@@ -253,6 +333,12 @@ public ref struct TinyhandWriter
     /// <param name="sequence">The bytes.</param>
     public void WriteRaw(scoped in ReadOnlySequence<byte> sequence)
     {
+        if (sequence.IsSingleSegment)
+        {
+            this.writer.Write(sequence.FirstSpan);
+            return;
+        }
+
         foreach (ReadOnlyMemory<byte> segment in sequence)
         {
             this.writer.Write(segment.Span);
@@ -346,7 +432,9 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteRawUInt128(UInt128 value)
     {
-        BinaryPrimitives.WriteUInt128BigEndian(MemoryMarshal.CreateSpan(ref this.writer.Append(16), 16), value);
+        ref byte destination = ref this.writer.Append(16);
+        BuiltinEncoder.WriteBigEndian(ref destination, (ulong)(value >> 64));
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 8), unchecked((ulong)value));
     }
 
     /// <summary>
@@ -385,13 +473,9 @@ public ref struct TinyhandWriter
         {
             this.writer.Append(1) = (byte)(MessagePackCode.MinFixArray | count);
         }
-        else if (count <= ushort.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.Array16, (ushort)count);
-        }
         else
         {
-            this.WriteCode(MessagePackCode.Array32, count);
+            this.WriteFormat(count, GetFormat(ArrayHeaderFormats, count));
         }
     }
 
@@ -410,19 +494,16 @@ public ref struct TinyhandWriter
     /// Writes the header of a map. Write a key and a value for each pair after it.
     /// </summary>
     /// <param name="count">The number of pairs.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteMapHeader(uint count)
     {
         if (count <= MessagePackRange.MaxFixMapCount)
         {
             this.writer.Append(1) = (byte)(MessagePackCode.MinFixMap | count);
         }
-        else if (count <= ushort.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.Map16, (ushort)count);
-        }
         else
         {
-            this.WriteCode(MessagePackCode.Map32, count);
+            this.WriteFormat(count, GetFormat(MapHeaderFormats, count));
         }
     }
 
@@ -430,16 +511,14 @@ public ref struct TinyhandWriter
     /// Writes an integer in the smallest format (1 to 2 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(byte value)
     {
-        if (value <= MessagePackCode.MaxFixInt)
-        {
-            this.writer.Append(1) = value;
-        }
-        else
-        {
-            this.WriteUInt8(value);
-        }
+        // A fixint overwrites the prefix. Other values follow it.
+        var extra = value >> 7;
+        ref byte destination = ref this.writer.Append(1 + extra);
+        destination = MessagePackCode.UInt8;
+        Unsafe.Add(ref destination, extra) = value;
     }
 
     /// <summary>
@@ -455,16 +534,13 @@ public ref struct TinyhandWriter
     /// Writes an integer in the smallest format (1 to 2 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(sbyte value)
     {
-        if (value < MessagePackRange.MinFixNegativeInt)
-        {
-            this.WriteInt8(value);
-        }
-        else
-        {
-            this.writer.Append(1) = unchecked((byte)value);
-        }
+        var extra = (int)(unchecked((uint)(value - MessagePackRange.MinFixNegativeInt)) >> 31);
+        ref byte destination = ref this.writer.Append(1 + extra);
+        destination = MessagePackCode.Int8;
+        Unsafe.Add(ref destination, extra) = unchecked((byte)value);
     }
 
     /// <summary>
@@ -480,20 +556,10 @@ public ref struct TinyhandWriter
     /// Writes an integer in the smallest format (1 to 3 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(ushort value)
     {
-        if (value <= MessagePackRange.MaxFixPositiveInt)
-        {
-            this.writer.Append(1) = unchecked((byte)value);
-        }
-        else if (value <= byte.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.UInt8, unchecked((byte)value));
-        }
-        else
-        {
-            this.WriteUInt16(value);
-        }
+        this.Write((uint)value);
     }
 
     /// <summary>
@@ -509,28 +575,10 @@ public ref struct TinyhandWriter
     /// Writes an integer in the smallest format (1 to 3 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(short value)
     {
-        if (value >= 0)
-        {
-            this.Write((ushort)value);
-        }
-        else
-        {
-            // negative int(use int)
-            if (value >= MessagePackRange.MinFixNegativeInt)
-            {
-                this.writer.Append(1) = unchecked((byte)value);
-            }
-            else if (value >= sbyte.MinValue)
-            {
-                this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
-            }
-            else
-            {
-                this.WriteInt16(value);
-            }
-        }
+        this.Write((int)value);
     }
 
     /// <summary>
@@ -547,23 +595,15 @@ public ref struct TinyhandWriter
     /// </summary>
     /// <param name="value">The value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public unsafe void Write(uint value)
+    public void Write(uint value)
     {
         if (value <= MessagePackRange.MaxFixPositiveInt)
         {
             this.writer.Append(1) = unchecked((byte)value);
         }
-        else if (value <= byte.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.UInt8, unchecked((byte)value));
-        }
-        else if (value <= ushort.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.UInt16, (ushort)value);
-        }
         else
         {
-            this.WriteUInt32(value);
+            this.WriteFormat(value, GetIntegerFormat(BitOperations.LeadingZeroCount(value) + 32));
         }
     }
 
@@ -583,29 +623,15 @@ public ref struct TinyhandWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(int value)
     {
-        if (value >= 0)
+        if (unchecked((uint)(value - MessagePackRange.MinFixNegativeInt)) <= MessagePackRange.MaxFixPositiveInt - MessagePackRange.MinFixNegativeInt)
         {
-            this.Write((uint)value);
+            this.writer.Append(1) = unchecked((byte)value);
         }
         else
         {
-            // negative int(use int)
-            if (value >= MessagePackRange.MinFixNegativeInt)
-            {
-                this.writer.Append(1) = unchecked((byte)value);
-            }
-            else if (value >= sbyte.MinValue)
-            {
-                this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
-            }
-            else if (value >= short.MinValue)
-            {
-                this.WriteCode(MessagePackCode.Int16, unchecked((ushort)value));
-            }
-            else
-            {
-                this.WriteInt32(value);
-            }
+            var sign = value >> 31; // 0 or -1
+            var index = BitOperations.LeadingZeroCount((uint)(value ^ sign)) + 32 + (sign & 64);
+            this.WriteFormat(unchecked((uint)value), GetIntegerFormat(index));
         }
     }
 
@@ -622,27 +648,16 @@ public ref struct TinyhandWriter
     /// Writes an integer in the smallest format (1 to 9 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(ulong value)
     {
         if (value <= MessagePackRange.MaxFixPositiveInt)
         {
             this.writer.Append(1) = unchecked((byte)value);
         }
-        else if (value <= byte.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.UInt8, unchecked((byte)value));
-        }
-        else if (value <= ushort.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.UInt16, (ushort)value);
-        }
-        else if (value <= uint.MaxValue)
-        {
-            this.WriteCode(MessagePackCode.UInt32, (uint)value);
-        }
         else
         {
-            this.WriteUInt64(value);
+            this.WriteFormat(value, GetIntegerFormat(BitOperations.LeadingZeroCount(value)));
         }
     }
 
@@ -659,35 +674,18 @@ public ref struct TinyhandWriter
     /// Writes an integer in the smallest format (1 to 9 bytes).
     /// </summary>
     /// <param name="value">The value.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(long value)
     {
-        if (value >= 0)
+        if (unchecked((ulong)(value - MessagePackRange.MinFixNegativeInt)) <= MessagePackRange.MaxFixPositiveInt - MessagePackRange.MinFixNegativeInt)
         {
-            this.Write((ulong)value);
+            this.writer.Append(1) = unchecked((byte)value);
         }
         else
         {
-            // negative int(use int)
-            if (value >= MessagePackRange.MinFixNegativeInt)
-            {
-                this.writer.Append(1) = unchecked((byte)value);
-            }
-            else if (value >= sbyte.MinValue)
-            {
-                this.WriteCode(MessagePackCode.Int8, unchecked((byte)value));
-            }
-            else if (value >= short.MinValue)
-            {
-                this.WriteCode(MessagePackCode.Int16, unchecked((ushort)value));
-            }
-            else if (value >= int.MinValue)
-            {
-                this.WriteCode(MessagePackCode.Int32, unchecked((uint)value));
-            }
-            else
-            {
-                this.WriteInt64(value);
-            }
+            var sign = value >> 63; // 0 or -1
+            var index = BitOperations.LeadingZeroCount((ulong)(value ^ sign)) + ((int)sign & 64);
+            this.WriteFormat(unchecked((ulong)value), GetIntegerFormat(index));
         }
     }
 
@@ -743,7 +741,7 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteInt128(Int128 value)
     {
-        BuiltinEncoder.WriteExtension(ref this.writer.Append(18), MessagePackExtensionCodes.Int128, unchecked((UInt128)value));
+        this.WriteFixExt16(MessagePackExtensionCodes.Int128, unchecked((UInt128)value));
     }
 
     /// <summary>
@@ -752,23 +750,27 @@ public ref struct TinyhandWriter
     /// <param name="value">The value.</param>
     public void WriteUInt128(UInt128 value)
     {
-        BuiltinEncoder.WriteExtension(ref this.writer.Append(18), MessagePackExtensionCodes.UInt128, value);
+        this.WriteFixExt16(MessagePackExtensionCodes.UInt128, value);
     }
 
     /// <summary>
     /// Writes a boolean.
     /// </summary>
     /// <param name="value">The value.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(bool value)
     {
-        this.writer.Append(1) = value ? MessagePackCode.True : MessagePackCode.False;
+        // Without a branch, because booleans are often unpredictable. Any value other than 0 is true, also if it did not come from .NET.
+        var bits = (int)Unsafe.BitCast<bool, byte>(value);
+        this.writer.Append(1) = unchecked((byte)(MessagePackCode.False | ((uint)-bits >> 31)));
     }
 
     /// <summary>
     /// Writes a character as an integer.
     /// </summary>
     /// <param name="value">The value.</param>
-    public void Write(char value) => this.Write((ushort)value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Write(char value) => this.Write((uint)value);
 
     /// <summary>
     /// Writes a 32-bit floating-point number.
@@ -879,9 +881,8 @@ public ref struct TinyhandWriter
     /// <param name="src">The bytes.</param>
     public void Write(scoped ReadOnlySpan<byte> src)
     {
-        int length = src.Length;
-        this.WriteBinHeader(length);
-        src.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
+        ref byte destination = ref this.AppendBin(src.Length);
+        src.CopyTo(MemoryMarshal.CreateSpan(ref destination, src.Length));
     }
 
     /// <summary>
@@ -890,9 +891,9 @@ public ref struct TinyhandWriter
     /// <param name="src">The bytes.</param>
     public void Write(in ReadOnlySequence<byte> src)
     {
-        int length = checked((int)src.Length);
-        this.WriteBinHeader(length);
-        src.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
+        var length = checked((int)src.Length);
+        ref byte destination = ref this.AppendBin(length);
+        src.CopyTo(MemoryMarshal.CreateSpan(ref destination, length));
     }
 
     /// <summary>
@@ -932,19 +933,20 @@ public ref struct TinyhandWriter
     public void WriteString(in ReadOnlySequence<byte> utf8Bytes)
     {
         var length = checked((int)utf8Bytes.Length);
-        this.WriteStringHeader(length);
-        utf8Bytes.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
+        ref byte destination = ref this.AppendString(length);
+        utf8Bytes.CopyTo(MemoryMarshal.CreateSpan(ref destination, length));
     }
 
     /// <summary>
     /// Writes a string from UTF-8 text.
     /// </summary>
     /// <param name="utf8Bytes">The UTF-8 text. It is not validated.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteString(ReadOnlySpan<byte> utf8Bytes)
     {
-        var length = utf8Bytes.Length;
-        this.WriteStringHeader(length);
-        utf8Bytes.CopyTo(MemoryMarshal.CreateSpan(ref this.writer.Append(length), length));
+        // It is inlined, so that a literal is written with a few constant stores.
+        ref byte destination = ref this.AppendString(utf8Bytes.Length);
+        utf8Bytes.CopyTo(MemoryMarshal.CreateSpan(ref destination, utf8Bytes.Length));
     }
 
     /// <summary>
@@ -961,23 +963,11 @@ public ref struct TinyhandWriter
         {
             this.writer.Append(1, byteCount + 1) = (byte)(MessagePackCode.MinFixStr | byteCount);
         }
-        else if (byteCount <= byte.MaxValue)
-        {
-            ref byte destination = ref this.writer.Append(2, byteCount + 2);
-            destination = MessagePackCode.Str8;
-            Unsafe.Add(ref destination, 1) = (byte)byteCount;
-        }
-        else if (byteCount <= ushort.MaxValue)
-        {
-            ref byte destination = ref this.writer.Append(3, byteCount + 3);
-            destination = MessagePackCode.Str16;
-            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (ushort)byteCount);
-        }
         else
-        {
-            ref byte destination = ref this.writer.Append(5, checked(byteCount + 5));
-            destination = MessagePackCode.Str32;
-            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (uint)byteCount);
+        {// The reserved space includes the payload, so it is always larger than the 5 bytes that are stored.
+            var format = GetFormat(StringHeaderFormats, (uint)byteCount);
+            var headerLength = GetLength(format);
+            StoreFormat(ref this.writer.Append(headerLength, checked(byteCount + headerLength)), (uint)byteCount, format);
         }
     }
 
@@ -986,7 +976,7 @@ public ref struct TinyhandWriter
     /// </summary>
     /// <param name="value">The string, or null to write nil.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public unsafe void Write(string? value)
+    public void Write(string? value)
     {
         if (value == null)
         {
@@ -994,29 +984,16 @@ public ref struct TinyhandWriter
             return;
         }
 
-        ref byte buffer = ref this.WriteString_PrepareSpan(value.Length, out int bufferSize, out int useOffset);
-        fixed (char* pValue = value)
-        {
-            fixed (byte* pBuffer = &buffer)
-            {
-                int byteCount = Encoding.UTF8.GetBytes(pValue, value.Length, pBuffer + useOffset, bufferSize);
-                this.WriteString_PostEncoding(pBuffer, useOffset, byteCount);
-            }
-        }
+        this.WriteUtf16(ref MemoryMarshal.GetReference(value.AsSpan()), value.Length);
     }
 
     /// <summary>
     /// Writes a string.
     /// </summary>
     /// <param name="value">The characters.</param>
-    public unsafe void Write(scoped ReadOnlySpan<char> value)
+    public void Write(scoped ReadOnlySpan<char> value)
     {
-        ref byte buffer = ref this.WriteString_PrepareSpan(value.Length, out int bufferSize, out int useOffset);
-        fixed (byte* pBuffer = &buffer)
-        {
-            int byteCount = Encoding.UTF8.GetBytes(value, new Span<byte>(pBuffer + useOffset, bufferSize));
-            this.WriteString_PostEncoding(pBuffer, useOffset, byteCount);
-        }
+        this.WriteUtf16(ref MemoryMarshal.GetReference(value), value.Length);
     }
 
     /// <summary>
@@ -1027,41 +1004,28 @@ public ref struct TinyhandWriter
     {
         var length = extensionHeader.Length;
         var typeCode = extensionHeader.TypeCode;
-        var fixedCode = length switch
-        {
-            1 => MessagePackCode.FixExt1,
-            2 => MessagePackCode.FixExt2,
-            4 => MessagePackCode.FixExt4,
-            8 => MessagePackCode.FixExt8,
-            16 => MessagePackCode.FixExt16,
-            _ => default,
-        };
+        if (length <= 16 && (length & (length - 1)) == 0)
+        {// 0, 1, 2, 4, 8, 16
+            if (length == 0)
+            {
+                ref byte empty = ref this.writer.Append(3);
+                empty = MessagePackCode.Ext8;
+                Unsafe.Add(ref empty, 1) = 0;
+                Unsafe.Add(ref empty, 2) = typeCode;
+                return;
+            }
 
-        if (fixedCode != default)
-        {
-            this.WriteCode(fixedCode, typeCode);
+            // The codes of the 5 fixed lengths are consecutive.
+            this.WriteCode((byte)(MessagePackCode.FixExt1 + BitOperations.TrailingZeroCount(length)), typeCode);
+            return;
         }
-        else if (length <= byte.MaxValue)
-        {
-            ref byte destination = ref this.writer.Append(3, (int)length + 3);
-            destination = MessagePackCode.Ext8;
-            Unsafe.Add(ref destination, 1) = (byte)length;
-            Unsafe.Add(ref destination, 2) = typeCode;
-        }
-        else if (length <= ushort.MaxValue)
-        {
-            ref byte destination = ref this.writer.Append(4, (int)length + 4);
-            destination = MessagePackCode.Ext16;
-            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (ushort)length);
-            Unsafe.Add(ref destination, 3) = typeCode;
-        }
-        else
-        {
-            ref byte destination = ref this.writer.Append(6);
-            destination = MessagePackCode.Ext32;
-            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), length);
-            Unsafe.Add(ref destination, 5) = typeCode;
-        }
+
+        // The length is 3 or more, so the reserved space is not smaller than the 5 bytes that are stored.
+        var format = GetFormat(ExtensionHeaderFormats, length);
+        var headerLength = GetLength(format);
+        ref byte destination = ref this.writer.Append(headerLength, length <= ushort.MaxValue ? (int)length + headerLength : headerLength);
+        StoreFormat(ref destination, length, format);
+        Unsafe.Add(ref destination, headerLength - 1) = typeCode;
     }
 
     /// <summary>
@@ -1107,17 +1071,17 @@ public ref struct TinyhandWriter
         var source = utf16.AsSpan();
         var maxByteCount = Encoding.UTF8.GetMaxByteCount(source.Length);
 
-        Span<byte> span = this.writer.GetSpan(checked(maxByteCount + 6));
+        ref byte destination = ref this.writer.GetReference(checked(maxByteCount + 6));
 
         // Invalid sequences are replaced (as Encoding.UTF8 does in Write(string)) rather than
         // silently truncating the identifier at the first one.
-        Utf8.FromUtf16(source, span.Slice(6), out var _, out var bytesWritten, replaceInvalidSequences: true);
+        Utf8.FromUtf16(source, MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, 6), maxByteCount), out var _, out var bytesWritten, replaceInvalidSequences: true);
 
-        span[0] = MessagePackCode.Ext32;
-        BinaryPrimitives.WriteUInt32BigEndian(span.Slice(1), (uint)bytesWritten);
-        span[5] = MessagePackExtensionCodes.Identifier;
+        destination = MessagePackCode.Ext32;
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (uint)bytesWritten);
+        Unsafe.Add(ref destination, 5) = MessagePackExtensionCodes.Identifier;
 
-        this.writer.Advance(bytesWritten + 6);
+        this.writer.AdvanceUnchecked(bytesWritten + 6);
     }
 
     /// <summary>
@@ -1183,6 +1147,415 @@ public ref struct TinyhandWriter
     internal readonly ReadOnlySpan<byte> PeekWrittenSpan() => this.writer.PeekWrittenSpan();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetIntegerFormat(int index)
+        => Unsafe.Add(ref MemoryMarshal.GetReference(IntegerFormats), (nint)(uint)index);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetFormat(ReadOnlySpan<uint> formats, uint value)
+        => Unsafe.Add(ref MemoryMarshal.GetReference(formats), (nint)(uint)BitOperations.LeadingZeroCount(value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetLength(uint format) => (int)(format >> 16);
+
+    /// <summary>
+    /// Stores a code and a 32-bit value without a branch. It always stores 5 bytes, also if the format is shorter.
+    /// </summary>
+    /// <param name="destination">The position to write to.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="format">The entry of the table.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreFormat(ref byte destination, uint value, uint format)
+    {
+        destination = unchecked((byte)(format >> 8));
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), value << (int)format);
+    }
+
+    /// <summary>
+    /// Encodes 0 to 31 characters if all of them are ASCII characters. It stores no more bytes than characters.
+    /// </summary>
+    /// <param name="source">The first character.</param>
+    /// <param name="length">The number of characters.</param>
+    /// <param name="destination">The position to write to.</param>
+    /// <returns><see langword="false"/> if there is another character. The content of the destination is then undefined.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryEncodeShortAscii(ref char source, int length, ref byte destination)
+    {
+        // The first and the last part are read separately. They can overlap, so any length is possible without a loop.
+        ref byte bytes = ref Unsafe.As<char, byte>(ref source);
+        if (length >= 8)
+        {
+            ref byte last = ref Unsafe.Add(ref bytes, (nint)(uint)((length - 8) * 2));
+            var first8 = Vector128.LoadUnsafe(ref bytes).AsUInt16();
+            var last8 = Vector128.LoadUnsafe(ref last).AsUInt16();
+            if (length <= 16)
+            {
+                if (((first8 | last8) & Vector128.Create((ushort)0xFF80)) != Vector128<ushort>.Zero)
+                {
+                    return false;
+                }
+
+                var ascii = NarrowAscii(first8, last8).AsUInt64();
+                Unsafe.WriteUnaligned(ref destination, ascii.ToScalar());
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 8), ascii.GetElement(1));
+                return true;
+            }
+
+            var second8 = Vector128.LoadUnsafe(ref bytes, 16).AsUInt16();
+            var third8 = Vector128.LoadUnsafe(ref Unsafe.Subtract(ref last, 16)).AsUInt16();
+            if (((first8 | second8 | third8 | last8) & Vector128.Create((ushort)0xFF80)) != Vector128<ushort>.Zero)
+            {
+                return false;
+            }
+
+            NarrowAscii(first8, second8).StoreUnsafe(ref destination);
+            NarrowAscii(third8, last8).StoreUnsafe(ref Unsafe.Add(ref destination, length - 16));
+            return true;
+        }
+        else if (length >= 4)
+        {
+            var first4 = Unsafe.ReadUnaligned<ulong>(ref bytes);
+            var last4 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref bytes, (nint)(uint)((length - 4) * 2)));
+            if (((first4 | last4) & 0xFF80_FF80_FF80_FF80) != 0)
+            {
+                return false;
+            }
+
+            var characters = Vector128.Create(first4, last4).AsUInt16();
+            var ascii = NarrowAscii(characters, characters).AsUInt64().ToScalar();
+            Unsafe.WriteUnaligned(ref destination, unchecked((uint)ascii));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 4), (uint)(ascii >> 32));
+            return true;
+        }
+        else if (length != 0)
+        {// 1 to 3: the first, the middle, and the last character.
+            uint first = source;
+            uint middle = Unsafe.Add(ref source, length >> 1);
+            uint last = Unsafe.Add(ref source, length - 1);
+            if ((first | middle | last) > 0x7F)
+            {
+                return false;
+            }
+
+            destination = (byte)first;
+            Unsafe.Add(ref destination, length >> 1) = (byte)middle;
+            Unsafe.Add(ref destination, length - 1) = (byte)last;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Encodes 32 or more characters if all of them are ASCII characters. It stores no more bytes than characters.
+    /// </summary>
+    /// <param name="source">The first character.</param>
+    /// <param name="length">The number of characters.</param>
+    /// <param name="destination">The position to write to.</param>
+    /// <returns><see langword="false"/> if there is another character. The content of the destination is then undefined.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryEncodeAscii(ref char source, int length, ref byte destination)
+    {
+        if (Avx2.IsSupported)
+        {
+            var end = (nuint)(uint)(length - 32);
+            for (nuint i = 0; i < end; i += 32)
+            {
+                if (!TryEncodeAscii32(ref source, ref destination, i))
+                {
+                    return false;
+                }
+            }
+
+            return TryEncodeAscii32(ref source, ref destination, end);
+        }
+
+        var last = (nuint)(uint)(length - 16);
+        for (nuint i = 0; i < last; i += 16)
+        {
+            if (!TryEncodeAscii16(ref source, ref destination, i))
+            {
+                return false;
+            }
+        }
+
+        return TryEncodeAscii16(ref source, ref destination, last); // It overlaps the previous part unless the length is a multiple of 16.
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryEncodeAscii32(ref char source, ref byte destination, nuint offset)
+    {
+        ref ushort characters = ref Unsafe.As<char, ushort>(ref source);
+        var lower = Vector256.LoadUnsafe(ref characters, offset);
+        var upper = Vector256.LoadUnsafe(ref characters, offset + 16);
+        if (((lower | upper) & Vector256.Create((ushort)0xFF80)) != Vector256<ushort>.Zero)
+        {
+            return false;
+        }
+
+        // Pack works within 128-bit lanes. Swap the middle two 64-bit blocks.
+        var packed = Avx2.PackUnsignedSaturate(lower.AsInt16(), upper.AsInt16());
+        Avx2.Permute4x64(packed.AsUInt64(), 0xD8).AsByte().StoreUnsafe(ref destination, offset);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryEncodeAscii16(ref char source, ref byte destination, nuint offset)
+    {
+        ref ushort characters = ref Unsafe.As<char, ushort>(ref source);
+        var lower = Vector128.LoadUnsafe(ref characters, offset);
+        var upper = Vector128.LoadUnsafe(ref characters, offset + 8);
+        if (((lower | upper) & Vector128.Create((ushort)0xFF80)) != Vector128<ushort>.Zero)
+        {
+            return false;
+        }
+
+        NarrowAscii(lower, upper).StoreUnsafe(ref destination, offset);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EncodeThreeByteCharacters(Vector128<ushort> chars, ref byte destination)
+    {
+        // Each lane holds the first two UTF-8 bytes or the third byte. Interleave them
+        // into two overlapping stores (bytes 0..15 and 8..23).
+        var pairs = (Vector128.Create((ushort)0x80E0) | (chars >> 12) | ((chars << 2) & Vector128.Create((ushort)0x3F00))).AsByte();
+        var tails = (Vector128.Create((ushort)0x80) | (chars & Vector128.Create((ushort)0x3F))).AsByte();
+        const byte X = 0xFF;
+        var first = Ssse3.Shuffle(pairs, Vector128.Create((byte)0, 1, X, 2, 3, X, 4, 5, X, 6, 7, X, 8, 9, X, 10)) |
+            Ssse3.Shuffle(tails, Vector128.Create(X, X, 0, X, X, 2, X, X, 4, X, X, 6, X, X, 8, X));
+        var last = Ssse3.Shuffle(pairs, Vector128.Create(X, 6, 7, X, 8, 9, X, 10, 11, X, 12, 13, X, 14, 15, X)) |
+            Ssse3.Shuffle(tails, Vector128.Create((byte)4, X, X, 6, X, X, 8, X, X, 10, X, X, 12, X, X, 14));
+        first.StoreUnsafe(ref destination);
+        last.StoreUnsafe(ref destination, 8);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EncodeTwoByteCharacters(Vector128<ushort> chars, ref byte destination)
+        => (Vector128.Create((ushort)0x80C0) | (chars >> 6) | ((chars & Vector128.Create((ushort)0x3F)) << 8)).AsByte().StoreUnsafe(ref destination);
+
+    /// <summary>
+    /// Encodes characters if there is no invalid surrogate. It can store one more byte than the maximum size (3 bytes per character).
+    /// </summary>
+    /// <param name="source">The first character.</param>
+    /// <param name="length">The number of characters.</param>
+    /// <param name="destination">The position to write to.</param>
+    /// <returns>The number of UTF-8 bytes, or -1 if there is an invalid surrogate, which the encoder of the runtime replaces, or if the encoder of the runtime is faster for the text. The content of the destination is then undefined.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int TryEncodeCharacters(ref char source, int length, ref byte destination)
+    {
+        nuint count = 0;
+        nuint i = 0;
+        if (Ssse3.IsSupported && length >= 8)
+        {
+            for (; i + 8 <= (uint)length; i += 8)
+            {
+                var chars = Vector128.LoadUnsafe(ref Unsafe.As<char, ushort>(ref source), i);
+                // U+0800 through U+D7FF always encode as three bytes and exclude surrogates.
+                if (Vector128.LessThanAll(chars - Vector128.Create((ushort)0x800), Vector128.Create((ushort)0xD000)))
+                {
+                    EncodeThreeByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                    count += 24;
+                    continue;
+                }
+
+                // U+0080 through U+07FF encode as two bytes: 110xxxxx 10xxxxxx, which is one little-endian 16-bit value per character.
+                if (!Vector128.LessThanAll(chars - Vector128.Create((ushort)0x80), Vector128.Create((ushort)0x780)))
+                {// Characters of different kinds. Testing the following characters again costs more than it saves for text that alternates.
+                    if ((uint)length - i >= LongMixedTextLength)
+                    {// The encoder of the runtime is faster than the loop below for long text.
+                        return -1;
+                    }
+
+                    goto Scalar;
+                }
+
+                EncodeTwoByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                count += 16;
+            }
+
+            if (i < (uint)length)
+            {// 1 to 7 characters are left. If the last 8 characters are of one kind, they are encoded at once: the characters that are already encoded are stored again at the same position.
+                var start = (nuint)(uint)length - 8;
+                var chars = Vector128.LoadUnsafe(ref Unsafe.As<char, ushort>(ref source), start);
+                if (Vector128.LessThanAll(chars - Vector128.Create((ushort)0x800), Vector128.Create((ushort)0xD000)))
+                {
+                    count -= (i - start) * 3;
+                    EncodeThreeByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                    return (int)count + 24;
+                }
+                else if (Vector128.LessThanAll(chars - Vector128.Create((ushort)0x80), Vector128.Create((ushort)0x780)))
+                {
+                    count -= (i - start) * 2;
+                    EncodeTwoByteCharacters(chars, ref Unsafe.Add(ref destination, count));
+                    return (int)count + 16;
+                }
+            }
+        }
+
+    Scalar:
+        for (; i < (uint)length; i++)
+        {
+            uint c = Unsafe.Add(ref source, i);
+            ref byte next = ref Unsafe.Add(ref destination, count);
+            if (c >= 0x800)
+            {
+                if (c - 0xD800 < 0x800)
+                {
+                    var low = i + 1 < (uint)length ? (uint)Unsafe.Add(ref source, i + 1) - 0xDC00 : uint.MaxValue;
+                    if (c >= 0xDC00 || low >= 0x400)
+                    {
+                        return -1;
+                    }
+
+                    // 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+                    c = 0x1_0000 + ((c - 0xD800) << 10) + low;
+                    Unsafe.WriteUnaligned(ref next, 0x8080_80F0 | (c >> 18) | ((c >> 4) & 0x3F00) | ((c << 10) & 0x3F_0000) | ((c << 24) & 0x3F00_0000));
+                    count += 4;
+                    i++;
+                    continue;
+                }
+
+                // 1110xxxx 10xxxxxx 10xxxxxx, from the lowest byte of a little-endian value.
+                Unsafe.WriteUnaligned(ref next, 0x80_80E0 | (c >> 12) | ((c << 2) & 0x3F00) | ((c << 16) & 0x3F_0000));
+                count += 3;
+            }
+            else if (c >= 0x80)
+            {// 110xxxxx 10xxxxxx
+                Unsafe.WriteUnaligned(ref next, (ushort)(0x80C0 | (c >> 6) | ((c << 8) & 0x3F00)));
+                count += 2;
+            }
+            else
+            {
+                next = (byte)c;
+                count++;
+            }
+        }
+
+        return (int)count;
+    }
+
+    /// <summary>
+    /// Encodes characters of text that starts with an ASCII character, if there is no invalid surrogate. It can store one more byte than the maximum size (3 bytes per character).
+    /// </summary>
+    /// <param name="source">The first character.</param>
+    /// <param name="length">The number of characters.</param>
+    /// <param name="destination">The position to write to.</param>
+    /// <returns>The number of UTF-8 bytes, or -1 if there is an invalid surrogate, which the encoder of the runtime replaces, or if the encoder of the runtime is faster for the text. The content of the destination is then undefined.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int TryEncodeMostlyAscii(ref char source, int length, ref byte destination)
+    {
+        nuint count = 0;
+        nuint i = 0;
+        while (i + 8 <= (uint)length)
+        {
+            // 8 characters are stored as ASCII characters. If another character is among them, the bytes from that position are overwritten.
+            var chars = Vector128.LoadUnsafe(ref Unsafe.As<char, ushort>(ref source), i);
+            var others = Vector128.GreaterThan(chars, Vector128.Create((ushort)0x7F)).AsByte().ExtractMostSignificantBits();
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, count), NarrowAscii(chars, chars).AsUInt64().ToScalar());
+            if (others == 0)
+            {
+                i += 8;
+                count += 8;
+                continue;
+            }
+
+            var ascii = (nuint)(uint)(BitOperations.TrailingZeroCount(others) >> 1);
+            i += ascii;
+            count += ascii;
+
+            // The other characters are encoded one by one up to the next ASCII character, so that text of another script is not tested 8 characters at a time.
+            var longRun = i + 4; // Accented letters and symbols stand alone or in pairs. Several characters in a row are another script.
+            do
+            {
+                if (i >= longRun && (uint)length - i >= LongMixedTextLength)
+                {// Long text of another script that only starts with an ASCII character: the encoder of the runtime is faster than this loop.
+                    return -1;
+                }
+
+                var written = EncodeCharacter(ref source, i, length, ref Unsafe.Add(ref destination, count));
+                if (written < 0)
+                {
+                    return -1;
+                }
+
+                count += (nuint)(uint)written;
+                i += (nuint)(uint)(written >> 2) + 1; // A surrogate pair is 4 bytes.
+            }
+            while (i < (uint)length && Unsafe.Add(ref source, i) > 0x7F);
+        }
+
+        while (i < (uint)length)
+        {
+            var written = EncodeCharacter(ref source, i, length, ref Unsafe.Add(ref destination, count));
+            if (written < 0)
+            {
+                return -1;
+            }
+
+            count += (nuint)(uint)written;
+            i += (nuint)(uint)(written >> 2) + 1;
+        }
+
+        return (int)count;
+    }
+
+    /// <summary>
+    /// Encodes one character, or two characters that are a surrogate pair. It can store one more byte than the number that it returns.
+    /// </summary>
+    /// <returns>The number of UTF-8 bytes, which is 4 for a surrogate pair, or -1 if the surrogate is invalid.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int EncodeCharacter(ref char source, nuint i, int length, ref byte next)
+    {
+        uint c = Unsafe.Add(ref source, i);
+        if (c < 0x80)
+        {
+            next = (byte)c;
+            return 1;
+        }
+        else if (c < 0x800)
+        {// 110xxxxx 10xxxxxx
+            Unsafe.WriteUnaligned(ref next, (ushort)(0x80C0 | (c >> 6) | ((c << 8) & 0x3F00)));
+            return 2;
+        }
+        else if (c - 0xD800 >= 0x800)
+        {// 1110xxxx 10xxxxxx 10xxxxxx, from the lowest byte of a little-endian value.
+            Unsafe.WriteUnaligned(ref next, 0x80_80E0 | (c >> 12) | ((c << 2) & 0x3F00) | ((c << 16) & 0x3F_0000));
+            return 3;
+        }
+
+        var low = i + 1 < (uint)length ? (uint)Unsafe.Add(ref source, i + 1) - 0xDC00 : uint.MaxValue;
+        if (c >= 0xDC00 || low >= 0x400)
+        {
+            return -1;
+        }
+
+        // 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+        c = 0x1_0000 + ((c - 0xD800) << 10) + low;
+        Unsafe.WriteUnaligned(ref next, 0x8080_80F0 | (c >> 18) | ((c >> 4) & 0x3F00) | ((c << 10) & 0x3F_0000) | ((c << 24) & 0x3F00_0000));
+        return 4;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> NarrowAscii(Vector128<ushort> lower, Vector128<ushort> upper)
+        => Sse2.IsSupported ? Sse2.PackUnsignedSaturate(lower.AsInt16(), upper.AsInt16()) : Vector128.Narrow(lower, upper);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetStringHeaderLength(uint byteCount)
+        => byteCount <= MessagePackRange.MaxFixStringLength ? 1 : GetLength(GetFormat(StringHeaderFormats, byteCount));
+
+    /// <summary>
+    /// Estimates the length of the header of a string, so that the string can be encoded behind it.
+    /// </summary>
+    /// <param name="source">The first character.</param>
+    /// <param name="length">The number of characters.</param>
+    /// <returns>The length of the header.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int EstimateStringHeaderLength(ref char source, int length)
+    {
+        // Text that starts with a character of 3 bytes (such as Japanese) usually consists of such characters.
+        return GetStringHeaderLength(source >= 0x800 ? (uint)length * 3 : (uint)length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteCode(byte code, byte value)
     {
         ref byte destination = ref this.writer.Append(2);
@@ -1215,95 +1588,232 @@ public ref struct TinyhandWriter
     }
 
     /// <summary>
-    /// Estimates the length of the header required for a given string.
+    /// Writes a code and a 32-bit value, of which the format is selected with a table.
     /// </summary>
-    /// <param name="characterLength">The length of the string to be written, in characters.</param>
-    /// <param name="bufferSize">Receives the guaranteed length of the returned buffer.</param>
-    /// <param name="encodedBytesOffset">Receives the offset within the returned buffer to write the encoded string to.</param>
-    /// <returns>
-    /// A reference to the first byte in the buffer.
-    /// </returns>
+    /// <param name="value">The value.</param>
+    /// <param name="format">The entry of the table.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ref byte WriteString_PrepareSpan(int characterLength, out int bufferSize, out int encodedBytesOffset)
+    private void WriteFormat(uint value, uint format)
     {
-        // MaxByteCount -> WritePrefix -> GetBytes has some overheads of `MaxByteCount`
-        // solves heuristic length check
-
-        // ensure buffer by MaxByteCount(faster than GetByteCount)
-        bufferSize = checked(Encoding.UTF8.GetMaxByteCount(characterLength) + 5);
-        ref byte buffer = ref this.writer.GetReference(bufferSize);
-
-        int useOffset;
-        if (characterLength <= MessagePackRange.MaxFixStringLength)
+        // The table requires more space than a short value. Near the end of the buffer only the space of the value itself is requested, so that every buffer is filled to the last byte.
+        var span = this.writer.GetSpan(0);
+        if (span.Length >= FormatStoreLength)
         {
-            useOffset = 1;
-        }
-        else if (characterLength <= byte.MaxValue)
-        {
-            useOffset = 2;
-        }
-        else if (characterLength <= ushort.MaxValue)
-        {
-            useOffset = 3;
+            StoreFormat(ref MemoryMarshal.GetReference(span), value, format);
+            this.writer.AdvanceUnchecked(GetLength(format));
         }
         else
         {
-            useOffset = 5;
+            this.WriteFormatAtEnd(value, format);
         }
-
-        encodedBytesOffset = useOffset;
-        bufferSize -= useOffset;
-        return ref buffer;
     }
 
     /// <summary>
-    /// Finalizes an encoding of a string.
+    /// Writes a code and a 64-bit value, of which the format is selected with a table.
     /// </summary>
-    /// <param name="pBuffer">A pointer obtained from a prior call to <see cref="WriteString_PrepareSpan"/>.</param>
-    /// <param name="estimatedOffset">The offset obtained from a prior call to <see cref="WriteString_PrepareSpan"/>.</param>
-    /// <param name="byteCount">The number of bytes used to actually encode the string.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="format">The entry of the table.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private unsafe void WriteString_PostEncoding(byte* pBuffer, int estimatedOffset, int byteCount)
+    private void WriteFormat(ulong value, uint format)
     {
-        // move body and write prefix
-        if (byteCount <= MessagePackRange.MaxFixStringLength)
+        var span = this.writer.GetSpan(0);
+        if (span.Length >= FormatStoreLength64)
         {
-            Debug.Assert(estimatedOffset == 1); // Each character has at least one byte, so the estimation is based on the same or a smaller length.
-            pBuffer[0] = (byte)(MessagePackCode.MinFixStr | byteCount);
-            this.writer.AdvanceUnchecked(byteCount + 1);
-        }
-        else if (byteCount <= byte.MaxValue)
-        {
-            if (estimatedOffset != 2)
-            {
-                Buffer.MemoryCopy(pBuffer + estimatedOffset, pBuffer + 2, byteCount, byteCount);
-            }
-
-            pBuffer[0] = MessagePackCode.Str8;
-            pBuffer[1] = unchecked((byte)byteCount);
-            this.writer.AdvanceUnchecked(byteCount + 2);
-        }
-        else if (byteCount <= ushort.MaxValue)
-        {
-            if (estimatedOffset != 3)
-            {
-                Buffer.MemoryCopy(pBuffer + estimatedOffset, pBuffer + 3, byteCount, byteCount);
-            }
-
-            pBuffer[0] = MessagePackCode.Str16;
-            BuiltinEncoder.WriteBigEndian(ref pBuffer[1], (ushort)byteCount);
-            this.writer.AdvanceUnchecked(byteCount + 3);
+            ref byte destination = ref MemoryMarshal.GetReference(span);
+            destination = unchecked((byte)(format >> 8));
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), value << (int)format);
+            this.writer.AdvanceUnchecked(GetLength(format));
         }
         else
         {
-            if (estimatedOffset != 5)
-            {
-                Buffer.MemoryCopy(pBuffer + estimatedOffset, pBuffer + 5, byteCount, byteCount);
-            }
-
-            pBuffer[0] = MessagePackCode.Str32;
-            BuiltinEncoder.WriteBigEndian(ref pBuffer[1], (uint)byteCount);
-            this.writer.AdvanceUnchecked(byteCount + 5);
+            this.WriteFormatAtEnd(value, format);
         }
+    }
+
+    /// <summary>
+    /// Writes a code and a value near the end of the buffer, or to the next buffer. It stores only the bytes of the format.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <param name="format">The entry of the table.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WriteFormatAtEnd(ulong value, uint format)
+    {
+        var length = GetLength(format);
+        ref byte destination = ref this.writer.Append(length);
+        destination = unchecked((byte)(format >> 8));
+        for (var i = length - 1; i > 0; i--)
+        {
+            Unsafe.Add(ref destination, i) = unchecked((byte)value);
+            value >>= 8;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteFixExt16(byte typeCode, UInt128 value)
+    {
+        ref byte destination = ref this.writer.Append(18);
+        destination = MessagePackCode.FixExt16;
+        Unsafe.Add(ref destination, 1) = typeCode;
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 2), (ulong)(value >> 64));
+        BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 10), unchecked((ulong)value));
+    }
+
+    /// <summary>
+    /// Writes the header of binary data and adds the space of the payload.
+    /// </summary>
+    /// <param name="length">The number of bytes. It must not be negative.</param>
+    /// <returns>A reference to the payload. The caller must write all of it.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte AppendBin(int length)
+    {
+        if (length <= byte.MaxValue)
+        {
+            ref byte destination = ref this.writer.Append(length + 2);
+            destination = MessagePackCode.Bin8;
+            Unsafe.Add(ref destination, 1) = (byte)length;
+            return ref Unsafe.Add(ref destination, 2);
+        }
+
+        return ref this.AppendLargeBin(length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte AppendLargeBin(int length)
+    {
+        var headerLength = length <= ushort.MaxValue ? 3 : 5;
+        ref byte destination = ref this.writer.Append(checked(length + headerLength));
+        StoreFormat(ref destination, (uint)length, length <= ushort.MaxValue ? B16 : B32);
+        return ref Unsafe.Add(ref destination, headerLength);
+    }
+
+    /// <summary>
+    /// Writes the header of a string and adds the space of the payload.
+    /// </summary>
+    /// <param name="length">The number of UTF-8 bytes. It must not be negative.</param>
+    /// <returns>A reference to the payload. The caller must write all of it.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte AppendString(int length)
+    {
+        if (length <= MessagePackRange.MaxFixStringLength)
+        {
+            ref byte destination = ref this.writer.Append(length + 1);
+            destination = (byte)(MessagePackCode.MinFixStr | length);
+            return ref Unsafe.Add(ref destination, 1);
+        }
+
+        return ref this.AppendLargeString(length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte AppendLargeString(int length)
+    {
+        var format = GetFormat(StringHeaderFormats, (uint)length);
+        var headerLength = GetLength(format);
+        ref byte destination = ref this.writer.Append(checked(length + headerLength));
+        StoreFormat(ref destination, (uint)length, format); // The payload overwrites the bytes that do not belong to the header.
+        return ref Unsafe.Add(ref destination, headerLength);
+    }
+
+    /// <summary>
+    /// Writes a string.
+    /// </summary>
+    /// <param name="source">The first character. It is not read if the length is 0.</param>
+    /// <param name="length">The number of characters.</param>
+    private void WriteUtf16(scoped ref char source, int length)
+    {
+        if (length > MaxShortStringLength || !Vector128.IsHardwareAccelerated || !BitConverter.IsLittleEndian)
+        {
+            this.WriteUtf16WithEncoding(ref source, length);
+            return;
+        }
+
+        // The same space as in WriteUtf16WithEncoding is requested.
+        ref byte destination = ref this.writer.GetReference((length * 3) + 8);
+        if (length <= MessagePackRange.MaxFixStringLength)
+        {
+            if (TryEncodeShortAscii(ref source, length, ref Unsafe.Add(ref destination, 1)))
+            {
+                destination = (byte)(MessagePackCode.MinFixStr | length);
+                this.writer.AdvanceUnchecked(length + 1);
+                return;
+            }
+        }
+        else if (source <= 0x7F)
+        {
+            var headerLength = GetStringHeaderLength((uint)length);
+            if (TryEncodeAscii(ref source, length, ref Unsafe.Add(ref destination, headerLength)))
+            {
+                this.CompleteString(ref destination, headerLength, length);
+                return;
+            }
+        }
+
+        // If the first character is not an ASCII character, the others usually are not either. Otherwise the text is mostly ASCII, with a few other characters.
+        // Starting the encoder of the runtime takes longer than encoding a short string here.
+        var estimatedLength = EstimateStringHeaderLength(ref source, length);
+        ref byte payload = ref Unsafe.Add(ref destination, estimatedLength);
+        var byteCount = source > 0x7F ? TryEncodeCharacters(ref source, length, ref payload) : TryEncodeMostlyAscii(ref source, length, ref payload);
+        if (byteCount < 0)
+        {
+            byteCount = Encoding.UTF8.GetBytes(MemoryMarshal.CreateReadOnlySpan(ref source, length), MemoryMarshal.CreateSpan(ref payload, length * 3));
+        }
+
+        this.CompleteString(ref destination, estimatedLength, byteCount);
+    }
+
+    /// <summary>
+    /// Writes a string of any length and with any characters.
+    /// </summary>
+    /// <param name="source">The first character. It is not read if the length is 0.</param>
+    /// <param name="length">The number of characters.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WriteUtf16WithEncoding(scoped ref char source, int length)
+    {
+        // The maximum size is requested, because it is faster than counting the bytes.
+        var maxByteCount = Encoding.UTF8.GetMaxByteCount(length);
+        ref byte destination = ref this.writer.GetReference(checked(maxByteCount + 5));
+
+        var estimatedLength = length == 0 ? 1 : EstimateStringHeaderLength(ref source, length);
+        var byteCount = Encoding.UTF8.GetBytes(MemoryMarshal.CreateReadOnlySpan(ref source, length), MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, estimatedLength), maxByteCount));
+        this.CompleteString(ref destination, estimatedLength, byteCount);
+    }
+
+    /// <summary>
+    /// Writes the header of a string that is already encoded, and adds both to the written data.
+    /// </summary>
+    /// <param name="destination">The position of the header.</param>
+    /// <param name="estimatedLength">The space between the position of the header and the encoded string. The string is moved if the length of the header is different.</param>
+    /// <param name="byteCount">The number of UTF-8 bytes.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CompleteString(ref byte destination, int estimatedLength, int byteCount)
+    {
+        var headerLength = GetStringHeaderLength((uint)byteCount);
+        if (headerLength != estimatedLength)
+        {
+            MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, estimatedLength), byteCount).CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, headerLength), byteCount));
+        }
+
+        // The string is already there, so only the bytes of the header are stored.
+        if (headerLength == 1)
+        {
+            destination = (byte)(MessagePackCode.MinFixStr | byteCount);
+        }
+        else if (headerLength == 2)
+        {
+            destination = MessagePackCode.Str8;
+            Unsafe.Add(ref destination, 1) = (byte)byteCount;
+        }
+        else if (headerLength == 3)
+        {
+            destination = MessagePackCode.Str16;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (ushort)byteCount);
+        }
+        else
+        {
+            destination = MessagePackCode.Str32;
+            BuiltinEncoder.WriteBigEndian(ref Unsafe.Add(ref destination, 1), (uint)byteCount);
+        }
+
+        this.writer.AdvanceUnchecked(byteCount + headerLength);
     }
 }
