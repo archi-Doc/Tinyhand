@@ -83,7 +83,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
         private readonly List<(ITypeSymbol Type, string Code)> registrations = new();
         private readonly SyntaxTree[] trees;
         private readonly SemanticModel?[] models;
-        private readonly ILookup<string, SyntaxNode>?[] names; // The names in the syntax trees.
+        private readonly ILookup<string, SyntaxNode>[] names; // The names in the syntax trees.
         private readonly INamedTypeSymbol[] declarations;
         private readonly HashSet<IAssemblySymbol> libraries = new(SymbolEqualityComparer.Default); // Tinyhand, and the referenced assemblies that use it or can use it.
         private readonly Dictionary<IAssemblySymbol, bool> assemblies = new(SymbolEqualityComparer.Default); // The assemblies whose generic methods and types can lead to Tinyhand, and whether only the abstract types do.
@@ -109,7 +109,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             this.context = context;
             this.trees = compilation.SyntaxTrees.ToArray();
             this.models = new SemanticModel?[this.trees.Length];
-            this.names = new ILookup<string, SyntaxNode>?[this.trees.Length];
+            this.names = new ILookup<string, SyntaxNode>[this.trees.Length];
             this.declarations = GetTypes(compilation.Assembly.GlobalNamespace).ToArray();
         }
 
@@ -450,31 +450,31 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             this.CollectLibraries(tinyhand);
 
             // The objects, and the members whose types a library or its generator hands to Tinyhand: [SimpleOption] public List<int> Values, or the methods of a [NetService] interface.
-            foreach (var type in this.declarations)
+            this.AddRoots(this.Run<ITypeSymbol>(this.declarations.Length, (i, result) =>
             {
-                this.context.CancellationToken.ThrowIfCancellationRequested();
+                var type = this.declarations[i];
                 if (IsObject(type))
                 {
-                    this.AddRoot(type);
+                    result.Add(type);
                 }
 
+                var isMarked = IsMarked(type);
+                foreach (var member in isMarked ? GetTypeAndBaseTypes(type).Concat(type.AllInterfaces).SelectMany(x => x.GetMembers()) : type.GetMembers())
+                {
+                    if (!member.IsImplicitlyDeclared && ((isMarked && member.DeclaredAccessibility == Accessibility.Public) || IsMarked(member)))
+                    {
+                        result.AddRange(GetSignature(member));
+                    }
+                }
+            }));
+
+            foreach (var type in this.declarations)
+            {
                 foreach (var attribute in type.GetAttributes().Where(x => x.AttributeClass?.Name == "CollectionBuilderAttribute" && x.ConstructorArguments.Length == 2))
                 {
                     if (attribute.ConstructorArguments[0].Value is INamedTypeSymbol builder && attribute.ConstructorArguments[1].Value is string method)
                     {
                         this.collectionBuilders.UnionWith(builder.GetMembers(method));
-                    }
-                }
-
-                if (this.libraries.Count > 1)
-                {
-                    var isMarked = IsMarked(type);
-                    foreach (var member in isMarked ? GetTypeAndBaseTypes(type).Concat(type.AllInterfaces).SelectMany(x => x.GetMembers()) : type.GetMembers())
-                    {
-                        if (!member.IsImplicitlyDeclared && ((isMarked && member.DeclaredAccessibility == Accessibility.Public) || IsMarked(member)))
-                        {
-                            this.AddRoots(GetSignature(member));
-                        }
                     }
                 }
             }
@@ -508,11 +508,13 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 }
             }
 
-            // The type arguments of the generic methods and types of Tinyhand and the libraries.
+            // The type arguments of the generic methods and types of Tinyhand and the libraries. The methods of a static class need its name or, as extensions, its namespace.
+            var sourceNames = new HashSet<string>(this.names.SelectMany(x => x).Select(x => x.Key));
             var names = new HashSet<string> { MakeGenericMethodName, MakeGenericTypeName };
             foreach (var type in this.assemblies.SelectMany(x => GetTypes(x.Key.GlobalNamespace)).Where(this.CanLeadToTinyhand))
             {
-                if (!this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly) && type.DeclaredAccessibility is not (Accessibility.Protected or Accessibility.ProtectedOrInternal))
+                if ((!this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly) && type.DeclaredAccessibility is not (Accessibility.Protected or Accessibility.ProtectedOrInternal)) ||
+                    (type.IsStatic && !sourceNames.Contains(type.Name) && !type.ContainingNamespace.IsGlobalNamespace && !sourceNames.Contains(type.ContainingNamespace.Name)))
                 {
                     continue;
                 }
@@ -550,7 +552,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 _ => true,
             };
 
-            bool IsMarked(ISymbol symbol) => symbol.GetAttributes().Any(x => GetTypeAndBaseTypes(x.AttributeClass).Any(y => y.ContainingAssembly is { } assembly &&
+            bool IsMarked(ISymbol symbol) => this.libraries.Count > 1 && symbol.GetAttributes().Any(x => GetTypeAndBaseTypes(x.AttributeClass).Any(y => y.ContainingAssembly is { } assembly &&
                 this.libraries.Contains(assembly) && !SymbolEqualityComparer.Default.Equals(assembly, tinyhand)));
         }
 
@@ -996,24 +998,30 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             }));
         }
 
-        // The syntax trees are bound concurrently (unless the compilation disables concurrent builds),
+        // The work is done concurrently (unless the compilation disables concurrent builds),
         // and the results have a fixed order, so the output does not depend on the scheduling.
+        private IEnumerable<T> Run<T>(int count, Action<int, List<T>> action)
+        {
+            var results = new List<T>[count];
+            var options = new ParallelOptions { CancellationToken = this.context.CancellationToken, MaxDegreeOfParallelism = this.compilation.Options.ConcurrentBuild ? -1 : 1 };
+            Parallel.For(0, count, options, i => action(i, results[i] = new()));
+            return results.SelectMany(x => x);
+        }
+
+        // Binds the nodes with the names, or all nodes.
         private IEnumerable<T> Bind<T>(HashSet<string>? names, Action<SemanticModel, SyntaxNode, List<T>> bind)
         {
-            var results = new List<T>[this.trees.Length];
-            var options = new ParallelOptions { CancellationToken = this.context.CancellationToken, MaxDegreeOfParallelism = this.compilation.Options.ConcurrentBuild ? -1 : 1 };
-            Parallel.For(0, this.trees.Length, options, i =>
+            return this.Run<T>(this.trees.Length, (i, result) =>
             {
-                results[i] = new();
+                this.names[i] ??= GetNodes(i).Where(x => x is SimpleNameSyntax).ToLookup(x => ((SimpleNameSyntax)x).Identifier.ValueText);
                 var model = this.models[i] ??= this.compilation.GetSemanticModel(this.trees[i]); // It keeps the bound nodes.
-                foreach (var node in names is null ? GetNodes(i) : FindNodes(this.names[i] ??= GetNodes(i).Where(x => x is SimpleNameSyntax).ToLookup(x => ((SimpleNameSyntax)x).Identifier.ValueText)))
+                foreach (var node in names is null ? GetNodes(i) : FindNodes(this.names[i]))
                 {
-                    bind(model, node, results[i]);
+                    bind(model, node, result);
                 }
             });
-            return results.SelectMany(x => x);
 
-            IEnumerable<SyntaxNode> GetNodes(int index) => this.trees[index].GetRoot(options.CancellationToken).DescendantNodesAndSelf();
+            IEnumerable<SyntaxNode> GetNodes(int index) => this.trees[index].GetRoot(this.context.CancellationToken).DescendantNodesAndSelf();
 
             IEnumerable<SyntaxNode> FindNodes(ILookup<string, SyntaxNode> lookup) => names.Count < lookup.Count ? names.SelectMany(x => lookup[x]) : lookup.Where(x => names.Contains(x.Key)).SelectMany(x => x);
         }
