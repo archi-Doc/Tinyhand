@@ -85,6 +85,12 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("static void Run(IRepository x) => x.Put(new List<C>());")]
     [InlineData("static void Run(Repository x) => x.Put(new List<C>());")]
     [InlineData("static void Run(IRepository<List<C>> x) { }")]
+    [InlineData("static void Run(IRepository x) => x.PutNamed(\"\", new List<C>());")]
+    [InlineData("static void Run(Repository x) => x.PutChecked(new List<C>());")]
+    [InlineData("static void Run(IRepository x) => new Client(x).Send(new List<C>());")]
+    [InlineData("static Pair<int, C>? Pair;")]
+    [InlineData("static void Run() => Library.OpenAll<int, C>();")]
+    [InlineData("static object Run() => new Box<C>().Many().Named(); class Box<T> { public Box<KeyValuePair<int, T>> Many() => new(); public Box<List<T>> Named() => new(); void Save(T x) => TinyhandSerializer.Serialize(x); }")]
     [InlineData("static void Run() => Register<C>(); static void Register<T>() => Library.Register(typeof(List<T>));")]
     [InlineData("[Option] public List<C>? Property { get; set; }")]
     [InlineData("[Option] public List<C>? Field;")]
@@ -111,7 +117,9 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("static void Run(Other x) => x.Save(new List<C>()); class Other { public void Save<T>(T x) { } } class Saver { public void Save<T>(T x) => TinyhandSerializer.Serialize(x); }")]
     [InlineData("static object Run() => new Box<List<C>>(); class Box<T> { } class Box<T, U> { void Save() => TinyhandSerializer.Serialize(new Dictionary<T, U>()); }")]
     [InlineData("static void Run(IOther x) => x.Save(new List<C>()); interface IOther { void Save<T>(T x); } class Saver { public virtual void Save<T>(T x) => TinyhandSerializer.Serialize(x); }")]
-    [InlineData("static void Run() => Abstractions.Name<List<C>>();")]
+    [InlineData("static object Run() => Enumerable.Empty<List<C>>().ToArray();")]
+    [InlineData("static Type Run(List<C> x) => typeof(IRepository<>);")]
+    [InlineData("static void Save<T>(T x) => TinyhandSerializer.Serialize(x); static void Run<T>() => Save(new Dictionary<T, List<C>>());")]
     [InlineData("[Service] public class S { private List<C>? Field; }")]
     [InlineData("[Local] public List<C>? Field; class LocalAttribute : Attribute { }")]
     [InlineData("static object Run() => Library.Name; static List<C>? Field;")]
@@ -136,6 +144,7 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("static Type Run() => typeof(IBox<>); interface IBox<T> { } class Box<T> : IBox<T> { void Save() => TinyhandSerializer.Serialize(new T[1]); }")]
     [InlineData("static Type Run() => typeof(Store<>);")]
     [InlineData("class Packet : List<int> { public void Add<T>(T x) => TinyhandSerializer.Serialize(x); }")]
+    [InlineData("static Packet<int> Run() => [1, 2]; [System.Runtime.CompilerServices.CollectionBuilder(typeof(Packet), \"Create\")] class Packet<T> : List<T> { } static class Packet { public static Packet<T> Create<T>(ReadOnlySpan<T> x) { TinyhandSerializer.Serialize(x.ToArray()); return new(); } }")]
     [InlineData("struct Handler { public void AppendFormatted<T>(T x) => TinyhandSerializer.Serialize(x); }")]
     [InlineData("class Saver : Library.Saver { public override void Save<T>(T x) => TinyhandSerializer.Serialize(new List<T> { x }); }")]
     [InlineData("[Xunit.Theory] public void Save<T>(T x) => TinyhandSerializer.Serialize(x);")]
@@ -181,18 +190,18 @@ public partial class StaticRegistrationGeneratorTest
         Assert.Equal(isRegistered, RegistrationSource(result).Contains("RegisterNullableFormatter<global::E>()"));
     }
 
-    // Table<T> has members of the types Table<List<T>> and Table<T[]>. All of them together never end, so only the first step and the types that the source uses are registered.
+    // Table<T> has members of the types Table<List<T>> and Table<T[]>. All of them together never end, so only two steps and the types that the source uses are registered.
     [Theory]
-    [InlineData("static void Run() => new Table<int>().Save();", 1)]
+    [InlineData("static void Run() => new Table<int>().Save();", 0)]
     [InlineData("static void Run() => new Table<int>().Chunk().Chunk().Chunk().Save();", 3)]
     [InlineData("static void Run<T>(Table<T> x) => x.Chunk().Chunk().Save(); static void Run() => Run(new Table<int>());", 2)]
-    public void GrowingTypesEnd(string member, int depth)
+    public void GrowingTypesEnd(string member, int used)
     {
         var result = GenerateMember("class Table<T> { List<T> rows = new(); public Table<List<T>> Chunk() => new(); public Table<T[]> Split() => new(); public void Save() => TinyhandSerializer.Serialize(this.rows); }" + member, out var output);
         AssertNoErrors(result, output);
-        Assert.Contains($"RegisterListFormatter<{Nest(depth)}>()", RegistrationSource(result));
-        Assert.DoesNotContain(Nest(depth + 2), RegistrationSource(result));
-        Assert.InRange(RegistrationSource(result).Split("Register").Length, 1, 40);
+        Assert.Contains($"RegisterListFormatter<{Nest(used + 2)}>()", RegistrationSource(result));
+        Assert.DoesNotContain($"RegisterListFormatter<{Nest(used + 3)}>()", RegistrationSource(result));
+        Assert.InRange(RegistrationSource(result).Split("Register").Length, 1, 100);
 
         static string Nest(int depth) => depth == 0 ? "int" : $"global::System.Collections.Generic.List<{Nest(depth - 1)}>";
     }
@@ -202,11 +211,36 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("class Parser<T> { static readonly Type Type = typeof(T); Parser<List<T>> Many() => new(); Parser<(T, U)> Then<U>(Parser<U> x) => new(); }")]
     [InlineData("interface ISaver { void Save<T>(T x); } class A(ISaver x) : ISaver { public void Save<T>(T y) => x.Save(new List<T>()); } class B(ISaver x) : ISaver { public void Save<T>(T y) => x.Save(new[] { y }); } class Saver : ISaver { public void Save<T>(T x) => TinyhandSerializer.Serialize(x); }")]
     [InlineData("class Writer { public virtual void Write<T>(T x) => TinyhandSerializer.Serialize(x); public virtual void Write<T>(IEnumerable<T> x) => this.Write<List<T>>(new List<T>()); public virtual void Write<T>(T[] x) => this.Write<T[,]>(new T[1, 1]); static void Run() => new Writer().Write(1); }")]
+    [InlineData("static Table<int>? Table; static Table<int>.Row? Row;")]
     public void GrowingHelpersEnd(string member)
     {
         var result = GenerateMember(member, out var output);
         AssertNoErrors(result, output);
-        Assert.InRange(RegistrationSource(result).Split("Register").Length, 1, 40);
+        Assert.InRange(RegistrationSource(result).Split("Register").Length, 1, 100);
+    }
+
+    // Every helper calls the next one with two types, so the last one gets 2^30 types.
+    [Fact]
+    public void HelpersWithoutUsesAreNotFollowed()
+    {
+        var result = GenerateMember("static void F30<T>(T x) => TinyhandSerializer.Serialize(x);" + string.Concat(Enumerable.Range(0, 30).Select(x => $"static void F{x}<T>(T x) {{ F{x + 1}(new List<T>()); F{x + 1}(new T[1]); }}")), out var output);
+        AssertNoErrors(result, output);
+        Assert.DoesNotContain("GeneratedResolver", RegistrationSource(result));
+    }
+
+    // Each type argument of the repository has its own entities.
+    [Theory]
+    [InlineData("static void Run() { new Repository<int>().Save(new A()); new Repository<string>().Save(new B()); } class Repository<K> { public void Save<T>(T x) where T : IEntity<K> => TinyhandSerializer.Serialize(new Entry<K, T>()); }")]
+    [InlineData("static void Run() { new Repository<int>.Set<A>().Save(); new Repository<string>.Set<B>().Save(); } class Repository<K> { public class Set<T> where T : IEntity<K> { public void Save() => TinyhandSerializer.Serialize(new Entry<K, T>()); } }")]
+    [InlineData("static void Run(IRepository<int> x, IRepository<string> y) { x.Save(new A()); y.Save(new B()); new Repository<int>(); new Repository<string>(); } interface IRepository<K> { void Save<T>(T x) where T : IEntity<K>; } class Repository<K> : IRepository<K> { public void Save<T>(T x) where T : IEntity<K> => TinyhandSerializer.Serialize(new Entry<K, T>()); }")]
+    public void TypeArgumentsStayTogether(string member)
+    {
+        var result = GenerateMember("public interface IEntity<K> { } public class A : IEntity<int> { } public partial class B : IEntity<string> { } public class Entry<K, T> : List<T> where T : IEntity<K> { }" + member, out var output);
+        AssertNoErrors(result, output);
+        Assert.Contains("global::Consumer.Entry<int, global::Consumer.A>>()", RegistrationSource(result));
+        Assert.Contains("global::Consumer.Entry<string, global::Consumer.B>>()", RegistrationSource(result));
+        Assert.DoesNotContain("Entry<int, global::Consumer.B>", RegistrationSource(result));
+        Assert.DoesNotContain("Entry<string, global::Consumer.A>", RegistrationSource(result));
     }
 
     [Fact]
@@ -217,10 +251,14 @@ public partial class StaticRegistrationGeneratorTest
         Assert.DoesNotContain("State", RegistrationSource(result));
     }
 
-    [Fact]
-    public void CandidatesObeyTheirConstraints()
+    // The type of an unresolved argument is unknown, so every overload is a candidate.
+    [Theory]
+    [InlineData("where T : class", "where T : struct")]
+    [InlineData("where T : ITinyhandSerializable<T>", "")]
+    [InlineData("where T : IList<T>, new()", "")]
+    public void CandidatesObeyTheirConstraints(string constraint, string otherConstraint)
     {
-        var result = GenerateMember("static void Run() => Save<int>(1, Missing.Id); static void Save<T>(T x, string y) where T : class => TinyhandSerializer.Serialize(new Envelope<T>()); static void Save<T>(T x, long y) where T : struct => TinyhandSerializer.Serialize(new List<T>()); class Envelope<T> : List<T> where T : class { }", out _);
+        var result = GenerateMember($"static void Run() => Save<int>(1, Missing.Id); static void Save<T>(T x, string y) {constraint} => TinyhandSerializer.Serialize(new Envelope<T>()); static void Save<T>(T x, long y) {otherConstraint} => TinyhandSerializer.Serialize(new List<T>()); class Envelope<T> : List<T> {constraint} {{ }}", out _);
         Assert.Empty(result.Diagnostics);
         Assert.Contains("RegisterListFormatter<int>()", RegistrationSource(result));
         Assert.DoesNotContain("Envelope", RegistrationSource(result));
@@ -245,12 +283,13 @@ public partial class StaticRegistrationGeneratorTest
 
     private static ImmutableArray<MetadataReference> CompileLibraries()
     {
-        // An assembly without a reference to Tinyhand, which a library implements.
+        // An assembly without a reference to Tinyhand, whose interfaces a library implements.
         var abstractions = Compile("Abstractions", References, isReferenceAssembly: false, """
             public interface IRepository { byte[] Put<T>(T x); }
             public interface IRepository<T> { }
-            public abstract class Repository { public virtual byte[] Put<T>(T x) => null!; }
-            public static class Abstractions { public static string Name<T>() => typeof(T).Name; }
+            public abstract class Repository { public virtual byte[] Put<T>(T x) => null!; public byte[] PutChecked<T>(T x) => x is null ? null! : this.Put(x); }
+            public static class RepositoryExtensions { public static byte[] PutNamed<T>(this IRepository repository, string name, T x) => repository.Put(x); }
+            public class Client(IRepository repository) { public byte[] Send<T>(T x) => repository.Put(x); }
             """);
 
         // The assembly that the compiler gets for another project of the solution. Its code uses Tinyhand, but it has no reference to it.
@@ -269,6 +308,8 @@ public partial class StaticRegistrationGeneratorTest
             public class LibraryMarkerAttribute<T> : Attribute { }
             public class Store<T> : StoreBase<T> { }
             public class StoreBase<T> { public List<T>? Values { get; set; } }
+            public class Pair<T, U> { public Store<T>? First; public Store<U>? Second; }
+            public class Table<T> { public Table<List<T>>? Lists; public Row? First; public class Row { public Table<T[]>.Row? Next; } }
             public class Host { protected class Nested<T> { } }
             public class TinyRepository : IRepository { public byte[] Put<T>(T x) => TinyhandSerializer.Serialize(x); }
             public static class Library
@@ -279,6 +320,7 @@ public partial class StaticRegistrationGeneratorTest
                 public static List<T> SaveAll<T>(T x) => new();
                 public static Dictionary<string, List<T>> Load<T>() => new();
                 public static Store<T> Open<T>() => new();
+                public static (Store<T>, Store<U>) OpenAll<T, U>() => default;
                 public static void Configure<T>(Action<Store<T>> x) { }
                 public static void SaveExtension<T>(this T x) => Save(x);
                 extension<T>(T x)

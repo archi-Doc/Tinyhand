@@ -82,16 +82,22 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
         private readonly List<(ITypeSymbol Type, string Code)> registrations = new();
         private readonly SyntaxTree[] trees;
         private readonly SemanticModel?[] models;
+        private readonly ILookup<string, SyntaxNode>?[] names; // The names in the syntax trees.
         private readonly INamedTypeSymbol[] declarations;
         private readonly HashSet<IAssemblySymbol> libraries = new(SymbolEqualityComparer.Default); // Tinyhand, and the referenced assemblies that use it or can use it.
-        private readonly HashSet<IAssemblySymbol> abstractions = new(SymbolEqualityComparer.Default); // The other assemblies whose interfaces and virtual methods a library can implement.
+        private readonly Dictionary<IAssemblySymbol, bool> assemblies = new(SymbolEqualityComparer.Default); // The assemblies whose generic methods and types can lead to Tinyhand, and whether only the abstract types do.
+        private readonly Dictionary<ISymbol, HashSet<ITypeSymbol>> memberTypes = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> unboundTypes = new(SymbolEqualityComparer.Default); // typeof(Store<>)
+        private readonly HashSet<ISymbol> collectionBuilders = new(SymbolEqualityComparer.Default); // The methods that a collection expression calls.
         private readonly Dictionary<string, HashSet<ISymbol>> symbols = new(); // The symbols to which the source binds a name.
         private readonly HashSet<SyntaxNode> unresolvedScopes = new(); // The members with calls that need the code of another generator.
         private readonly Dictionary<ISymbol, Owner> owners = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ITypeParameterSymbol, HashSet<ITypeParameterSymbol>> sources = new(SymbolEqualityComparer.Default); // The type parameters from which a type parameter gets its types, directly.
-        private readonly HashSet<(ISymbol Owner, ITypeSymbol Type, bool IsRequired, bool HasGrown)> relays = new(); // The methods and types that hand a type with their type parameters to Tinyhand, such as List<T> in Save<T>().
-        private List<(ISymbol Owner, ITypeSymbol Type, bool IsRequired, bool HasGrown)> pendingRelays = new();
+        private readonly HashSet<ITypeParameterSymbol> givenParameters = new(SymbolEqualityComparer.Default); // The type parameters which get a closed type.
+        private readonly Dictionary<ITypeParameterSymbol, HashSet<ITypeParameterSymbol>> allSources = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<(ISymbol Owner, ITypeSymbol Type, bool IsRequired, int Growth)> relays = new(); // The methods and types that hand a type with their type parameters to Tinyhand, such as List<T> in Save<T>().
+        private List<(ISymbol Owner, ITypeSymbol Type, bool IsRequired, int Growth)> pendingRelays = new();
+        private int remainingGrowth = 1000; // Limits the second step of the types that grow.
         private ISymbol? runtimeUse; // A use whose type is known only at run time, so it can be any type that the source names.
         private bool reportedDepth;
         private ITypeSymbol? currentType;
@@ -102,6 +108,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             this.context = context;
             this.trees = compilation.SyntaxTrees.ToArray();
             this.models = new SemanticModel?[this.trees.Length];
+            this.names = new ILookup<string, SyntaxNode>?[this.trees.Length];
             this.declarations = GetTypes(compilation.Assembly.GlobalNamespace).ToArray();
         }
 
@@ -322,9 +329,33 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             return symbol;
         }
 
-        // An unresolved call has candidates that the compiler would never choose.
-        private static bool IsPossible(ISymbol candidate) => candidate is not IMethodSymbol method || !method.TypeParameters.Zip(method.TypeArguments, (parameter, argument) =>
-            argument is not ITypeParameterSymbol && (argument.IsValueType ? parameter.HasReferenceTypeConstraint : parameter.HasValueTypeConstraint)).Any(x => x);
+        // The type arguments of a method or a type, and of the types that contain it.
+        private static Dictionary<ITypeParameterSymbol, ITypeSymbol> GetArguments(ISymbol symbol)
+        {
+            var arguments = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+            if (symbol is IMethodSymbol method)
+            {
+                Add(method.OriginalDefinition.TypeParameters, method.TypeArguments);
+            }
+
+            for (var type = symbol as INamedTypeSymbol ?? symbol.ContainingType; type is { IsUnboundGenericType: false }; type = type.ContainingType)
+            {
+                Add(type.OriginalDefinition.TypeParameters, type.TypeArguments);
+            }
+
+            return arguments;
+
+            void Add(ImmutableArray<ITypeParameterSymbol> parameters, ImmutableArray<ITypeSymbol> values)
+            {
+                for (var i = 0; i < parameters.Length; i++)
+                {
+                    arguments[parameters[i]] = values[i];
+                }
+            }
+        }
+
+        private static bool IsPartial(INamedTypeSymbol type) => type.DeclaringSyntaxReferences.Length > 0 &&
+            type.DeclaringSyntaxReferences.All(x => x.GetSyntax() is TypeDeclarationSyntax declaration && declaration.Modifiers.Any(SyntaxKind.PartialKeyword));
 
         private static bool IsInvoked(SimpleNameSyntax name) =>
             (name.Parent is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax ? name.Parent : name).Parent is InvocationExpressionSyntax;
@@ -426,6 +457,14 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                     this.AddRoot(type);
                 }
 
+                foreach (var attribute in type.GetAttributes().Where(x => x.AttributeClass?.Name == "CollectionBuilderAttribute" && x.ConstructorArguments.Length == 2))
+                {
+                    if (attribute.ConstructorArguments[0].Value is INamedTypeSymbol builder && attribute.ConstructorArguments[1].Value is string method)
+                    {
+                        this.collectionBuilders.UnionWith(builder.GetMembers(method));
+                    }
+                }
+
                 if (this.libraries.Count > 1)
                 {
                     var isMarked = IsMarked(type);
@@ -440,7 +479,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             }
 
             // typeof(List<int>) can reach a parameter of the type System.Type. typeof(T) stands for every type argument, so it is skipped where it cannot reach Tinyhand.
-            foreach (var (type, isArgument) in this.Bind<(ITypeSymbol Type, bool IsArgument)>((model, node, result) =>
+            foreach (var (type, isArgument) in this.Bind<(ITypeSymbol Type, bool IsArgument)>(null, (model, node, result) =>
             {
                 if (node is TypeOfExpressionSyntax expression && model.GetTypeInfo(expression.Type).Type is { } type && (IsClosed(type) || CanReachTinyhand(model, expression)))
                 {
@@ -462,7 +501,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                     }
                 }
 
-                if (this.IsLibrary(named) && (named.IsUnboundGenericType || (named.IsStatic && isArgument)))
+                if (named.ContainingAssembly is { } container && this.libraries.Contains(container) && (named.IsUnboundGenericType || (named.IsStatic && isArgument)))
                 {// Expression.Call(typeof(TinyhandSerializer), name, types, value)
                     this.runtimeUse ??= named;
                 }
@@ -470,20 +509,20 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
 
             // The type arguments of the generic methods and types of Tinyhand and the libraries.
             var names = new HashSet<string> { MakeGenericMethodName, MakeGenericTypeName };
-            foreach (var type in this.libraries.SelectMany(x => GetTypes(x.GlobalNamespace)).Concat(this.abstractions.SelectMany(x => GetTypes(x.GlobalNamespace)).Where(x => x.IsAbstract)))
+            foreach (var type in this.assemblies.SelectMany(x => GetTypes(x.Key.GlobalNamespace)).Where(this.CanLeadToTinyhand))
             {
                 if (!this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly) && type.DeclaredAccessibility is not (Accessibility.Protected or Accessibility.ProtectedOrInternal))
                 {
                     continue;
                 }
 
-                if (type.IsGenericType && this.IsLibrary(type))
+                if (type.IsGenericType)
                 {
                     names.UnionWith(GetTypeNames(type));
                 }
 
                 var isTypeIdentifier = type.ToDisplayString() == TypeIdentifierName;
-                names.UnionWith(type.GetMembers().Where(x => (type.IsExtension || (x is IMethodSymbol method && (method.IsGenericMethod || isTypeIdentifier))) && this.IsLibrary(x)).Select(x => x.Name));
+                names.UnionWith(type.GetMembers().Where(x => type.IsExtension || (x is IMethodSymbol method && (method.IsGenericMethod || isTypeIdentifier))).Select(x => x.Name));
             }
 
             this.BindNames(names);
@@ -496,7 +535,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             if (this.runtimeUse is not null)
             {
                 this.AddRoots(this.declarations);
-                this.AddRoots(this.Bind<ITypeSymbol?>(static (model, node, result) => result.Add(GetNamedType(model, node))));
+                this.AddRoots(this.Bind<ITypeSymbol?>(null, static (model, node, result) => result.Add(GetNamedType(model, node))));
                 this.FollowRelays();
             }
 
@@ -519,7 +558,13 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             var visited = new Dictionary<IAssemblySymbol, bool>(SymbolEqualityComparer.Default) { { tinyhand, true } };
             foreach (var assembly in this.compilation.SourceModule.ReferencedAssemblySymbols.Where(x => !FrameworkKeys.Contains(GetKey(x))))
             {
-                (UsesTinyhand(assembly) ? this.libraries : this.abstractions).Add(assembly);
+                if (UsesTinyhand(assembly))
+                {
+                    this.libraries.Add(assembly);
+                }
+
+                // An assembly that does not know Tinyhand can call a library through its own interfaces, delegates and base classes.
+                this.assemblies.Add(assembly, GetKey(assembly) == ExtensionsKey);
             }
 
             bool UsesTinyhand(IAssemblySymbol assembly)
@@ -537,9 +582,8 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             }
         }
 
-        // The symbol belongs to a library, or a library can implement it.
-        private bool IsLibrary(ISymbol symbol) => symbol.ContainingAssembly is { } assembly &&
-            (this.libraries.Contains(assembly) || ((symbol.IsAbstract || symbol.IsVirtual) && this.abstractions.Contains(assembly)));
+        private bool CanLeadToTinyhand(ISymbol symbol) => symbol.ContainingAssembly is { } assembly && this.assemblies.TryGetValue(assembly, out var isAbstractOnly) &&
+            (!isAbstractOnly || (symbol as INamedTypeSymbol ?? symbol.ContainingType) is { IsAbstract: true });
 
         private void AddLibraryUse(ISymbol symbol)
         {
@@ -548,58 +592,74 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 this.runtimeUse ??= symbol;
             }
 
-            if (!this.IsLibrary(symbol))
+            if (!this.CanLeadToTinyhand(symbol))
             {
                 return;
             }
 
-            var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            if (symbol is INamedTypeSymbol type)
-            {
-                this.AddRoot(type);
-                AddMembers(type);
-            }
-            else if (symbol is IMethodSymbol method)
-            {
-                var container = method.ContainingType.ToDisplayString();
-                if (container == TypeIdentifierName && !method.IsGenericMethod)
-                {// TryDeserialize(identifier, source)
-                    this.runtimeUse ??= method;
-                }
-
-                foreach (var argument in method.TypeArguments)
-                {
-                    this.AddRoot(argument, container is SerializerName or TypeIdentifierName);
-                }
-
-                AddSignature(method);
+            var container = symbol.ContainingType?.ToDisplayString();
+            if (container == TypeIdentifierName && symbol is IMethodSymbol { IsGenericMethod: false })
+            {// TryDeserialize(identifier, source)
+                this.runtimeUse ??= symbol;
             }
 
-            this.AddRoots(symbol.ContainingType?.TypeArguments ?? ImmutableArray<ITypeSymbol>.Empty);
+            var arguments = GetArguments(symbol);
+            foreach (var argument in arguments.Values)
+            {
+                this.AddRoot(argument, container is SerializerName or TypeIdentifierName);
+            }
+
+            this.AddRoot(symbol as INamedTypeSymbol);
 
             // SaveAll<T>(List<T> values) or Task<T[]> Load(): the library does not know the types that contain a type argument, so it cannot register them.
-            void AddSignature(ISymbol member)
+            foreach (var type in this.GetMemberTypes(symbol.OriginalDefinition))
             {
-                var definitions = GetSignature(member.OriginalDefinition);
-                foreach (var x in GetSignature(member).Where((_, i) => GetTypeParameters(definitions[i]).Any()))
+                this.AddRoot(this.Substitute(type, arguments));
+            }
+        }
+
+        // Gets the types with a type parameter in the declaration of a library method or type, and in the members of the library types that it gives: Store<T> GetStore<T>()
+        private HashSet<ITypeSymbol> GetMemberTypes(ISymbol definition)
+        {
+            if (this.memberTypes.TryGetValue(definition, out var result))
+            {
+                return result;
+            }
+
+            this.memberTypes.Add(definition, result = new(SymbolEqualityComparer.Default));
+            var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { definition };
+            var pending = new Queue<ISymbol>(visited);
+            while (pending.Count > 0)
+            {
+                var current = pending.Dequeue();
+                var members = current is INamedTypeSymbol container
+                    ? GetTypeAndBaseTypes(container).Concat(container.AllInterfaces).Where(this.CanLeadToTinyhand).SelectMany(x => x.GetMembers())
+                    : new[] { current };
+                foreach (var type in members.SelectMany(x => GetSignature(x)).Where(x => GetTypeParameters(x).Any() && GetTypeParameters(x).All(IsInScope)).Where(result.Add))
                 {
-                    this.AddRoot(x);
-                    foreach (var part in GetParts(x).OfType<INamedTypeSymbol>().Where(y => y.IsGenericType && this.IsLibrary(y)))
-                    {// Store<T> GetStore<T>()
-                        AddMembers(part);
+                    foreach (var part in GetParts(type).OfType<INamedTypeSymbol>().Where(x => x.IsGenericType && this.CanLeadToTinyhand(x)))
+                    {// Table<T> can have a member of the type Table<List<T>>, so the types inside a larger type are visited once.
+                        if (visited.Add(IsPlain(current) || IsPlain(part) ? part : part.OriginalDefinition))
+                        {
+                            pending.Enqueue(part);
+                        }
                     }
                 }
             }
 
-            void AddMembers(INamedTypeSymbol container)
+            return result;
+
+            static bool IsPlain(ISymbol symbol) => GetArguments(symbol).Values.All(x => x is ITypeParameterSymbol);
+
+            bool IsInScope(ITypeParameterSymbol parameter)
             {
-                if (visited.Add(container.OriginalDefinition))
+                var symbol = definition;
+                while (symbol is not null && !SymbolEqualityComparer.Default.Equals(symbol, GetOwner(parameter)))
                 {
-                    foreach (var member in GetTypeAndBaseTypes(container).Concat(container.AllInterfaces).Where(this.IsLibrary).SelectMany(x => x.GetMembers()))
-                    {
-                        AddSignature(member);
-                    }
+                    symbol = symbol.ContainingSymbol;
                 }
+
+                return symbol is not null;
             }
         }
 
@@ -612,38 +672,38 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
         }
 
         /// <summary>
-        /// Adds a type that is handed to Tinyhand. If it contains type parameters, the methods and the types that declare them are relays, and their uses give the closed types.
+        /// Adds a type that is handed to Tinyhand. If it contains type parameters, the innermost method or type that declares one of them is a relay, and its uses give the types.
         /// </summary>
         /// <param name="type">The type.</param>
         /// <param name="isRequired">Indicates whether it is an error if the type cannot be registered.</param>
-        /// <param name="hasGrown">Indicates whether the type comes from a use that makes it larger in every round.</param>
-        private void AddRoot(ITypeSymbol? type, bool isRequired = false, bool hasGrown = false)
+        /// <param name="growth">The number of the uses on the way which make the type larger in every round.</param>
+        private void AddRoot(ITypeSymbol? type, bool isRequired = false, int growth = 0)
         {
             if (type is null)
             {
                 return;
             }
 
-            var isClosed = true;
-            foreach (var parameter in GetTypeParameters(type))
+            var parameters = GetTypeParameters(type).ToArray();
+            if (parameters.Length > 0)
             {
-                isClosed = false;
-                var relay = (GetOwner(parameter), type, isRequired, hasGrown);
-                if (this.IsDeclaredHere(parameter) && this.relays.Add(relay))
+                var relay = (parameters.Select(GetOwner).OrderByDescending(GetDepth).First(), type, isRequired, growth);
+                if (parameters.All(this.IsDeclaredHere) && this.relays.Add(relay))
                 {
                     this.pendingRelays.Add(relay);
                 }
+
+                return;
             }
 
-            if (isClosed)
+            if (isRequired)
             {
-                if (isRequired)
-                {
-                    this.requiredTypes.Add(type);
-                }
-
-                this.Add(type);
+                this.requiredTypes.Add(type);
             }
+
+            this.Add(type);
+
+            static int GetDepth(ISymbol? symbol) => symbol is null ? 0 : GetDepth(symbol.ContainingSymbol) + 1;
         }
 
         private bool IsDeclaredHere(ISymbol symbol) => SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, this.compilation.Assembly);
@@ -665,13 +725,18 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                         this.runtimeUse ??= relay.Owner;
                     }
 
+                    if (!GetTypeParameters(relay.Type).All(x => this.GetAllSources(x).Overlaps(this.givenParameters)))
+                    {// Nothing uses it with a closed type.
+                        continue;
+                    }
+
                     foreach (var (arguments, isExact) in owner.Uses)
                     {
-                        // Table<T> has a member of the type Table<List<T>>: such a use is followed once, because it never ends.
-                        var isGrowing = GetTypeParameters(relay.Type).Any(x => arguments.TryGetValue(x, out var argument) && argument is not ITypeParameterSymbol && GetTypeParameters(argument).Any(y => this.CanReach(y, x)));
-                        if (!isGrowing || !relay.HasGrown)
+                        // Table<T> has a member of the type Table<List<T>>: such a use never ends, so it is followed only twice, and once if there are too many of them.
+                        var isGrowing = GetTypeParameters(relay.Type).Any(x => arguments.TryGetValue(x, out var argument) && argument is not ITypeParameterSymbol && GetTypeParameters(argument).Any(y => this.GetAllSources(y).Contains(x)));
+                        if (!isGrowing || relay.Growth == 0 || (relay.Growth == 1 && this.remainingGrowth-- > 0))
                         {
-                            this.AddRoot(this.Substitute(relay.Type, arguments), relay.IsRequired && isExact && !isGrowing, relay.HasGrown || isGrowing);
+                            this.AddRoot(this.Substitute(relay.Type, arguments), relay.IsRequired && isExact && !isGrowing, relay.Growth + (isGrowing ? 1 : 0));
                         }
                     }
                 }
@@ -695,12 +760,20 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 foreach (var parameter in pending)
                 {
                     var direct = this.sources[parameter];
-                    foreach (var (arguments, _) in this.owners[GetOwner(parameter)].Uses)
+                    var owner = this.owners[GetOwner(parameter)];
+                    var isGiven = owner.IsCalledByLibrary;
+                    foreach (var (arguments, _) in owner.Uses)
                     {
                         if (arguments.TryGetValue(parameter, out var argument))
                         {
                             direct.UnionWith(GetTypeParameters(argument));
+                            isGiven |= !GetTypeParameters(argument).Any();
                         }
+                    }
+
+                    if (isGiven)
+                    {
+                        this.givenParameters.Add(parameter);
                     }
 
                     next.AddRange(direct.Where(IsNew));
@@ -721,29 +794,26 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             }
         }
 
-        // Indicates whether a type parameter gets its types from another one, directly or indirectly.
-        private bool CanReach(ITypeParameterSymbol parameter, ITypeParameterSymbol source)
+        // Gets the type parameter itself and those from which it gets its types, directly or indirectly.
+        private HashSet<ITypeParameterSymbol> GetAllSources(ITypeParameterSymbol parameter)
         {
-            var visited = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default) { parameter };
-            var pending = new Queue<ITypeParameterSymbol>(visited);
-            while (pending.Count > 0)
+            if (!this.allSources.TryGetValue(parameter, out var result))
             {
-                var current = pending.Dequeue();
-                if (SymbolEqualityComparer.Default.Equals(current, source))
+                this.allSources.Add(parameter, result = new(SymbolEqualityComparer.Default) { parameter });
+                var pending = new Queue<ITypeParameterSymbol>(result);
+                while (pending.Count > 0)
                 {
-                    return true;
-                }
-
-                if (this.sources.TryGetValue(current, out var next))
-                {
-                    foreach (var x in next.Where(visited.Add))
+                    if (this.sources.TryGetValue(pending.Dequeue(), out var direct))
                     {
-                        pending.Enqueue(x);
+                        foreach (var x in direct.Where(result.Add))
+                        {
+                            pending.Enqueue(x);
+                        }
                     }
                 }
             }
 
-            return false;
+            return result;
         }
 
         private Owner CreateOwner(ISymbol owner)
@@ -783,34 +853,25 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             bool IsOther(ISymbol symbol) => !this.IsDeclaredHere(symbol) && !this.libraries.Contains(symbol.ContainingAssembly);
 
             // new Values { 1, 2 } calls Add<T>(T value).
-            static bool IsCalledWithoutName(ISymbol symbol) => symbol is IMethodSymbol method && (method.MethodKind == MethodKind.UserDefinedOperator || (ImplicitNames.Contains(method.Name) &&
+            bool IsCalledWithoutName(ISymbol symbol) => symbol is IMethodSymbol method && (method.MethodKind == MethodKind.UserDefinedOperator || this.collectionBuilders.Contains(method) || (ImplicitNames.Contains(method.Name) &&
                 (method.Name != "Add" || method.IsExtensionMethod || method.ContainingType.IsExtension || method.ContainingType.AllInterfaces.Any(x => x.SpecialType == SpecialType.System_Collections_IEnumerable))));
 
             void AddUse(ISymbol use, bool isExact)
             {
-                var arguments = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+                var arguments = GetArguments(use);
                 if (owner is IMethodSymbol definition)
-                {
-                    foreach (var (parameter, argument) in definition.TypeParameters.Zip(((IMethodSymbol)use).TypeArguments, (x, y) => (x, y)))
+                {// The called method can be the method of an interface, which has its own type parameters.
+                    for (var i = 0; i < definition.Arity; i++)
                     {
-                        arguments[parameter] = argument;
+                        arguments[definition.TypeParameters[i]] = ((IMethodSymbol)use).TypeArguments[i];
                     }
                 }
-
-                var isFound = owner is IMethodSymbol;
-                for (var type = use as INamedTypeSymbol ?? use.ContainingType; type is { IsUnboundGenericType: false }; type = type.ContainingType)
-                {
-                    isFound |= SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, owner);
-                    for (var i = 0; i < type.TypeArguments.Length; i++)
-                    {
-                        arguments[type.OriginalDefinition.TypeParameters[i]] = type.TypeArguments[i];
-                    }
+                else if (!((INamedTypeSymbol)owner).TypeParameters.All(arguments.ContainsKey))
+                {// It has the name of one of the members, but belongs to another type.
+                    return;
                 }
 
-                if (isFound)
-                {
-                    result.Uses.Add((arguments, isExact));
-                }
+                result.Uses.Add((arguments, isExact));
             }
         }
 
@@ -848,13 +909,14 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             }
 
             var scopes = new HashSet<SyntaxNode>();
-            foreach (var (name, symbol, scope) in this.Bind<(string? Name, ISymbol? Symbol, SyntaxNode? Scope)>((model, node, result) =>
+            foreach (var (name, symbol, scope) in this.Bind<(string? Name, ISymbol? Symbol, SyntaxNode? Scope)>(added, (model, node, result) =>
             {
-                if (node is not SimpleNameSyntax name || !added.Contains(name.Identifier.ValueText) || node.Parent is MemberAccessExpressionSyntax { Expression: TypeOfExpressionSyntax })
+                if (node.Parent is MemberAccessExpressionSyntax { Expression: TypeOfExpressionSyntax })
                 {// typeof(Store<>).MakeGenericType(type) is a use of Store<>.
                     return;
                 }
 
+                var name = (SimpleNameSyntax)node;
                 var info = model.GetSymbolInfo(name, this.context.CancellationToken);
                 if (info.Symbol is not null)
                 {
@@ -863,7 +925,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 }
 
                 // The code of the other generators is missing: an argument can have an unknown type, and a type argument does not implement ITinyhandSerializable<T> yet.
-                result.AddRange(info.CandidateSymbols.Where(IsPossible).Select(x => ((string?)name.Identifier.ValueText, (ISymbol?)Normalize(x), (SyntaxNode?)null)));
+                result.AddRange(info.CandidateSymbols.Select(x => ((string?)name.Identifier.ValueText, (ISymbol?)Normalize(x), (SyntaxNode?)null)));
                 if (info.CandidateSymbols.Length == 0 ? IsInvoked(name) : info.CandidateSymbols.Any(x => x is IMethodSymbol { IsGenericMethod: true } method && method.TypeArguments.Any(y => y is ITypeParameterSymbol)))
                 {// The type arguments are unknown, but the member probably names the type.
                     SyntaxNode? member = name.FirstAncestorOrSelf<MemberDeclarationSyntax>();
@@ -877,7 +939,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 }
                 else if (symbol is not null)
                 {// Serialize(value) with a dynamic value
-                    this.runtimeUse ??= symbol is IMethodSymbol { IsGenericMethod: true } && (this.IsLibrary(symbol) || this.IsDeclaredHere(symbol)) ? symbol : null;
+                    this.runtimeUse ??= symbol is IMethodSymbol { IsGenericMethod: true } && (this.CanLeadToTinyhand(symbol) || this.IsDeclaredHere(symbol)) ? symbol : null;
                 }
                 else if (this.unresolvedScopes.Add(scope!))
                 {
@@ -896,7 +958,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                     x.GetAttributes().Any(y => y.AttributeClass is { } attribute && !MetadataName(attribute).StartsWith("System.", StringComparison.Ordinal))).SelectMany(x => GetSignature(x)));
             }
 
-            this.AddRoots(this.Bind<ITypeSymbol?>((model, node, result) =>
+            this.AddRoots(this.Bind<ITypeSymbol?>(null, (model, node, result) =>
             {
                 if (scopes.Contains(node))
                 {
@@ -907,7 +969,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
 
         // The syntax trees are bound concurrently (unless the compilation disables concurrent builds),
         // and the results have the order of the trees and nodes, so the output does not depend on the scheduling.
-        private IEnumerable<T> Bind<T>(Action<SemanticModel, SyntaxNode, List<T>> bind)
+        private IEnumerable<T> Bind<T>(HashSet<string>? names, Action<SemanticModel, SyntaxNode, List<T>> bind)
         {
             var results = new List<T>[this.trees.Length];
             var options = new ParallelOptions { CancellationToken = this.context.CancellationToken, MaxDegreeOfParallelism = this.compilation.Options.ConcurrentBuild ? -1 : 1 };
@@ -915,12 +977,50 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             {
                 results[i] = new();
                 var model = this.models[i] ??= this.compilation.GetSemanticModel(this.trees[i]); // It keeps the bound nodes.
-                foreach (var node in this.trees[i].GetRoot(options.CancellationToken).DescendantNodesAndSelf())
+                foreach (var node in names is null ? GetNodes(i) : FindNodes(this.names[i] ??= GetNodes(i).Where(x => x is SimpleNameSyntax).ToLookup(x => ((SimpleNameSyntax)x).Identifier.ValueText)))
                 {
                     bind(model, node, results[i]);
                 }
             });
             return results.SelectMany(x => x);
+
+            IEnumerable<SyntaxNode> GetNodes(int index) => this.trees[index].GetRoot(options.CancellationToken).DescendantNodesAndSelf();
+
+            IEnumerable<SyntaxNode> FindNodes(ILookup<string, SyntaxNode> lookup) => names.Count < lookup.Count ? names.SelectMany(x => lookup[x]) : lookup.Where(x => names.Contains(x.Key)).SelectMany(x => x);
+        }
+
+        // A use through an interface or an unresolved call can give type arguments that the compiler would never accept.
+        private bool MeetsConstraints(INamedTypeSymbol type)
+        {
+            var arguments = GetArguments(type);
+            return type.OriginalDefinition.TypeParameters.All(x => Meets(x, arguments[x]));
+
+            bool Meets(ITypeParameterSymbol parameter, ITypeSymbol argument)
+            {
+                if (argument.IsValueType ? parameter.HasReferenceTypeConstraint : parameter.HasValueTypeConstraint)
+                {
+                    return false;
+                }
+
+                // Another generator can complete a partial type.
+                var isComplete = !GetTypeAndBaseTypes(argument as INamedTypeSymbol).Any(x => x.TypeKind == TypeKind.Error || IsPartial(x));
+                if (parameter.HasConstructorConstraint && isComplete && !argument.IsValueType && !(argument is INamedTypeSymbol { IsAbstract: false } created && HasPublicDefaultConstructor(created)))
+                {
+                    return false;
+                }
+
+                foreach (var constraint in parameter.ConstraintTypes.Select(x => this.Substitute(x, arguments)!).Where(x => GetParts(x).All(y => y.TypeKind != TypeKind.Error)))
+                {// User : IEntity<int> is not an IEntity<string>, but a derived type gets its own ITinyhandSerializable<Derived>.
+                    var conversion = this.compilation.ClassifyConversion(argument, constraint);
+                    if (!(conversion.IsImplicit && (conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing)) &&
+                        (isComplete || (argument.AllInterfaces.Any(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, constraint.OriginalDefinition)) && !GetParts(constraint).Contains(argument, SymbolEqualityComparer.Default))))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
         }
 
         private bool CheckDepth(ITypeSymbol type)
@@ -966,8 +1066,9 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 children.Add(type);
             }
 
-            if (this.types.Add(type))
+            if (!this.types.Contains(type) && GetParts(type).OfType<INamedTypeSymbol>().All(this.MeetsConstraints))
             {
+                this.types.Add(type);
                 this.pending.Enqueue(type);
             }
         }
@@ -1200,7 +1301,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             {
                 for (var current = scope; current is not null; current = current.ContainingType)
                 {
-                    if (current.DeclaringSyntaxReferences.Length == 0 || !current.DeclaringSyntaxReferences.All(r => r.GetSyntax() is TypeDeclarationSyntax d && d.Modifiers.Any(SyntaxKind.PartialKeyword)))
+                    if (!IsPartial(current))
                     {
                         return false;
                     }
