@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
 using Xunit;
 
 namespace XUnitTest;
@@ -17,7 +18,7 @@ public partial class StaticRegistrationGeneratorTest
 {
     private const string RuntimeUse = "the type is known only at run time";
 
-    private static readonly Lazy<ImmutableArray<MetadataReference>> ReferencesWithLibrary = new(() => References.Add(CompileLibrary()));
+    private static readonly Lazy<ImmutableArray<MetadataReference>> ReferencesWithLibraries = new(CompileLibraries);
 
     [Fact]
     public void NamedTypesAreNotRegistered()
@@ -61,7 +62,11 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("static void Run(ISaver x) => x.Save(new C()); interface ISaver { void Save<T>(T x); } class Saver : ISaver { public void Save<T>(T x) => TinyhandSerializer.Serialize(new List<T> { x }); }")]
     [InlineData("static void Run(ISaver x) => x.Save(new C()); interface ISaver { void Save<T>(T x); } class Saver : ISaver { void ISaver.Save<T>(T x) => TinyhandSerializer.Serialize(new List<T> { x }); }")]
     [InlineData("static void Run(Base x) => x.Save(new C()); abstract class Base { public abstract void Save<T>(T x); } class Saver : Base { public override void Save<T>(T x) => TinyhandSerializer.Serialize(new List<T> { x }); }")]
+    [InlineData("static void Run(IBus x) => x.Save(new C()); interface IBus { void Save<T>(T x); } class Saver { public void Save<T>(T x) => TinyhandSerializer.Serialize(new List<T> { x }); } class Bus : Saver, IBus { }")]
+    [InlineData("static void Run() => Create(new C()).Save(); static Box<T> Create<T>(T x) => new(); class Box<T> { public void Save() => TinyhandSerializer.Serialize(new List<T>()); }")]
+    [InlineData("[Marker<List<C>>] class Marked { } class MarkerAttribute<T> : Attribute { void Save(T x) => TinyhandSerializer.Serialize(x); }")]
     [InlineData("static Type Run() => typeof(List<C>);")]
+    [InlineData("static List<Type> Types = new(); static void Run() => Register<List<C>>(); static void Register<T>() => Types.Add(typeof(T));")]
     [InlineData("static void Run() => Register<C>(); static void Register<T>() => Register(typeof(List<T>)); static void Register(Type x) { }")]
     [InlineData("static Type Run() => GetListType<C>(); static Type GetListType<T>() => typeof(List<T>);")]
     [InlineData("static void Run() => Library.Save(new List<C>());")]
@@ -72,10 +77,20 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("static void Run() => Save(new C()); static void Save<T>(T x) => Library.SaveAll(x);")]
     [InlineData("static Store<C>? Store;")]
     [InlineData("class Derived : Store<C> { }")]
+    [InlineData("static object Run() => Library.Open<C>();")]
+    [InlineData("static void Run() => Library.Configure<C>(x => { });")]
+    [InlineData("class Derived : Host { object Run() => new Nested<List<C>>(); }")]
+    [InlineData("[LibraryMarker<List<C>>] class Marked { }")]
+    [InlineData("static void Run() => ReferenceAssembly.Save(new List<C>());")]
+    [InlineData("static void Run(IRepository x) => x.Put(new List<C>());")]
+    [InlineData("static void Run(Repository x) => x.Put(new List<C>());")]
+    [InlineData("static void Run(IRepository<List<C>> x) { }")]
     [InlineData("static void Run() => Register<C>(); static void Register<T>() => Library.Register(typeof(List<T>));")]
     [InlineData("[Option] public List<C>? Property { get; set; }")]
     [InlineData("[Option] public List<C>? Field;")]
     [InlineData("[Option] public static void Command(List<C> x) { }")]
+    [InlineData("[LocalOption] public List<C>? Field; class LocalOptionAttribute : OptionAttribute { }")]
+    [InlineData("[Service] public class S : Base { } public class Base { public List<C>? Values; }")]
     [InlineData("[Service] public interface IService { Task<List<C>> Get(); }")]
     [InlineData("[Service] public interface IService : IBase { } public interface IBase { void Put(List<C> x); }")]
     public void TypesHandedToTinyhandAreRegistered(string member)
@@ -95,6 +110,8 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("static void Run() => A<List<C>>(); static object? A<T>() => Activator.CreateInstance(typeof(T));")]
     [InlineData("static void Run(Other x) => x.Save(new List<C>()); class Other { public void Save<T>(T x) { } } class Saver { public void Save<T>(T x) => TinyhandSerializer.Serialize(x); }")]
     [InlineData("static object Run() => new Box<List<C>>(); class Box<T> { } class Box<T, U> { void Save() => TinyhandSerializer.Serialize(new Dictionary<T, U>()); }")]
+    [InlineData("static void Run(IOther x) => x.Save(new List<C>()); interface IOther { void Save<T>(T x); } class Saver { public virtual void Save<T>(T x) => TinyhandSerializer.Serialize(x); }")]
+    [InlineData("static void Run() => Abstractions.Name<List<C>>();")]
     [InlineData("[Service] public class S { private List<C>? Field; }")]
     [InlineData("[Local] public List<C>? Field; class LocalAttribute : Attribute { }")]
     [InlineData("static object Run() => Library.Name; static List<C>? Field;")]
@@ -110,11 +127,20 @@ public partial class StaticRegistrationGeneratorTest
     [Theory]
     [InlineData("static void Run(object x) => TinyhandTypeIdentifier.GetTypeIdentifier(x.GetType());")]
     [InlineData("static object? Run(uint id, byte[] x) => TinyhandTypeIdentifier.TryDeserialize(id, x);")]
+    [InlineData("static void Run(dynamic x) => TinyhandSerializer.Serialize(x);")]
+    [InlineData("static object Run(object x) => System.Linq.Expressions.Expression.Call(typeof(TinyhandSerializer), \"Serialize\", new[] { x.GetType() });")]
     [InlineData("static void Run(System.Reflection.MethodInfo x) => x.MakeGenericMethod(typeof(int));")]
+    [InlineData("static void Run(Type x) => x.GetGenericTypeDefinition().MakeGenericType(typeof(int));")]
     [InlineData("static Type Run() => typeof(Box<>); class Box<T> { void Save() => TinyhandSerializer.Serialize(new T[1]); }")]
+    [InlineData("static Type Run() => typeof(Box<>).MakeGenericType(typeof(int)); class Box<T> { void Save() => TinyhandSerializer.Serialize(new T[1]); }")]
+    [InlineData("static Type Run() => typeof(IBox<>); interface IBox<T> { } class Box<T> : IBox<T> { void Save() => TinyhandSerializer.Serialize(new T[1]); }")]
     [InlineData("static Type Run() => typeof(Store<>);")]
+    [InlineData("class Packet : List<int> { public void Add<T>(T x) => TinyhandSerializer.Serialize(x); }")]
+    [InlineData("struct Handler { public void AppendFormatted<T>(T x) => TinyhandSerializer.Serialize(x); }")]
+    [InlineData("class Saver : Library.Saver { public override void Save<T>(T x) => TinyhandSerializer.Serialize(new List<T> { x }); }")]
     [InlineData("[Xunit.Theory] public void Save<T>(T x) => TinyhandSerializer.Serialize(x);")]
     [InlineData("abstract class Reader : System.Data.Common.DbDataReader { public override T GetFieldValue<T>(int i) => TinyhandSerializer.Deserialize<T>(null)!; }")]
+    [InlineData("class Saver { public byte[] Put<T>(T x) => TinyhandSerializer.Serialize(x); } class Derived : Saver, IRepository { }")]
     [InlineData("abstract class Provider : IQueryProvider { public TResult Execute<TResult>(System.Linq.Expressions.Expression x) => TinyhandSerializer.Deserialize<TResult>(null)!; public abstract object? Execute(System.Linq.Expressions.Expression x); public abstract IQueryable CreateQuery(System.Linq.Expressions.Expression x); public abstract IQueryable<T> CreateQuery<T>(System.Linq.Expressions.Expression x); }")]
     public void EveryNamedTypeIsRegisteredIfTheTypeIsKnownOnlyAtRunTime(string member)
     {
@@ -131,6 +157,10 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("static void Run() => TinyhandSerializer.Serialize(Missing.Load(new List<C>()));")]
     [InlineData("static void Run() { List<C>? x = Missing.Load(); Save(Missing.Convert(x)); } static void Save<T>(T x) => TinyhandSerializer.Serialize(x);")]
     [InlineData("static void Run() => Save(new C()); static void Save<T>(T x) where T : ITinyhandSerializable<T> => TinyhandSerializer.Serialize(new List<T> { x });")]
+    [InlineData("static void Run() => Missing.Save(new List<C>());")]
+    [InlineData("static void Run() { var x = new[] { typeof(Missing<>), typeof(Missing<C>), typeof(Missing) }; TinyhandSerializer.Serialize(new List<C>()); }")]
+    [InlineData("class Derived : Missing { void Run() => this.Save<List<C>>(null); }")]
+    [InlineData("static void Run(ViewModel x) => TinyhandSerializer.Serialize(x.Items); class ObservableAttribute : Attribute { } partial class ViewModel { [Observable] private List<C>? items; }")]
     [InlineData("static void Run() => Save(new C()); [Missing] static void Save<T>(T x) => TinyhandSerializer.Serialize(new List<T> { x });")]
     public void CallsThatNeedAnotherGeneratorAreFollowed(string member)
     {
@@ -151,13 +181,49 @@ public partial class StaticRegistrationGeneratorTest
         Assert.Equal(isRegistered, RegistrationSource(result).Contains("RegisterNullableFormatter<global::E>()"));
     }
 
+    // Table<T> has members of the types Table<List<T>> and Table<T[]>. All of them together never end, so only the first step and the types that the source uses are registered.
     [Theory]
-    [InlineData("", false)]
-    [InlineData("static void Run() => Grow(1);", true)]
-    public void GrowingHelpersAreErrorsIfTheyAreUsed(string member, bool isError)
+    [InlineData("static void Run() => new Table<int>().Save();", 1)]
+    [InlineData("static void Run() => new Table<int>().Chunk().Chunk().Chunk().Save();", 3)]
+    [InlineData("static void Run<T>(Table<T> x) => x.Chunk().Chunk().Save(); static void Run() => Run(new Table<int>());", 2)]
+    public void GrowingTypesEnd(string member, int depth)
     {
-        var result = GenerateMember("static void Grow<T>(T x) { TinyhandSerializer.Serialize(x); Grow(new[] { x }); }" + member, out _);
-        Assert.Equal(isError ? ["THAOT002"] : [], result.Diagnostics.Select(x => x.Id));
+        var result = GenerateMember("class Table<T> { List<T> rows = new(); public Table<List<T>> Chunk() => new(); public Table<T[]> Split() => new(); public void Save() => TinyhandSerializer.Serialize(this.rows); }" + member, out var output);
+        AssertNoErrors(result, output);
+        Assert.Contains($"RegisterListFormatter<{Nest(depth)}>()", RegistrationSource(result));
+        Assert.DoesNotContain(Nest(depth + 2), RegistrationSource(result));
+        Assert.InRange(RegistrationSource(result).Split("Register").Length, 1, 40);
+
+        static string Nest(int depth) => depth == 0 ? "int" : $"global::System.Collections.Generic.List<{Nest(depth - 1)}>";
+    }
+
+    [Theory]
+    [InlineData("static void Run() => Grow(1); static void Grow<T>(T x) { TinyhandSerializer.Serialize(x); Grow(new List<T>()); Grow(new[] { x }); }")]
+    [InlineData("class Parser<T> { static readonly Type Type = typeof(T); Parser<List<T>> Many() => new(); Parser<(T, U)> Then<U>(Parser<U> x) => new(); }")]
+    [InlineData("interface ISaver { void Save<T>(T x); } class A(ISaver x) : ISaver { public void Save<T>(T y) => x.Save(new List<T>()); } class B(ISaver x) : ISaver { public void Save<T>(T y) => x.Save(new[] { y }); } class Saver : ISaver { public void Save<T>(T x) => TinyhandSerializer.Serialize(x); }")]
+    [InlineData("class Writer { public virtual void Write<T>(T x) => TinyhandSerializer.Serialize(x); public virtual void Write<T>(IEnumerable<T> x) => this.Write<List<T>>(new List<T>()); public virtual void Write<T>(T[] x) => this.Write<T[,]>(new T[1, 1]); static void Run() => new Writer().Write(1); }")]
+    public void GrowingHelpersEnd(string member)
+    {
+        var result = GenerateMember(member, out var output);
+        AssertNoErrors(result, output);
+        Assert.InRange(RegistrationSource(result).Split("Register").Length, 1, 40);
+    }
+
+    [Fact]
+    public void PrivateTypesInGenericTypesAreNoErrors()
+    {
+        var result = GenerateMember("class Setting<T> { public T? Value; public void Save() => TinyhandSerializer.Serialize(this.Value); } class Door { private enum State { Open } Setting<State> state = new(); }", out var output);
+        AssertNoErrors(result, output);
+        Assert.DoesNotContain("State", RegistrationSource(result));
+    }
+
+    [Fact]
+    public void CandidatesObeyTheirConstraints()
+    {
+        var result = GenerateMember("static void Run() => Save<int>(1, Missing.Id); static void Save<T>(T x, string y) where T : class => TinyhandSerializer.Serialize(new Envelope<T>()); static void Save<T>(T x, long y) where T : struct => TinyhandSerializer.Serialize(new List<T>()); class Envelope<T> : List<T> where T : class { }", out _);
+        Assert.Empty(result.Diagnostics);
+        Assert.Contains("RegisterListFormatter<int>()", RegistrationSource(result));
+        Assert.DoesNotContain("Envelope", RegistrationSource(result));
     }
 
     private static GeneratorDriverRunResult GenerateMember(string member, out Compilation output) => Generate($$"""
@@ -175,41 +241,61 @@ public partial class StaticRegistrationGeneratorTest
         {
             {{member}}
         }
-        """, ReferencesWithLibrary.Value, out output);
+        """, ReferencesWithLibraries.Value, out output);
 
-    // An assembly that uses Tinyhand, but does not have the types of its callers.
-    private static MetadataReference CompileLibrary()
+    private static ImmutableArray<MetadataReference> CompileLibraries()
     {
-        var compilation = CSharpCompilation.Create(
-            "Library",
-            [CSharpSyntaxTree.ParseText(
-                """
-                #nullable enable
-                using System;
-                using System.Collections.Generic;
-                using Tinyhand;
-                public class OptionAttribute : Attribute { }
-                public class ServiceAttribute : Attribute { }
-                public class Store<T> { public List<T>? Values { get; set; } }
-                public static class Library
+        // An assembly without a reference to Tinyhand, which a library implements.
+        var abstractions = Compile("Abstractions", References, isReferenceAssembly: false, """
+            public interface IRepository { byte[] Put<T>(T x); }
+            public interface IRepository<T> { }
+            public abstract class Repository { public virtual byte[] Put<T>(T x) => null!; }
+            public static class Abstractions { public static string Name<T>() => typeof(T).Name; }
+            """);
+
+        // The assembly that the compiler gets for another project of the solution. Its code uses Tinyhand, but it has no reference to it.
+        var referenceAssembly = Compile("ReferenceAssembly", References, isReferenceAssembly: true, """
+            public static class ReferenceAssembly { public static byte[] Save<T>(T x) => Tinyhand.TinyhandSerializer.Serialize(x); }
+            """);
+
+        // An assembly that uses Tinyhand, but does not have the types of its callers.
+        var library = Compile("Library", References.Add(abstractions), isReferenceAssembly: false, """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+            using Tinyhand;
+            public class OptionAttribute : Attribute { }
+            public class ServiceAttribute : Attribute { }
+            public class LibraryMarkerAttribute<T> : Attribute { }
+            public class Store<T> : StoreBase<T> { }
+            public class StoreBase<T> { public List<T>? Values { get; set; } }
+            public class Host { protected class Nested<T> { } }
+            public class TinyRepository : IRepository { public byte[] Put<T>(T x) => TinyhandSerializer.Serialize(x); }
+            public static class Library
+            {
+                public static string Name => "Library";
+                public static void Register(Type type) { }
+                public static void Save<T>(T x) => TinyhandSerializer.Serialize(x);
+                public static List<T> SaveAll<T>(T x) => new();
+                public static Dictionary<string, List<T>> Load<T>() => new();
+                public static Store<T> Open<T>() => new();
+                public static void Configure<T>(Action<Store<T>> x) { }
+                public static void SaveExtension<T>(this T x) => Save(x);
+                extension<T>(T x)
                 {
-                    public static string Name => "Library";
-                    public static void Register(Type type) { }
-                    public static void Save<T>(T x) => TinyhandSerializer.Serialize(x);
-                    public static List<T> SaveAll<T>(T x) => new();
-                    public static Dictionary<string, List<T>> Load<T>() => new();
-                    public static void SaveExtension<T>(this T x) => Save(x);
-                    extension<T>(T x)
-                    {
-                        public void SaveExtensionBlock() => Save(x);
-                    }
+                    public void SaveExtensionBlock() => Save(x);
                 }
-                """,
-                new CSharpParseOptions(LanguageVersion.Preview))],
-            References,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+                public abstract class Saver { public abstract void Save<T>(T x); }
+            }
+            """);
+        return References.Add(abstractions).Add(referenceAssembly).Add(library);
+    }
+
+    private static MetadataReference Compile(string name, ImmutableArray<MetadataReference> references, bool isReferenceAssembly, string source)
+    {
+        var compilation = CSharpCompilation.Create(name, [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview))], references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var stream = new MemoryStream();
-        var result = compilation.Emit(stream);
+        var result = compilation.Emit(stream, options: isReferenceAssembly ? new EmitOptions(metadataOnly: true, includePrivateMembers: false) : null);
         Assert.True(result.Success, string.Join("\n", result.Diagnostics));
         return MetadataReference.CreateFromImage(stream.ToArray());
     }

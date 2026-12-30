@@ -58,8 +58,8 @@ public partial class StaticRegistrationGeneratorTest
                 }
             }
             public static class Consumer
-            {
-                public static byte[] Known() => Tinyhand.TinyhandSerializer.Serialize(new List<int>());
+            {// The type is known only at run time, so every declaration is a candidate.
+                public static uint Known(List<int> values) => Tinyhand.TinyhandTypeIdentifier.GetTypeIdentifier(((object)values).GetType());
             }
             """, out var output);
         Assert.Empty(result.Diagnostics);
@@ -315,6 +315,7 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("((C?)new C())?.Pack()")]
     [InlineData("Helper.Pack(new C())")]
     [InlineData("new C().Property()")]
+    [InlineData("Helper.Property(new C())")]
     [InlineData("Helper.Part<C>()")]
     [InlineData("Helper.Call(new C())")]
     public void GenericHelpersAreFollowed(string expression)

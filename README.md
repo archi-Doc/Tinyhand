@@ -643,7 +643,7 @@ public partial class Job
 
 Set `<PublishAot>true</PublishAot>` and publish the application. No other setup is needed: the generator registers your types and the types that your code serializes, such as `List<Person>`. It follows your own generic methods and types, and the calls of libraries that use Tinyhand. Types that the code only names, and never serializes, are not registered.
 
-A type that is only used inside a method of another assembly, or that is only known from `value.GetType()`, cannot be found. If `FormatterNotRegisteredException` is thrown for such a type, copy the line from its message:
+A type that is only used inside a method of another assembly or in the code of another source generator, or that another assembly gets as an `object`, cannot be found. If `FormatterNotRegisteredException` is thrown for such a type, copy the line from its message:
 
 ```csharp
 [assembly: TinyhandRegister(typeof(Dictionary<string, Person>))]

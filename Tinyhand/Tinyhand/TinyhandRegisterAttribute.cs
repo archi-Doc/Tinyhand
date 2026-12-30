@@ -9,7 +9,7 @@ namespace Tinyhand;
 /// </summary>
 /// <remarks>
 /// The generator automatically registers your objects, and the types that your source code hands to Tinyhand or to a library that uses Tinyhand: directly, through your own generic methods and types, or with <c>typeof</c>.
-/// Use this attribute for an enum, an array, a collection or a generic type that is only used inside a method of another assembly or only through <c>object.GetType()</c>,
+/// Use this attribute for an enum, an array, a collection or a generic type that is only used inside a method of another assembly or in the code of another source generator, or that another assembly gets as an <c>object</c>,
 /// and therefore causes a <see cref="FormatterNotRegisteredException"/>.<br/>
 /// If the type is implemented by another generator (<see cref="TinyhandObjectAttribute.External"/>) and its implementation is not visible,
 /// only the types that it depends on are registered. The other generator must register the type itself.
