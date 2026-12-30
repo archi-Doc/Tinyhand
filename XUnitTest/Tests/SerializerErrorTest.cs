@@ -425,16 +425,16 @@ public class SerializerErrorTest
         Assert.Equal(3, resolver.Lists); // The standard options do not call it, the other options do for every value.
 
         var empty = TinyhandSerializerOptions.Standard with { Resolver = new EmptyResolver(), };
-        var message = $"System.Int32 is not registered in resolver: {typeof(EmptyResolver)}";
+        var message = $"System.Int32 is not registered in resolver: {typeof(EmptyResolver)}. ";
         var exception = Assert.Throws<FormatterNotRegisteredException>(() => Read([1], (ref r) => empty.DeserializeAndReconstruct<int>(ref r)));
-        Assert.Equal(message, exception.Message);
+        Assert.StartsWith(message, exception.Message);
         exception = Assert.Throws<FormatterNotRegisteredException>(() => Read([1], (ref r) =>
         {
             var value = 0;
             empty.DeserializeAndReconstruct(ref r, ref value);
             return value;
         }));
-        Assert.Equal(message, exception.Message);
+        Assert.StartsWith(message, exception.Message);
     }
 
     [Fact]

@@ -23,9 +23,33 @@ dotnet publish MyApplication.csproj -c Release -r win-x64
 
 ## 登録対象
 
-Source Generator はソースコード中の閉じた型、シリアライズ API の型引数、モデルのメンバー、Union の派生型を調べ、必要なコレクション・列挙型・モデルの formatter を登録します。同一コンパイル内のジェネリックな補助メソッドも、呼び出し側で確定した型引数を追跡します。
+Source Generator は、Tinyhand に渡される型と、その型が必要とする型（モデルのメンバー、Union の派生型、コレクションの要素）の formatter を登録します。0.155.0 からは、ソースコードに名前があるだけの型は登録しません。次の型を起点にします。
 
-別アセンブリのジェネリックな処理内部でのみ使う型など、呼び出し側のソースから特定できない閉じた型は明示してください。
+| 起点 | 例 |
+| --- | --- |
+| 宣言したモデル | `[TinyhandObject]`、`[TinyhandUnion]`、`ITinyhandSerializable<T>` |
+| Tinyhand またはライブラリの、ジェネリックなメソッドと型の型引数 | `TinyhandSerializer.Serialize(list)`、`ITinyhandFormatter<List<Person>>`、`library.Save(list)` |
+| そのメソッドと型の宣言のうち、型引数を含む型 | `void SaveAll<T>(List<T> values)` の `List<T>` |
+| `typeof` の型 | `typeof(List<Person>)` |
+| ライブラリの属性を付けたメンバーの型と、属性を付けた型の public メンバーの型 | `[SimpleOption]` のプロパティ、`[NetService]` のインターフェース |
+| `[assembly: TinyhandRegister(typeof(...))]` の型 | |
+
+「ライブラリ」は、Tinyhand を直接または間接に参照するアセンブリです。
+
+型引数が `T` のままの場合は、`T` を宣言したメソッドや型の使用箇所へさかのぼり、確定した型を登録します。たとえば `Save<T>(T value) => TinyhandSerializer.Serialize(new List<T> { value })` があり、`Save(person)` と呼んでいれば、`List<Person>` を登録します。補助メソッドを何段重ねても、インターフェース経由の呼び出しでも同じです。
+
+型が実行時にしか決まらない使い方がプロジェクトにある場合は、そのプロジェクトのソースコードに名前がある型をすべて登録します。生成された `Tinyhand.StaticRegistration.g.cs` の先頭のコメントに、原因となった使い方を出力します。
+
+- `TinyhandTypeIdentifier` の、型引数のないメソッド（`GetTypeIdentifier(Type)`、`TryDeserialize(identifier, data)` など）を使う
+- `MethodInfo.MakeGenericMethod` を使う
+- Tinyhand に型引数を渡すジェネリック型を、`typeof(Store<>)` のように開いたまま使う
+- Tinyhand に型引数を渡すジェネリックメソッドが、Tinyhand を使わない別アセンブリのメソッドを実装・オーバーライドするか、その属性を持つ（xUnit の `[Theory]` など）
+
+次の型はソースから特定できません。明示してください。登録がなければ `FormatterNotRegisteredException` が発生し、例外のメッセージに追加する行が含まれます。ただし `TinyhandTypeIdentifier` の `Try...` メソッドは例外を出さず、既定値を返します。
+
+- 別アセンブリのメソッドの内部でのみ使う型
+- `object` として別アセンブリに渡し、そこで `value.GetType()` から型を調べる場合の、コレクション・配列・列挙型
+- 別のプロジェクトのソースコードにだけ名前がある型を、`TinyhandTypeIdentifier` の型引数のないメソッドで扱う場合の、その型
 
 ```csharp
 using Tinyhand;

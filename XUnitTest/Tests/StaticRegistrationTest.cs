@@ -27,6 +27,23 @@ public class StaticRegistrationTest
     }
 
     [Fact]
+    public void MissingFormatterExceptionHasTheLineToWrite()
+    {
+        var resolver = CompositeResolver.Create([], []);
+        Check(Assert.Throws<FormatterNotRegisteredException>(() => resolver.GetFormatter<ManuallyRegistered>()), "Tinyhand.Tests.StaticRegistrationTest.ManuallyRegistered");
+        Check(Assert.Throws<FormatterNotRegisteredException>(() => resolver.GetFormatter<int[][,]>()), "System.Int32[][,]");
+        Check(
+            Assert.Throws<FormatterNotRegisteredException>(() => resolver.GetFormatter<Dictionary<Outer<int>.Middle.Inner<long?, string>[], ManuallyRegistered>>()),
+            "System.Collections.Generic.Dictionary<Tinyhand.Tests.StaticRegistrationTest.Outer<System.Int32>.Middle.Inner<System.Nullable<System.Int64>, System.String>[], Tinyhand.Tests.StaticRegistrationTest.ManuallyRegistered>");
+
+        void Check(Exception exception, string name)
+        {
+            Assert.StartsWith($"{name} is not registered in resolver: {resolver.GetType()}. ", exception.Message);
+            Assert.EndsWith($"[assembly: Tinyhand.TinyhandRegister(typeof({name}))]", exception.Message);
+        }
+    }
+
+    [Fact]
     public void IdentifierUsesRegisteredStaticStringParser()
     {
         var value = new StringConvertibleTestClass { Byte16 = new byte[16] };
@@ -118,6 +135,16 @@ public class StaticRegistrationTest
     public sealed class ManuallyRegistered
     {
         public int Number { get; set; }
+    }
+
+    public sealed class Outer<T>
+    {
+        public sealed class Middle
+        {
+            public sealed class Inner<T1, T2>
+            {
+            }
+        }
     }
 
     private sealed class ManualFormatter : ITinyhandFormatter<ManuallyRegistered>

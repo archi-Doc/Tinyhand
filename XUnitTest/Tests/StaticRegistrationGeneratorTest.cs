@@ -29,9 +29,9 @@ public partial class StaticRegistrationGeneratorTest
                 public static object Run()
                 {
                     var values = new[] { new { Number = 1 } };
-                    return values;
+                    return Tinyhand.TinyhandSerializer.Serialize(values);
                 }
-                public static List<int> Known() => new();
+                public static byte[] Known() => Tinyhand.TinyhandSerializer.Serialize(new List<int>());
             }
             """, out var output);
         Assert.Empty(result.Diagnostics);
@@ -59,7 +59,7 @@ public partial class StaticRegistrationGeneratorTest
             }
             public static class Consumer
             {
-                public static List<int> Known() => new();
+                public static byte[] Known() => Tinyhand.TinyhandSerializer.Serialize(new List<int>());
             }
             """, out var output);
         Assert.Empty(result.Diagnostics);
@@ -114,8 +114,8 @@ public partial class StaticRegistrationGeneratorTest
             public partial class Owner<T> { }
             public static class Consumer
             {
-                public static List<{{element}}> Pending() => new();
-                public static List<int> Known() => new();
+                public static byte[] Pending() => Tinyhand.TinyhandSerializer.Serialize(new List<{{element}}>());
+                public static byte[] Known() => Tinyhand.TinyhandSerializer.Serialize(new List<int>());
             }
             """);
         Assert.Empty(result.Diagnostics);
@@ -130,15 +130,16 @@ public partial class StaticRegistrationGeneratorTest
     {
         var result = Generate("""
             using System.Collections.Generic;
+            using Tinyhand;
             public partial class Owner<T> { }
             public static class Consumer
             {
                 public static void Run() => Helper<int>();
                 public static void Helper<T>()
                 {
-                    var owner = new Owner<T>.GoshujinClass();
-                    var owners = new List<Owner<T>.GoshujinClass>();
-                    var known = new List<T>();
+                    TinyhandSerializer.Serialize(new Owner<T>.GoshujinClass());
+                    TinyhandSerializer.Serialize(new List<Owner<T>.GoshujinClass>());
+                    TinyhandSerializer.Serialize(new List<T>());
                 }
             }
             """);
@@ -153,6 +154,7 @@ public partial class StaticRegistrationGeneratorTest
     {
         var result = Generate("""
             using System.Collections.Generic;
+            using Tinyhand;
             public static class Consumer
             {
                 public static object Run() => Helper<int>();
@@ -160,8 +162,8 @@ public partial class StaticRegistrationGeneratorTest
                 {
                     var value = new { Item = default(T) };
                     var values = new[] { value };
-                    var known = new List<T>();
-                    return values;
+                    TinyhandSerializer.Serialize(new List<T>());
+                    return TinyhandSerializer.Serialize(values);
                 }
             }
             """, out var output);
@@ -184,8 +186,8 @@ public partial class StaticRegistrationGeneratorTest
                 public static object Helper<T>()
                 {
                     var owner = new Owner<T>.GoshujinClass();
-                    var known = new List<T>();
-                    return owner;
+                    Tinyhand.TinyhandSerializer.Serialize(new List<T>());
+                    return Tinyhand.TinyhandSerializer.Serialize(owner);
                 }
             }
             """, out var output, new OwnerDeclarationGenerator().AsSourceGenerator());
@@ -320,16 +322,17 @@ public partial class StaticRegistrationGeneratorTest
         var result = Generate($$"""
             #nullable enable
             using System.Collections.Generic;
+            using Tinyhand;
             public class C { }
             public static partial class Helper
             {
-                public static object Pack<T>(this T x) => new List<T[]>();
+                public static object Pack<T>(this T x) => TinyhandSerializer.Serialize(new List<T[]>());
                 public static object Call<T>(T x) => x.Pack();
                 public static partial object Part<T>();
-                public static partial object Part<T>() => new List<T[]>();
+                public static partial object Part<T>() => TinyhandSerializer.Serialize(new List<T[]>());
                 extension<T>(T x)
                 {
-                    public object Property() => new List<T[]>();
+                    public object Property() => TinyhandSerializer.Serialize(new List<T[]>());
                 }
             }
             public static class Consumer
@@ -342,18 +345,18 @@ public partial class StaticRegistrationGeneratorTest
     }
 
     [Theory]
-    [InlineData("file enum Local { A }", "public object X = Local.A;")]
-    [InlineData("file class Local : List<int> { }", "public object X = new Local();")]
-    [InlineData("file class Local : List<int> { }", "public object X = new List<Local>();")]
-    [InlineData("public class Local : List<int> { public required string Name { get; set; } }", "")]
-    [InlineData("public class Local : Dictionary<int, int> { public required string Name; }", "")]
-    [InlineData("public class Local : Base { } public class Base : List<int> { public required string Name; }", "")]
-    public void TypesWhichCannotBeRegistered(string declaration, string member)
+    [InlineData("file enum Local { A }")]
+    [InlineData("file class Local : List<int> { }")]
+    [InlineData("file class Local : List<int> { }", "List<Local>")]
+    [InlineData("public class Local : List<int> { public required string Name { get; set; } }")]
+    [InlineData("public class Local : Dictionary<int, int> { public required string Name; }")]
+    [InlineData("public class Local : Base { } public class Base : List<int> { public required string Name; }")]
+    public void TypesWhichCannotBeRegistered(string declaration, string type = "Local")
     {
         var result = Generate($$"""
             using System.Collections.Generic;
             {{declaration}}
-            public class Consumer { {{member}} }
+            public class Consumer { public byte[] X = Tinyhand.TinyhandSerializer.Serialize<{{type}}>(default!); }
             """, out var output);
         AssertNoErrors(result, output);
         Assert.DoesNotContain("Local", GetRegistration(result));
@@ -366,6 +369,7 @@ public partial class StaticRegistrationGeneratorTest
             using System.Collections.Generic;
             using System.Diagnostics.CodeAnalysis;
             public class Local : List<int> { [SetsRequiredMembers] public Local() { this.Name = "a"; } public required string Name { get; set; } }
+            public class Consumer { public byte[] X = Tinyhand.TinyhandSerializer.Serialize(new Local()); }
             """, out var output);
         AssertNoErrors(result, output);
         Assert.Contains("RegisterCollection<int, global::Local>()", GetRegistration(result));
@@ -383,7 +387,7 @@ public partial class StaticRegistrationGeneratorTest
             using System.Collections.Generic;
             [{{attribute}}] public class C { }
             #pragma warning disable
-            public class Consumer { public object X = new List<C>(); }
+            public class Consumer { public object X = Tinyhand.TinyhandSerializer.Serialize(new List<C>()); }
             """, out var output);
         Assert.Empty(result.Diagnostics);
         Assert.DoesNotContain(output.GetDiagnostics(TestContext.Current.CancellationToken), x => x.Severity >= DiagnosticSeverity.Warning);
@@ -402,9 +406,12 @@ public partial class StaticRegistrationGeneratorTest
     private static GeneratorDriverRunResult Generate(string source) => Generate(source, out _);
 
     private static GeneratorDriverRunResult Generate(string source, out Compilation output, params ISourceGenerator[] additionalGenerators)
+        => Generate(source, References, out output, additionalGenerators);
+
+    private static GeneratorDriverRunResult Generate(string source, ImmutableArray<MetadataReference> references, out Compilation output, params ISourceGenerator[] additionalGenerators)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
-        var compilation = CSharpCompilation.Create("GeneratorTests", new[] { CSharpSyntaxTree.ParseText(source, parseOptions) }, References,
+        var compilation = CSharpCompilation.Create("GeneratorTests", new[] { CSharpSyntaxTree.ParseText(source, parseOptions) }, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         return CSharpGeneratorDriver.Create(new[] { new StaticRegistrationGenerator().AsSourceGenerator() }.Concat(additionalGenerators), parseOptions: parseOptions)
             .RunGeneratorsAndUpdateCompilation(compilation, out output, out _).GetRunResult();
