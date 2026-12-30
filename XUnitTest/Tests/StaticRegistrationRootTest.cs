@@ -82,6 +82,7 @@ public partial class StaticRegistrationGeneratorTest
     [InlineData("class Derived : Host { object Run() => new Nested<List<C>>(); }")]
     [InlineData("[LibraryMarker<List<C>>] class Marked { }")]
     [InlineData("static void Run() => ReferenceAssembly.Save(new List<C>());")]
+    [InlineData("static void Run() => Middle.Store(new List<C>());")]
     [InlineData("static void Run(IRepository x) => x.Put(new List<C>());")]
     [InlineData("static void Run(Repository x) => x.Put(new List<C>());")]
     [InlineData("static void Run(IRepository<List<C>> x) { }")]
@@ -330,7 +331,11 @@ public partial class StaticRegistrationGeneratorTest
                 public abstract class Saver { public abstract void Save<T>(T x); }
             }
             """);
-        return References.Add(abstractions).Add(referenceAssembly).Add(library);
+
+        // An assembly that uses Tinyhand through a library, which the compiler does not get (PrivateAssets="compile").
+        var hidden = Compile("Hidden", References, isReferenceAssembly: false, "public static class Hidden { public static byte[] Save<T>(T x) => Tinyhand.TinyhandSerializer.Serialize(x); }");
+        var middle = Compile("Middle", References.Add(hidden), isReferenceAssembly: false, "public static class Middle { public static byte[] Store<T>(T x) => Hidden.Save(x); }");
+        return References.Add(abstractions).Add(referenceAssembly).Add(library).Add(middle);
     }
 
     private static MetadataReference Compile(string name, ImmutableArray<MetadataReference> references, bool isReferenceAssembly, string source)

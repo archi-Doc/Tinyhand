@@ -568,9 +568,9 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                 {
                     visited[assembly] = false;
                     var key = GetKey(assembly);
-                    // A reference assembly, such as that of another project of the solution, has no method bodies and no references that only these use.
+                    // A reference assembly, such as that of another project of the solution, has no method bodies and no references that only these use. The compiler does not get every assembly that a package uses.
                     visited[assembly] = result = !FrameworkKeys.Contains(key) && (assembly.Modules.Any(x => x.ReferencedAssemblySymbols.Any(UsesTinyhand)) ||
-                        (key != ExtensionsKey && assembly.GetAttributes().Any(x => x.AttributeClass?.Name == "ReferenceAssemblyAttribute")));
+                        (key != ExtensionsKey && (this.compilation.GetMetadataReference(assembly) is null || assembly.GetAttributes().Any(x => x.AttributeClass?.Name == "ReferenceAssemblyAttribute"))));
                 }
 
                 return result;
