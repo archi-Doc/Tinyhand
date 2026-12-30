@@ -641,9 +641,9 @@ public partial class Job
 
 ## NativeAOT and type registration
 
-Set `<PublishAot>true</PublishAot>` and publish the application. No other setup is needed: the generator registers your types and the generic types that your code uses, such as `List<Person>`.
+Set `<PublishAot>true</PublishAot>` and publish the application. No other setup is needed: the generator registers your types and the types that your code serializes, such as `List<Person>`. It follows your own generic methods and types, and the generic methods and types of the libraries that you call. Types that the code only names, and never serializes, are not registered.
 
-A generic type that is only used inside a method of another assembly cannot be found. If `FormatterNotRegisteredException` is thrown for such a type, register it:
+A type that is only used inside a method of another assembly or in the code of another source generator, or that another assembly gets as an `object`, cannot be found. If `FormatterNotRegisteredException` is thrown for such a type, copy the line from its message:
 
 ```csharp
 [assembly: TinyhandRegister(typeof(Dictionary<string, Person>))]
@@ -783,7 +783,7 @@ Exceptions, usually as the `InnerException` of `TinyhandException`:
 
 | Exception or message | Cause and solution |
 | --- | --- |
-| `FormatterNotRegisteredException` | The type has no `[TinyhandObject]`, or it is a generic type that needs `[assembly: TinyhandRegister]`. |
+| `FormatterNotRegisteredException` | The type has no `[TinyhandObject]`, or it is an enum, an array, a collection or a generic type that needs `[assembly: TinyhandRegister]`. The message contains the line. |
 | `TinyhandUnexpectedCodeException` | The data does not match the type: a wrong type, other keys (integer or string), or LZ4 data that is read without `Lz4`. In text, the whole object is in braces, or it has no `=`. |
 | `Unexpected element type` | A value in the text has a wrong type, or the braces of a group are missing. |
 | `Every item of this group must be "key = value"`, `The text has more than one value` | Quotation marks, a `=`, or braces are missing in the text, or there are spaces in front of the first item. |

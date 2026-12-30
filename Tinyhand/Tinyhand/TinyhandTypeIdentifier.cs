@@ -18,8 +18,9 @@ namespace Tinyhand;
 /// Serializes values whose type is known only at run time. A type is represented by a 32-bit identifier, which you store together with the data.
 /// </summary>
 /// <remarks>
-/// Types with a <see cref="TinyhandObjectAttribute"/>, simple built-in types such as <c>int</c>, <c>string</c>, <c>int[]</c>, and <c>List&lt;int&gt;</c>, and the supported types that your source code mentions, such as <c>List&lt;Person&gt;</c>, are registered automatically.
-/// Register other types, such as a collection type that the code never mentions, with <see cref="TinyhandRegisterAttribute"/>.<br/>
+/// Types with a <see cref="TinyhandObjectAttribute"/>, simple built-in types such as <c>int</c>, <c>string</c>, <c>int[]</c>, and <c>List&lt;int&gt;</c>, and the types that your source code serializes are registered automatically.
+/// A project that calls the methods without a type argument also registers every supported type that its source code mentions, such as <c>List&lt;Person&gt;</c>, because the generator cannot know which of them the values have.
+/// Register other types, such as a collection type that only another project mentions, with <see cref="TinyhandRegisterAttribute"/>.<br/>
 /// The types of a library are registered when code of the library is used for the first time. Before that, their identifiers are unknown, unless your own source code uses the types.<br/>
 /// The <c>Try...</c> methods throw no exceptions, and return the default value if the operation fails.<br/>
 /// An identifier can select every registered type. If it comes from a network or a user, accept only the identifiers that you expect, and use <see cref="TinyhandSerializerOptions.Security"/>.

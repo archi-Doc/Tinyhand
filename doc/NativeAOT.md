@@ -23,9 +23,41 @@ dotnet publish MyApplication.csproj -c Release -r win-x64
 
 ## 登録対象
 
-Source Generator はソースコード中の閉じた型、シリアライズ API の型引数、モデルのメンバー、Union の派生型を調べ、必要なコレクション・列挙型・モデルの formatter を登録します。同一コンパイル内のジェネリックな補助メソッドも、呼び出し側で確定した型引数を追跡します。
+Source Generator は、Tinyhand に渡される型と、その型が必要とする型（モデルのメンバー、Union の派生型、コレクションの要素）の formatter を登録します。0.155.0 からは、ソースコードに名前があるだけの型は登録しません。次の型を起点にします。
 
-別アセンブリのジェネリックな処理内部でのみ使う型など、呼び出し側のソースから特定できない閉じた型は明示してください。
+| 起点 | 例 |
+| --- | --- |
+| 宣言したモデル | `[TinyhandObject]`、`[TinyhandUnion]`、`ITinyhandSerializable<T>` |
+| Tinyhand またはライブラリの、ジェネリックなメソッドと型の型引数 | `TinyhandSerializer.Serialize(list)`、`ITinyhandFormatter<List<Person>>`、`library.Save(list)` |
+| そのメソッドと型の宣言のうち、型引数を含む型 | `void SaveAll<T>(List<T> values)` の `List<T>` |
+| `typeof` の型 | `typeof(List<Person>)`。`typeof(T)` は、比較・名前の取得・.NET の静的メソッドの引数にだけ使う場合を除く |
+| ライブラリの属性を付けたメンバーの型と、属性を付けた型の public メンバーの型 | `[SimpleOption]` のプロパティ、`[NetService]` のインターフェース |
+| `[assembly: TinyhandRegister(typeof(...))]` の型 | |
+
+「ライブラリ」は、参照しているアセンブリのうち、.NET と、Tinyhand 自身が参照するもの（`Arc.Collections` など）を除いたものです。Tinyhand を参照しないアセンブリも、そのインターフェースを別のライブラリが Tinyhand で実装していれば型を渡せるため、含みます。Microsoft.Extensions と ASP.NET Core では、インターフェースと抽象クラスのメンバーだけが対象です。属性の行と、下の「型が実行時にしか決まらない使い方」では、Tinyhand を直接または間接に参照するアセンブリ（途中の参照がコンパイラーに渡らないものを除く）と、同じソリューションの別プロジェクト（コンパイラーに渡る参照アセンブリからは、Tinyhand を使うかどうかが分からない）だけがライブラリです。
+
+型引数が `T` のままの場合は、`T` を宣言したメソッドや型の使用箇所へさかのぼり、確定した型を登録します。たとえば `Save<T>(T value) => TinyhandSerializer.Serialize(new List<T> { value })` があり、`Save(person)` と呼んでいれば、`List<Person>` を登録します。補助メソッドを何段重ねても、インターフェースや基底クラス経由の呼び出しでも同じです。`Table<T>` が `Table<List<T>>` を返すメンバーを持つ場合のように、さかのぼるたびに型が大きくなる使い方は終わりがないため、2 回まで（1 つの型やメソッドで数が多すぎる場合は 1 回だけ）たどります。
+
+他の Source Generator が生成するコードは見えません。そのため型を決められない呼び出しがあるときは、制約を満たす候補をすべてたどり、その呼び出しを含むメンバーに名前がある型と、属性を付けたフィールド・プロパティの型も登録します。
+
+型が実行時にしか決まらない使い方がプロジェクトにある場合は、そのプロジェクトのソースコードに名前がある型をすべて登録します。生成された `Tinyhand.StaticRegistration.g.cs` の先頭のコメントに、原因となった使い方を出力します。
+
+- `TinyhandTypeIdentifier` の、型引数のないメソッド（`GetTypeIdentifier(Type)`、`TryDeserialize(identifier, data)` など）を使う
+- `MethodInfo.MakeGenericMethod`、または `typeof(...)` 以外の値に対する `Type.MakeGenericType` を使う
+- Tinyhand に型引数を渡すジェネリック型（またはそのインターフェース）や、ライブラリのジェネリック型を、`typeof(Store<>)` のように開いたまま使う
+- Tinyhand やライブラリのジェネリックメソッドに `dynamic` の値を渡す、または `typeof(TinyhandSerializer)` を引数にして呼び出しを組み立てる
+- Tinyhand に型引数を渡すジェネリックメソッドが、別アセンブリのメソッドを実装・オーバーライドするか、別アセンブリの属性を持つ（xUnit の `[Theory]` など）。ライブラリのメソッドの場合は、`List<T>` のように `T` を含む別の型を渡すときだけ
+- そのジェネリックメソッドが、名前を書かずに呼び出されるもの（コレクション初期化子の `Add`、`CollectionBuilder` 属性で指定したメソッド、`Deconstruct`、クエリ式の `Select`、拡張演算子など）である
+
+次の型はソースから特定できません。明示してください。登録がなければ `FormatterNotRegisteredException` が発生し、例外のメッセージに追加する行が含まれます。ただし `TinyhandTypeIdentifier` の `Try...` メソッドは例外を出さず、既定値を返します。
+
+- 別アセンブリのメソッドの内部でのみ使う型
+- `object` やリフレクションで得た `Type` として別アセンブリに渡し、そこで型を調べる場合の、コレクション・配列・列挙型
+- 別のプロジェクトのソースコードにだけ名前がある型を、`TinyhandTypeIdentifier` の型引数のないメソッドで扱う場合の、その型
+- 他の Source Generator が生成するコード（Razor コンポーネントなど）の中だけでシリアライズする、コレクション・配列・列挙型
+- .NET のインターフェースや、Microsoft.Extensions・ASP.NET Core の抽象クラス以外のメソッドだけを通して、Tinyhand を使う別アセンブリに渡す型
+- ライブラリの 1 つの型から、500 種類を超える型を経由しないと届かない型
+- `Table<T>` から `Table<List<T>>` を作るメンバーを何度も重ねて呼び出し、ソースコードのどこにも確定した形で現れない型
 
 ```csharp
 using Tinyhand;
@@ -51,7 +83,7 @@ External 型を `TinyhandRegister` で明示しても、この責任分担は変
 | 診断 | 意味 |
 | --- | --- |
 | THAOT001 | 登録が必要な型にアクセスできないため、包含型を `partial` にする必要がある |
-| THAOT002 | 型の入れ子が 64 段、または展開後の型要素数が 4096 を超えた。型引数が再帰的に増えるモデルや補助メソッドを確認する |
+| THAOT002 | 型の入れ子が 64 段、または展開後の型要素数が 4096 を超えた。型引数が再帰的に増えるモデルを確認する |
 | THAOT003 | `TinyhandRegister` に開いたジェネリック型を指定している |
 | THAOT004 | 明示した External 型の登録を外部へ委譲する。依存型探索は続行する（情報診断） |
 

@@ -1,7 +1,9 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
+using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Tinyhand.Resolvers;
 
 namespace Tinyhand;
@@ -56,7 +58,40 @@ public static class FormatterResolverExtensions
 
     private static void Throw(Type t, IFormatterResolver resolver)
     {
-        throw new FormatterNotRegisteredException(t.FullName + " is not registered in resolver: " + resolver.GetType());
+        var name = GetName(t);
+        throw new FormatterNotRegisteredException($"{name} is not registered in resolver: {resolver.GetType()}. " +
+            "Give your own class or struct a [TinyhandObject] attribute. For an enum, an array, a collection or a generic type, add this line to the project: " +
+            $"[assembly: Tinyhand.TinyhandRegister(typeof({name}))]");
+    }
+
+    // The name in the source: System.Collections.Generic.List<Outer.Inner[]>, not System.Collections.Generic.List`1[[Outer+Inner[], ...]].
+    private static string GetName(Type type)
+    {
+        var suffix = string.Empty;
+        for (; type.IsArray; type = type.GetElementType()!)
+        {
+            suffix += "[" + new string(',', type.GetArrayRank() - 1) + "]";
+        }
+
+        var name = new StringBuilder();
+        var arguments = type.GetGenericArguments().Select(GetName).ToArray();
+        var used = 0;
+        foreach (var part in ((type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName ?? type.Name).Split('+'))
+        {// Outer`1+Inner`2 has three arguments.
+            name.Append(name.Length == 0 ? string.Empty : ".");
+            var index = part.IndexOf('`');
+            if (index < 0)
+            {
+                name.Append(part);
+                continue;
+            }
+
+            var arity = int.Parse(part.AsSpan(index + 1));
+            name.Append(part, 0, index).Append('<').AppendJoin(", ", arguments.Skip(used).Take(arity)).Append('>');
+            used += arity;
+        }
+
+        return name.Append(suffix).ToString();
     }
 }
 
@@ -64,8 +99,8 @@ public static class FormatterResolverExtensions
 /// The exception that is thrown when a type is not supported by the resolver. It is usually the <see cref="Exception.InnerException"/> of a <see cref="TinyhandException"/>.
 /// </summary>
 /// <remarks>
-/// Add a <see cref="TinyhandObjectAttribute"/> to your own type. Add <c>[assembly: TinyhandRegister(typeof(...))]</c> for a closed generic type that is used only by generic code
-/// (<see cref="TinyhandRegisterAttribute"/>). Register an <see cref="ITinyhandFormatter{T}"/> for a type of another library.
+/// Add a <see cref="TinyhandObjectAttribute"/> to your own type. The message contains the line <c>[assembly: Tinyhand.TinyhandRegister(typeof(...))]</c> for an enum, an array, a collection or a generic type
+/// that the generator could not find (<see cref="TinyhandRegisterAttribute"/>). Register an <see cref="ITinyhandFormatter{T}"/> for a type of another library.
 /// </remarks>
 public class FormatterNotRegisteredException : Exception
 {
