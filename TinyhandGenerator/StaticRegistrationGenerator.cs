@@ -27,7 +27,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
         "THAOT001", "Cannot generate static registration", "The containing types of '{0}' must be partial to generate its NativeAOT registration", "Tinyhand", DiagnosticSeverity.Error, true);
 
     private static readonly DiagnosticDescriptor UnboundedType = new(
-        "THAOT002", "Static registration graph is too large", "Type '{0}' exceeds the static registration limit (64 levels or 4096 type nodes); check for recursively expanding generic types or helpers", "Tinyhand", DiagnosticSeverity.Error, true);
+        "THAOT002", "Static registration graph is too large", "Type '{0}' exceeds the static registration limit (64 levels or 4096 type nodes); check for recursively expanding generic types", "Tinyhand", DiagnosticSeverity.Error, true);
 
     private static readonly DiagnosticDescriptor OpenRoot = new(
         "THAOT003", "Registration requires a closed type", "TinyhandRegister requires a closed type, but '{0}' contains unspecified type arguments", "Tinyhand", DiagnosticSeverity.Error, true);
