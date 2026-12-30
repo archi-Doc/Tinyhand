@@ -257,6 +257,16 @@ public partial class StaticRegistrationGeneratorTest
     }
 
     [Fact]
+    public void TypeArgumentsOfInterfacesStayTogether()
+    {// Another generator adds IEntity<int> to A and IEntity<string> to B, so the constraint does not separate them.
+        var result = GenerateMember("public interface IEntity<K> { } public partial class A { } public partial class B { } public class Entry<K, T> : List<T> where T : IEntity<K> { } static void Run(IRepository<int> x, IRepository<string> y) { x.Save(new A()); y.Save(new B()); new Repository<int>(); new Repository<string>(); } interface IRepository<K> { void Save<T>(T x) where T : IEntity<K>; } class Repository<K> : IRepository<K> { public void Save<T>(T x) where T : IEntity<K> => TinyhandSerializer.Serialize(new Entry<K, T>()); }", out _);
+        Assert.Contains("global::Consumer.Entry<int, global::Consumer.A>>()", RegistrationSource(result));
+        Assert.Contains("global::Consumer.Entry<string, global::Consumer.B>>()", RegistrationSource(result));
+        Assert.DoesNotContain("Entry<int, global::Consumer.B>", RegistrationSource(result));
+        Assert.DoesNotContain("Entry<string, global::Consumer.A>", RegistrationSource(result));
+    }
+
+    [Fact]
     public void PrivateTypesInGenericTypesAreNoErrors()
     {
         var result = GenerateMember("class Setting<T> { public T? Value; public void Save() => TinyhandSerializer.Serialize(this.Value); } class Door { private enum State { Open } Setting<State> state = new(); }", out var output);

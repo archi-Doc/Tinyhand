@@ -880,6 +880,19 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
                     {
                         arguments[definition.TypeParameters[i]] = ((IMethodSymbol)use).TypeArguments[i];
                     }
+
+                    var called = use.ContainingType;
+                    if (!SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, definition.ContainingType))
+                    {// IRepository<int>.Save(value) calls Repository<int>.Save(value) if Repository<K> implements IRepository<K>.
+                        var implemented = GetTypeAndBaseTypes(definition.ContainingType).Concat(definition.ContainingType.AllInterfaces).Where(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, called.OriginalDefinition)).ToArray();
+                        for (var i = 0; implemented.Length == 1 && i < called.Arity; i++)
+                        {
+                            if (implemented[0].TypeArguments[i] is ITypeParameterSymbol parameter)
+                            {
+                                arguments[parameter] = called.TypeArguments[i];
+                            }
+                        }
+                    }
                 }
                 else if (!((INamedTypeSymbol)owner).TypeParameters.All(arguments.ContainsKey))
                 {// It has the name of one of the members, but belongs to another type.
