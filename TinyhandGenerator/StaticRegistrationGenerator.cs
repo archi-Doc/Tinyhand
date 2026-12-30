@@ -85,7 +85,8 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
         private readonly ILookup<string, SyntaxNode>?[] names; // The names in the syntax trees.
         private readonly INamedTypeSymbol[] declarations;
         private readonly HashSet<IAssemblySymbol> libraries = new(SymbolEqualityComparer.Default); // Tinyhand, and the referenced assemblies that use it or can use it.
-        private readonly Dictionary<IAssemblySymbol, bool> assemblies = new(SymbolEqualityComparer.Default); // The assemblies whose generic methods and types can lead to Tinyhand, and whether only the abstract types do.
+        private readonly HashSet<IAssemblySymbol> otherAssemblies = new(SymbolEqualityComparer.Default); // The other assemblies which are not a part of .NET.
+        private readonly Dictionary<INamedTypeSymbol, bool> callers = new(SymbolEqualityComparer.Default); // Whether a type of the other assemblies can call a library.
         private readonly Dictionary<ISymbol, HashSet<ITypeSymbol>> memberTypes = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> unboundTypes = new(SymbolEqualityComparer.Default); // typeof(Store<>)
         private readonly HashSet<ISymbol> collectionBuilders = new(SymbolEqualityComparer.Default); // The methods that a collection expression calls.
@@ -509,20 +510,20 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
 
             // The type arguments of the generic methods and types of Tinyhand and the libraries.
             var names = new HashSet<string> { MakeGenericMethodName, MakeGenericTypeName };
-            foreach (var type in this.assemblies.SelectMany(x => GetTypes(x.Key.GlobalNamespace)).Where(this.CanLeadToTinyhand))
+            foreach (var type in this.libraries.Concat(this.otherAssemblies).SelectMany(x => GetTypes(x.GlobalNamespace)).Where(x => x.IsAbstract || GetKey(x.ContainingAssembly) != ExtensionsKey))
             {
                 if (!this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly) && type.DeclaredAccessibility is not (Accessibility.Protected or Accessibility.ProtectedOrInternal))
                 {
                     continue;
                 }
 
-                if (type.IsGenericType)
+                if (type.IsGenericType && this.CanLeadToTinyhand(type))
                 {
                     names.UnionWith(GetTypeNames(type));
                 }
 
                 var isTypeIdentifier = type.ToDisplayString() == TypeIdentifierName;
-                names.UnionWith(type.GetMembers().Where(x => type.IsExtension || (x is IMethodSymbol method && (method.IsGenericMethod || isTypeIdentifier))).Select(x => x.Name));
+                names.UnionWith(type.GetMembers().Where(x => type.IsExtension || (x is IMethodSymbol method && (method.IsGenericMethod || isTypeIdentifier) && this.CanLeadToTinyhand(x))).Select(x => x.Name));
             }
 
             this.BindNames(names);
@@ -558,13 +559,7 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             var visited = new Dictionary<IAssemblySymbol, bool>(SymbolEqualityComparer.Default) { { tinyhand, true } };
             foreach (var assembly in this.compilation.SourceModule.ReferencedAssemblySymbols.Where(x => !FrameworkKeys.Contains(GetKey(x))))
             {
-                if (UsesTinyhand(assembly))
-                {
-                    this.libraries.Add(assembly);
-                }
-
-                // An assembly that does not know Tinyhand can call a library through its own interfaces, delegates and base classes.
-                this.assemblies.Add(assembly, GetKey(assembly) == ExtensionsKey);
+                (UsesTinyhand(assembly) ? this.libraries : this.otherAssemblies).Add(assembly);
             }
 
             bool UsesTinyhand(IAssemblySymbol assembly)
@@ -582,8 +577,28 @@ public sealed class StaticRegistrationGenerator : IIncrementalGenerator
             }
         }
 
-        private bool CanLeadToTinyhand(ISymbol symbol) => symbol.ContainingAssembly is { } assembly && this.assemblies.TryGetValue(assembly, out var isAbstractOnly) &&
-            (!isAbstractOnly || (symbol as INamedTypeSymbol ?? symbol.ContainingType) is { IsAbstract: true });
+        // An assembly that does not know Tinyhand can call a library which implements its interfaces: void Save<T>(this IRepository repository, T value), or new Client(repository).Save(value)
+        private bool CanLeadToTinyhand(ISymbol symbol)
+        {
+            if (symbol.ContainingAssembly is not { } assembly || !this.otherAssemblies.Contains(assembly) || (symbol as INamedTypeSymbol ?? symbol.ContainingType)?.OriginalDefinition is not { } type)
+            {
+                return symbol.ContainingAssembly is not null && this.libraries.Contains(symbol.ContainingAssembly);
+            }
+
+            if (type.IsAbstract || symbol.IsVirtual || HasAbstraction(symbol.OriginalDefinition))
+            {
+                return true;
+            }
+
+            if (!this.callers.TryGetValue(type, out var result))
+            {
+                this.callers.Add(type, result = GetTypeAndBaseTypes(type).SelectMany(x => x.GetMembers()).Any(HasAbstraction));
+            }
+
+            return result;
+
+            bool HasAbstraction(ISymbol member) => GetSignature(member).SelectMany(GetParts).Any(x => x is INamedTypeSymbol { IsAbstract: true, ContainingAssembly: { } container } && (this.otherAssemblies.Contains(container) || this.libraries.Contains(container)));
+        }
 
         private void AddLibraryUse(ISymbol symbol)
         {

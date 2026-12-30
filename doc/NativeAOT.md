@@ -34,7 +34,9 @@ Source Generator は、Tinyhand に渡される型と、その型が必要とす
 | ライブラリの属性を付けたメンバーの型と、属性を付けた型の public メンバーの型 | `[SimpleOption]` のプロパティ、`[NetService]` のインターフェース |
 | `[assembly: TinyhandRegister(typeof(...))]` の型 | |
 
-「ライブラリ」は、参照しているアセンブリのうち .NET 以外のものです。Tinyhand を参照しないアセンブリも、そのインターフェースを別のライブラリが Tinyhand で実装できるため、含みます。Microsoft.Extensions と ASP.NET Core では、インターフェースと抽象クラスのメンバーだけを対象にします。属性と、下の「実行時にしか決まらない使い方」では、Tinyhand を直接または間接に参照するアセンブリと、同じソリューションの別プロジェクト（コンパイラーに渡る参照アセンブリからは、Tinyhand を使うかどうかが分からない）だけがライブラリです。
+「ライブラリ」は、Tinyhand を直接または間接に参照するアセンブリです。同じソリューションの別プロジェクトは、コンパイラーに渡る参照アセンブリから Tinyhand を使うかどうかが分からないため、すべてライブラリとして扱います。
+
+Tinyhand を参照しないアセンブリも、そのインターフェースをライブラリが実装していれば、Tinyhand に型を渡せます。そこで .NET 以外のアセンブリでは、インターフェースと抽象クラス、およびそれらを宣言に使うメソッドと型（`void Save<T>(this IRepository repository, T value)`、`new Client(repository).Save(value)` など）の型引数も起点にします。Microsoft.Extensions と ASP.NET Core では、インターフェースと抽象クラスのメンバーだけが対象です。
 
 型引数が `T` のままの場合は、`T` を宣言したメソッドや型の使用箇所へさかのぼり、確定した型を登録します。たとえば `Save<T>(T value) => TinyhandSerializer.Serialize(new List<T> { value })` があり、`Save(person)` と呼んでいれば、`List<Person>` を登録します。補助メソッドを何段重ねても、インターフェースや基底クラス経由の呼び出しでも同じです。`Table<T>` が `Table<List<T>>` を返すメンバーを持つ場合のように、さかのぼるたびに型が大きくなる使い方は終わりがないため、2 回まで（数が多すぎる場合は 1 回だけ）たどります。
 
